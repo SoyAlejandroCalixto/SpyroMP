@@ -34,13 +34,22 @@
  * a copied gone state (ignoring later updates) left the game unable to pick
  * up gems.
  *
- * Level handover: a player who comes into a level others are in must get the
- * gems they already picked up there. Every W_SUMMARY frames each player sends
+ * Despawned objects. The game removes a moby with Despawn (0x8004132C):
+ * unlinks it from its bucket list (head [0x80067174] + 4 * (s16)+0x34, next
+ * pointer at +4) and sets byte +0x48 to 0xFD (-3). A despawned moby is not
+ * streamed. When one of ours despawns (not a gem: gems use 'G'), message
+ *   u8 'D', u8 n, u16 level, u32 moby array address, n x u16 index
+ * tells the others, who despawn it the same way (despawn_local). A killed
+ * enemy also goes through MarkCollected (0x8004C3D4): its index bit in the
+ * level's collected bits (0x80067190) and += (byte +0x53 & 0x7F) on the
+ * counter at 0x80066FB0 (the HUD shows it); despawn_local does that too.
+ *
+ * Level handover: a player who comes into a level others are in must get
+ * what they already did there. Every W_SUMMARY frames each player sends
  *   u8 'L', u8 0, u16 level, u32 moby array address, u16 count,
- *   gems bitmap (count bits: picked up here or announced)
- * and a receiver picks up the gems it still has (as for 'G'). Enemies need no
- * handover beyond the normal stream while the "gone" state is not understood
- * (see above).
+ *   gems bitmap, despawned bitmap (count bits each)
+ * and a receiver picks up the gems it still has (as for 'G') and despawns
+ * the objects it still has.
  *
  * Debug server: {"cmd":"mod_cmd","name":"world","args":"status"}
  * Tests with a second instance (no debug server): SPYRO_MP_WORLD_LOG=<file>
@@ -75,6 +84,8 @@ static uint16_t s_ai_len[W_MAX_MOBYS];
 static uint32_t s_sent_hash[W_MAX_MOBYS];
 static uint8_t s_sent_age[W_MAX_MOBYS];
 static unsigned s_sum_sent, s_sum_recv, s_sum_gems;
+static uint8_t s_desp_done[W_MAX_MOBYS];  /* despawned here or told; announced */
+static unsigned s_desp_sent, s_desp_applied;
 static uint8_t s_gem_done[W_MAX_MOBYS];   /* gem picked up here or announced */
 static unsigned s_frame;
 static unsigned s_gems_sent, s_gems_recv;
@@ -125,6 +136,7 @@ static void scan(uint32_t base, uint16_t level) {
         s_sent_hash[i] = moby_type(base + (uint32_t)i * W_MOBY) == 1 ? hash_object(base + (uint32_t)i * W_MOBY, 0) : 0;
         s_sent_age[i] = 0;
         s_gem_done[i] = 0;
+        s_desp_done[i] = 0;
         s_sent_n[i] = s_applied_n[i] = s_kept_n[i] = 0;
     }
 }
@@ -175,6 +187,57 @@ static void put16(uint8_t* b, int* n, uint16_t v) { memcpy(b + *n, &v, 2); *n +=
 static void put32(uint8_t* b, int* n, uint32_t v) { memcpy(b + *n, &v, 4); *n += 4; }
 
 #define W_GEM_PICKED 0xFDu   /* byte +0x48 of a gem: 1 while it is there */
+#define W_DESPAWNED  0xFDu   /* byte +0x48 after Despawn (0x8004132C) */
+#define W_BUCKETS    0x80067174u
+#define W_ARRAY_END  0x800670BCu  /* end of the level's fixed moby array */
+#define W_COLLECTED  0x80067190u  /* collected bits of the level, one per moby index */
+#define W_COLLECT_SUM 0x80066FB0u /* += byte +0x53 & 0x7F per collected moby */
+static int despawned(uint32_t m) { return psx_mod_read_byte(m + 0x48) == W_DESPAWNED; }
+
+/* What Despawn (0x8004132C) does to a moby of the fixed array. */
+static void despawn_local(int i) {
+    const uint32_t m = s_base + (uint32_t)i * W_MOBY;
+    if (despawned(m) || m >= psx_mod_read_word(W_ARRAY_END)) return;
+    const int16_t bucket = (int16_t)(psx_mod_read_word(m + 0x34) & 0xFFFF);
+    if (bucket >= 0) {
+        uint32_t slot = psx_mod_read_word(W_BUCKETS) + 4u * (uint32_t)bucket;
+        for (int n = 0; n < 4096 && in_ram(slot); ++n) {
+            const uint32_t v = psx_mod_read_word(slot);
+            if (v == m) { psx_mod_write_word(slot, psx_mod_read_word(m + 4)); break; }
+            if (!in_ram(v)) break;
+            slot = v + 4;
+        }
+    }
+    /* MarkCollected (0x8004C3D4) */
+    const uint32_t word = W_COLLECTED + 4u * (uint32_t)(i >> 5);
+    const uint32_t bit = 1u << (i & 31);
+    if (!(psx_mod_read_word(word) & bit)) {
+        psx_mod_write_word(word, psx_mod_read_word(word) | bit);
+        psx_mod_write_word(W_COLLECT_SUM, psx_mod_read_word(W_COLLECT_SUM) + (psx_mod_read_byte(m + 0x53) & 0x7Fu));
+    }
+    psx_mod_write_byte(m + 0x48, (uint8_t)W_DESPAWNED);
+    s_desp_done[i] = 1;
+    ++s_desp_applied;
+}
+
+static void announce_despawns(void) {
+    uint8_t msg[8 + 2 * 64];
+    int n = 0;
+    for (int i = 0; i < s_count && n < 64; ++i) {
+        const uint32_t m = s_base + (uint32_t)i * W_MOBY;
+        if (s_desp_done[i] || moby_type(m) == 1 || !despawned(m)) continue;
+        const uint16_t idx = (uint16_t)i;
+        memcpy(msg + 8 + 2 * n++, &idx, 2);
+    }
+    if (!n) return;
+    msg[0] = 'D'; msg[1] = (uint8_t)n;
+    memcpy(msg + 2, &s_level, 2);
+    memcpy(msg + 4, &s_base, 4);
+    if (spyro_mp_net_send_msg(msg, 8 + 2 * n)) {
+        for (int k = 0; k < n; ++k) { uint16_t idx; memcpy(&idx, msg + 8 + 2 * k, 2); s_desp_done[idx] = 1; }
+        s_desp_sent += (unsigned)n;
+    }
+}
 static int gem_picked(uint32_t m) { return (psx_mod_read_word(m + 0x48) & 0xFF) == W_GEM_PICKED; }
 
 static void announce_gems(void) {
@@ -198,7 +261,7 @@ static void pick_gem(int i) {
 }
 
 static void send_summary(void) {
-    static uint8_t msg[10 + W_MAX_MOBYS / 8];
+    static uint8_t msg[10 + 2 * (W_MAX_MOBYS / 8)];
     const int bytes = (s_count + 7) / 8;
     memset(msg, 0, sizeof(msg));
     msg[0] = 'L';
@@ -209,8 +272,9 @@ static void send_summary(void) {
     for (int i = 0; i < s_count; ++i) {
         const uint32_t m = s_base + (uint32_t)i * W_MOBY;
         if (moby_type(m) == 1 && (s_gem_done[i] || gem_picked(m))) msg[10 + (i >> 3)] |= (uint8_t)(1u << (i & 7));
+        else if (moby_type(m) != 1 && despawned(m)) msg[10 + bytes + (i >> 3)] |= (uint8_t)(1u << (i & 7));
     }
-    if (spyro_mp_net_send_msg(msg, 10 + bytes)) ++s_sum_sent;
+    if (spyro_mp_net_send_msg(msg, 10 + 2 * bytes)) ++s_sum_sent;
 }
 
 static void send_owned(const Player* me, const Player* others, int n_others) {
@@ -218,7 +282,7 @@ static void send_owned(const Player* me, const Player* others, int n_others) {
     int len = 0, count = 0;
     for (int i = 0; i < s_count; ++i) {
         const uint32_t m = s_base + (uint32_t)i * W_MOBY;
-        if (skipped_type(m) || moby_type(m) == 1) continue;
+        if (skipped_type(m) || moby_type(m) == 1 || despawned(m)) continue;
         const uint32_t p = psx_mod_read_word(m);
         const int gone = !in_ram(p);
         const int32_t x = rd(m + 0x0C), y = rd(m + 0x10), z = rd(m + 0x14);
@@ -274,15 +338,27 @@ static void apply(const uint8_t* msg, int len, const Player* me, const Player* o
         uint16_t level, count; uint32_t base;
         memcpy(&level, msg + 2, 2); memcpy(&base, msg + 4, 4); memcpy(&count, msg + 8, 2);
         const int bytes = (count + 7) / 8;
-        if (level != s_level || base != s_base || count != s_count || len < 10 + bytes) return;
+        if (level != s_level || base != s_base || count != s_count || len < 10 + 2 * bytes) return;
         ++s_sum_recv;
         const uint8_t* gems = msg + 10;
+        const uint8_t* desp = gems + bytes;
         for (int i = 0; i < s_count; ++i) {
             const uint32_t m = s_base + (uint32_t)i * W_MOBY;
             if (((gems[i >> 3] >> (i & 7)) & 1) && !s_gem_done[i] && moby_type(m) == 1 && !gem_picked(m)) {
                 pick_gem(i);
                 ++s_sum_gems;
             }
+            if (((desp[i >> 3] >> (i & 7)) & 1) && moby_type(m) != 1) despawn_local(i);
+        }
+        return;
+    }
+    if (len >= 8 && msg[0] == 'D') {
+        uint16_t level; uint32_t base;
+        memcpy(&level, msg + 2, 2); memcpy(&base, msg + 4, 4);
+        if (level != s_level || base != s_base || len < 8 + 2 * msg[1]) return;
+        for (int k = 0; k < msg[1]; ++k) {
+            uint16_t idx; memcpy(&idx, msg + 8 + 2 * k, 2);
+            if (idx < s_count && moby_type(s_base + (uint32_t)idx * W_MOBY) != 1) despawn_local(idx);
         }
         return;
     }
@@ -317,6 +393,7 @@ static void apply(const uint8_t* msg, int len, const Player* me, const Player* o
         at += body;
         if (idx >= s_count) continue;
         const uint32_t m = s_base + (uint32_t)idx * W_MOBY;
+        if (despawned(m) || src[0x48] == W_DESPAWNED) continue;   /* 'D' does those */
         const uint32_t p = psx_mod_read_word(m);
         /* Back from gone: the sender's AI block is at the same address. */
         const uint32_t sp = gone ? 0 : (uint32_t)(src[0] | src[1] << 8 | src[2] << 16 | (uint32_t)src[3] << 24);
@@ -377,7 +454,7 @@ static void world_vblank(void) {
         ++s_stat_recv;
         apply(buf, len, &me, others, n_others);
     }
-    if (n_others) announce_gems();
+    if (n_others) { announce_gems(); announce_despawns(); }
     if (n_others && s_frame % W_SUMMARY == 0) send_summary();
     if (n_others && s_frame % W_EVERY == 0) send_owned(&me, others, n_others);
 }
@@ -398,7 +475,8 @@ static void debug_log(void) {
     }
     if (!f || s_frame % 60) return;
     fprintf(f, "gems=%d/%d/%d s%u r%u ", rd(0x800670CCu), rd(0x80067660u), rd(0x8006AC08u), s_gems_sent, s_gems_recv);
-    fprintf(f, "sum s%u r%u g%u ", s_sum_sent, s_sum_recv, s_sum_gems);
+    fprintf(f, "collected=%d bits=%08x ", rd(W_COLLECT_SUM), psx_mod_read_word(W_COLLECTED));
+    fprintf(f, "sum s%u r%u g%u desp s%u a%u ", s_sum_sent, s_sum_recv, s_sum_gems, s_desp_sent, s_desp_applied);
     fprintf(f, "f=%u level=%u mobys=%d sent=%u recv=%u applied=%u gone s/r/a=%u/%u/%u", s_frame, s_level, s_count,
             s_stat_sent, s_stat_recv, s_stat_applied, s_gone_sent, s_gone_recv, s_gone_applied);
     for (int i = 0; i < n_watch; ++i)
@@ -412,9 +490,9 @@ static void debug_log(void) {
 }
 
 static int world_command(const char* args, char* reply, int cap) {
-    int n = snprintf(reply, (size_t)cap, "level=%u base=%08x mobys=%d sent=%u msgs recv=%u objects applied=%u gone s/r/a=%u/%u/%u summary s/r=%u/%u gems=%u",
+    int n = snprintf(reply, (size_t)cap, "level=%u base=%08x mobys=%d sent=%u msgs recv=%u objects applied=%u gone s/r/a=%u/%u/%u summary s/r=%u/%u gems=%u despawn s/a=%u/%u",
                      s_level, s_base, s_count, s_stat_sent, s_stat_recv, s_stat_applied, s_gone_sent, s_gone_recv, s_gone_applied,
-                     s_sum_sent, s_sum_recv, s_sum_gems);
+                     s_sum_sent, s_sum_recv, s_sum_gems, s_desp_sent, s_desp_applied);
     int32_t tp[3];
     if (args && sscanf(args, "tp %d %d %d", &tp[0], &tp[1], &tp[2]) == 3) {
         uint8_t msg[13] = {'T'};

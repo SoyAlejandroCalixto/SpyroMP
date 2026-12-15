@@ -36,18 +36,24 @@ Tools: `tools/dis.py <exe> <addr> [n]`, `tools/xref.py <exe> <seeds> <lo> <hi>`
 | Address | What | Notes |
 |---|---|---|
 | 0x80066F14 | pointer to the moby array of the current level | Glimmer: 0x801706FC, 218 mobys. Seen. |
-| 0x800670BC | pointer to the end of the moby array | Used by 0x8004C3D4. |
-| moby + 0x00 | pointer to the moby's AI data | Seen 0x00009FA0 here on enemy 0 (type 496) right after flaming it, with +0x34/+0x35 = 0 and +0x44..+0x4B changed, but about a second later the moby was back to its exact alive bytes at the same spot. Not a reliable "dead" marker; may even be a save-state-load artifact (every try began with a state load). The real death marker is NOT known yet. Writing that 0x9FA0 state into a live moby (and keeping it) stops the game from picking up gems. |
+| 0x800670BC | pointer to the end of the fixed moby array | Despawn: below it = 0xFD, else 0xFE and 0x80066F3C -= 1. |
+| 0x80067174 | pointer to the bucket list heads (one word per bucket) | |
+| 0x80066F3C | count of dynamic mobys | +1 on each enemy kill (it spawns something, likely the fodder/butterfly). |
+| moby + 0x00 | pointer to the moby's AI data | Seen 0x00009FA0 here on enemy 0 (type 496) right after flaming it, with +0x34/+0x35 = 0 and +0x44..+0x4B changed, but about a second later the moby was back to its exact alive bytes at the same spot. Not a reliable "dead" marker; may even be a save-state-load artifact (every try began with a state load). The real death marker is +0x48 = 0xFD (below); +0 keeps its pointer on a real kill. Writing that 0x9FA0 state into a live moby (and keeping it) stops the game from picking up gems. |
+| moby + 0x04 | next moby in its bucket list | Used by Despawn. |
 | moby + 0x0C | x, y, z (s32) | |
+| moby + 0x34 | bucket index (s16), < 0 = in no bucket | Despawn unlinks from [0x80067174] + 4 * index. |
 | moby + 0x36 | type (u16) | 1 = gem, 0x78 = Sparx, 200 = decoration (42 in Glimmer), 496 / 554 = Glimmer enemies, 544 = Moneybags. |
-| moby + 0x48 | gem: 1 while there, 0xFD once picked up | Seen; the other 90 gems kept 1. |
+| moby + 0x48 | state byte: 0xFD = despawned (fixed array), 0xFE = despawned (dynamic), 0xFF = end of the array | Gems go 1 -> 0xFD when picked up; enemies 0xFD when killed (seen on 3 kills of type 496, +0 kept its AI pointer). Written by Despawn. |
 | moby + 0x53 | gem value (& 0x7F) | Read by 0x8004C3D4. |
 | moby size | 0x58 | |
 
 Testing gem pickups by script: write Spyro's x, y, z (0x80069FF0) onto the
 gem with z + 100, about 15 times 0.1 s apart (one write is not enough); +0x48
-goes to 0xFD and 0x800670CC goes up. Killing enemy 0 by script (teleport 500
-units away, press circle) works only now and then.
+goes to 0xFD and 0x800670CC goes up. Killing enemy 0 by script: load slot 11, put
+Spyro 400 units in +x of the enemy (angle 0), press circle 5 times 0.4 s
+apart; +0x48 goes to 0xFD within ~4 s (worked on enemies 0, 1, 2 at angle 0;
+other angles mostly miss).
 
 Enemies are idle until Spyro is near. Ripto's Rage enemies drop no gems
 (kills count towards power-up gates; "fodder" gives butterflies for Sparx).
@@ -57,9 +63,10 @@ Enemies are idle until Spyro is near. Ripto's Rage enemies drop no gems
 | Address | What | Notes |
 |---|---|---|
 | 0x80067190 | collected bits of the CURRENT level, one per moby index | Set by 0x8004C3D4(moby): bit = index from 0x80066F14, word = 0x80067190 + (bit >> 5) * 4. Only use of 0x80067190 in the code. Where each level's bits are kept between visits: not found yet. |
-| 0x80066FB0 | += gem value on pickup | 0x8004C3D4. |
+| 0x80066FB0 | += (moby +0x53 & 0x7F) per collected moby | MarkCollected 0x8004C3D4. +1 per enemy kill (+0x53 = 1 on type 496). Kill counter for the level, shown by the HUD. |
+| 0x8006765C | HUD counters (animated toward the real values) | +4 shows 0x800670CC (gems), +0xC shows 0x80066FB0, then lives 0x8006712C. Updated by 0x8005199C from 0x80051DC4. Do not sync these; sync the real values. |
 | 0x800670CC | total gems | Cheat ("max gems"); seen moving with pickups. |
-| 0x80067660 | gems (another counter, same value) | Seen. |
+| 0x80067660 | HUD copy of the gem count (0x8006765C + 4) | Seen. |
 | 0x8006AC04 + 4 * n | gems of level n | Cheat; Glimmer (n = 1) 0x8006AC08, seen. n: 0 Summer Forest, 1 Glimmer, 2 Idol Springs, 3 Colossus, 4 Hurricos, 5 Aquaria Towers, 6 Sunny Beach, 7 Ocean Speedway, 9 Autumn Plains, 10 Skelos Badlands, 11 Crystal Glacier, 12 Breeze Harbor, 13 Zephyr, 14 Metro Speedway, 15 Scorch, 16 Shady Oasis, 17 Magma Cone, 18 Fracture Hills, 19 Icy Speedway, 21 Winter Tundra, 22 Mystic Marsh, 23 Cloud Temples, 24 Canyon Speedway, 25 Robotica Farms, 26 Metropolis. |
 | 0x800670B0 | gems picked up (count) | Seen. |
 | 0x80069FD0 + n | orbs of level n (bit flags, byte) | Cheat ("have all orbs" = 0x0F). |
@@ -73,7 +80,8 @@ Enemies are idle until Spyro is near. Ripto's Rage enemies drop no gems
 | Address | What |
 |---|---|
 | 0x8004C620 | jal DrawSpyro in the object pass; patched to our stub at 0x8000FE00 (spyro_mp.c). |
-| 0x8004C3D4 | MarkCollected(moby): sets the collected bit, adds the gem value. |
+| 0x8004C3D4 | MarkCollected(moby): sets the collected bit, adds +0x53 & 0x7F to 0x80066FB0. Called for gems and for killed enemies. |
+| 0x8004132C | Despawn(moby): unlinks from its bucket, sets +0x48 (see above). Callers include 0x80016F84, 0x8001D1D4, 0x8003CAC0, 0x800533F8, 0x80053414. Gem pickup reaches it from 0x8007D5F0. |
 | 0x80015784 | after the camera matrices are built (widescreen hook). |
 | 0x80077E3C / 0x80079878 | title overlay: card line / menu sprite (spyro_title.c). |
 

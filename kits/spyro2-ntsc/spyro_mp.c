@@ -24,6 +24,12 @@
  * pointer back. Sparx's colour (health) is in its moby: its AI writes
  * +0x54 = colour table [0x80061ADC + 4 * health], so the copy carries it.
  *
+ * Flame breath: DrawFlame (0x80048F04) only reads the flame state at
+ * SPYRO_MP_FLAME_ADDR (origin, 8 part frames, rotation); SWAP_IN swaps the
+ * remote one in with the Spyro block and the stub calls DrawFlame for each
+ * ghost. It draws nothing while no flame part is lit, and it does no damage
+ * (that is Spyro's flame code, 0x8002F1xx).
+ *
  * Debug server: {"cmd":"mod_cmd","name":"mp","args":"status"}
  *               args "fake <dx>"  adds a ghost of our own Spyro dx units away
  *               args "fake 0"     removes it
@@ -51,6 +57,8 @@
 #define SPYRO_MP_SPARX_PTR   0x80067028u  /* our Sparx moby (type 0x78) */
 #define SPYRO_MP_LIST_MOBYS  0x80043858u  /* moby pass: lists the visible mobys */
 #define SPYRO_MP_DRAW_MOBYS  0x80044504u  /* draws the listed mobys */
+#define SPYRO_MP_DRAW_FLAME  0x80048F04u  /* draws the flame breath */
+#define SPYRO_MP_FLAME_ADDR  0x8006AA1Cu  /* flame state; +0x30..+0xAF unused by DrawFlame */
 
 /* Mod guest functions (physical 0x0F000000.., called through KSEG0). */
 #define SPYRO_MP_GF_SWAP_IN  0x8F000000u
@@ -70,7 +78,7 @@ static const uint32_t k_stub[] = {
     0x00008021u,                 /* 14 addu  s0,zero,zero     */
     JAL(SPYRO_MP_GF_SWAP_IN),    /* 18 jal   SWAP_IN          */
     0x02002021u,                 /* 1c  addu a0,s0,zero       */
-    0x1040000Du,                 /* 20 beq   v0,zero,58       (no more players) */
+    0x1040000Fu,                 /* 20 beq   v0,zero,60       (no more players) */
     0x00000000u,                 /* 24 nop                    */
     JAL(SPYRO_MP_DRAW_SPYRO),    /* 28 jal   DrawSpyro        (remote) */
     0x00000000u,                 /* 2c nop                    */
@@ -78,29 +86,31 @@ static const uint32_t k_stub[] = {
     0x00000000u,                 /* 34 nop                    */
     JAL(SPYRO_MP_DRAW_SHADOW),   /* 38 jal   DrawShadow       (remote) */
     0x00000000u,                 /* 3c nop                    */
-    JAL(SPYRO_MP_GF_SWAP_OUT),   /* 40 jal   SWAP_OUT         */
+    JAL(SPYRO_MP_DRAW_FLAME),    /* 40 jal   DrawFlame        (remote) */
     0x00000000u,                 /* 44 nop                    */
-    0x26100001u,                 /* 48 addiu s0,s0,1          */
-    0x2A010000u | SPYRO_MP_MAX_PLAYERS, /* 4c slti at,s0,MAX  */
-    0x1420FFF1u,                 /* 50 bne   at,zero,18       */
-    0x00000000u,                 /* 54 nop                    */
-    JAL(SPYRO_MP_GF_SPARX_IN),   /* 58 jal   SPARX_IN         */
+    JAL(SPYRO_MP_GF_SWAP_OUT),   /* 48 jal   SWAP_OUT         */
+    0x00000000u,                 /* 4c nop                    */
+    0x26100001u,                 /* 50 addiu s0,s0,1          */
+    0x2A010000u | SPYRO_MP_MAX_PLAYERS, /* 54 slti at,s0,MAX  */
+    0x1420FFEFu,                 /* 58 bne   at,zero,18       */
     0x00000000u,                 /* 5c nop                    */
-    0x10400007u,                 /* 60 beq   v0,zero,80       (no Sparx to draw) */
+    JAL(SPYRO_MP_GF_SPARX_IN),   /* 60 jal   SPARX_IN         */
     0x00000000u,                 /* 64 nop                    */
-    JAL(SPYRO_MP_LIST_MOBYS),    /* 68 jal   ListMobys        (remote Sparx only) */
+    0x10400007u,                 /* 68 beq   v0,zero,88       (no Sparx to draw) */
     0x00000000u,                 /* 6c nop                    */
-    JAL(SPYRO_MP_DRAW_MOBYS),    /* 70 jal   DrawMobys        */
+    JAL(SPYRO_MP_LIST_MOBYS),    /* 70 jal   ListMobys        (remote Sparx only) */
     0x00000000u,                 /* 74 nop                    */
-    JAL(SPYRO_MP_GF_SPARX_OUT),  /* 78 jal   SPARX_OUT        */
+    JAL(SPYRO_MP_DRAW_MOBYS),    /* 78 jal   DrawMobys        */
     0x00000000u,                 /* 7c nop                    */
-    0x8FBF0010u,                 /* 80 lw    ra,16(sp)        */
-    0x8FB00014u,                 /* 84 lw    s0,20(sp)        */
-    0x03E00008u,                 /* 88 jr    ra               */
-    0x27BD0018u,                 /* 8c  addiu sp,sp,24        */
+    JAL(SPYRO_MP_GF_SPARX_OUT),  /* 80 jal   SPARX_OUT        */
+    0x00000000u,                 /* 84 nop                    */
+    0x8FBF0010u,                 /* 88 lw    ra,16(sp)        */
+    0x8FB00014u,                 /* 8c lw    s0,20(sp)        */
+    0x03E00008u,                 /* 90 jr    ra               */
+    0x27BD0018u,                 /* 94  addiu sp,sp,24        */
 };
 
-typedef struct { uint8_t block[SPYRO_MP_BLOCK], shadow[SPYRO_MP_SHADOW], sparx[SPYRO_MP_SPARX]; int has_sparx; char name[SPYRO_MP_NAME_LEN]; } Ghost;
+typedef struct { uint8_t block[SPYRO_MP_BLOCK], shadow[SPYRO_MP_SHADOW], sparx[SPYRO_MP_SPARX], flame[SPYRO_MP_FLAME]; int has_sparx; char name[SPYRO_MP_NAME_LEN]; } Ghost;
 
 /* Where each ghost was drawn, for name tags (spyro_pixel_ui.cpp). Right after
  * DrawSpyro the GTE still holds Spyro's model transform: its translation
@@ -115,7 +125,7 @@ static int s_tag_back_count;
 
 static Ghost s_draw[SPYRO_MP_MAX_PLAYERS];
 static int s_draw_count;
-static uint8_t s_saved[SPYRO_MP_BLOCK], s_saved_shadow[SPYRO_MP_SHADOW];
+static uint8_t s_saved[SPYRO_MP_BLOCK], s_saved_shadow[SPYRO_MP_SHADOW], s_saved_flame[SPYRO_MP_FLAME];
 static int s_swapped;
 static int s_fake_dx;
 static int s_draws_this_frame;   /* ghosts drawn so far in this draw pass */
@@ -135,6 +145,17 @@ static void write_ram(uint32_t addr, const uint8_t* in, uint32_t n) {
         memcpy(&w, in + i, 4);
         psx_mod_write_word(addr + i, w);
     }
+}
+
+/* The flame state's two parts DrawFlame reads (see SPYRO_MP_FLAME). */
+static void read_flame(uint8_t* out) {
+    read_ram(SPYRO_MP_FLAME_ADDR, out, 0x30);
+    read_ram(SPYRO_MP_FLAME_ADDR + 0xB0, out + 0x30, 0x14);
+}
+
+static void write_flame(const uint8_t* in) {
+    write_ram(SPYRO_MP_FLAME_ADDR, in, 0x30);
+    write_ram(SPYRO_MP_FLAME_ADDR + 0xB0, in + 0x30, 0x14);
 }
 
 static void install_code(void) {
@@ -161,6 +182,8 @@ static void gf_swap_in(CPUState* cpu, uint32_t address) {
     read_ram(SPYRO_MP_SHADOW_ADDR, s_saved_shadow, SPYRO_MP_SHADOW);
     write_ram(SPYRO_MP_BLOCK_ADDR, s_draw[i].block, SPYRO_MP_BLOCK);
     write_ram(SPYRO_MP_SHADOW_ADDR, s_draw[i].shadow, SPYRO_MP_SHADOW);
+    read_flame(s_saved_flame);
+    write_flame(s_draw[i].flame);
     s_swapped = 1;
     s_draws++;
     cpu->gpr[2] = 1;
@@ -187,6 +210,7 @@ static void gf_swap_out(CPUState* cpu, uint32_t address) {
     if (!s_swapped) return;
     write_ram(SPYRO_MP_BLOCK_ADDR, s_saved, SPYRO_MP_BLOCK);
     write_ram(SPYRO_MP_SHADOW_ADDR, s_saved_shadow, SPYRO_MP_SHADOW);
+    write_flame(s_saved_flame);
     s_swapped = 0;
 }
 
@@ -235,6 +259,7 @@ static void mp_vblank(void) {
     me.game_state = (uint16_t)state;
     read_ram(SPYRO_MP_BLOCK_ADDR, me.block, SPYRO_MP_BLOCK);
     read_ram(SPYRO_MP_SHADOW_ADDR, me.shadow, SPYRO_MP_SHADOW);
+    read_flame(me.flame);
     const uint32_t sparx = psx_mod_read_word(SPYRO_MP_SPARX_PTR);
     if (state == 0 && sparx >= 0x80000000u && sparx < 0x80200000u && (psx_mod_read_word(sparx + 0x34) >> 16) == 0x78
         && (int8_t)psx_mod_read_byte(sparx + 0x48) >= 0)
@@ -254,6 +279,7 @@ static void mp_vblank(void) {
         memcpy(g->block, p->cur.block, SPYRO_MP_BLOCK);
         memcpy(g->shadow, p->cur.shadow, SPYRO_MP_SHADOW);
         memcpy(g->sparx, p->cur.sparx, SPYRO_MP_SPARX);
+        memcpy(g->flame, p->cur.flame, SPYRO_MP_FLAME);
         g->has_sparx = (p->cur.sparx[0x37] << 8 | p->cur.sparx[0x36]) == 0x78;
         memcpy(g->name, p->name, SPYRO_MP_NAME_LEN);
         /* Smooth the position between the last two snapshots. */
@@ -264,6 +290,8 @@ static void mp_vblank(void) {
         for (int k = 0; k < 3; ++k) {
             const int32_t p0 = rd32(p->prev.block, 4 * k), p1 = rd32(p->cur.block, 4 * k);
             wr32(g->block, 4 * k, (int32_t)(p0 + (p1 - p0) * a));
+            /* the flame moves with the smoothed Spyro */
+            wr32(g->flame, 4 * k, rd32(g->flame, 4 * k) + (rd32(g->block, 4 * k) - p1));
             const int32_t s0 = rd32(p->prev.shadow, 4 + 4 * k), s1 = rd32(p->cur.shadow, 4 + 4 * k);
             wr32(g->shadow, 4 + 4 * k, (int32_t)(s0 + (s1 - s0) * a));
             const int32_t x0 = rd32(p->prev.sparx, 0x0C + 4 * k), x1 = rd32(p->cur.sparx, 0x0C + 4 * k);
@@ -278,6 +306,8 @@ static void mp_vblank(void) {
         wr32(g->block, 0, rd32(me.block, 0) + s_fake_dx);
         wr32(g->shadow, 4, rd32(me.shadow, 4) + s_fake_dx);
         memcpy(g->sparx, me.sparx, SPYRO_MP_SPARX);
+        memcpy(g->flame, me.flame, SPYRO_MP_FLAME);
+        wr32(g->flame, 0, rd32(me.flame, 0) + s_fake_dx);
         g->has_sparx = (me.sparx[0x37] << 8 | me.sparx[0x36]) == 0x78;
         {   /* tests: SPYRO_MP_FAKE_MOBY=<index> draws that moby instead of Sparx */
             static int idx = -2;

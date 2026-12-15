@@ -82,10 +82,10 @@ typedef int sock_t;
 namespace {
 
 constexpr uint32_t kMagic = 0x504D3253u;   /* "S2MP" */
-constexpr uint8_t kVersion = 5;  /* 2: snapshots carry the shadow state; 3: MSG; 4: CARD; 5: Sparx */
+constexpr uint8_t kVersion = 6;  /* 2: snapshots carry the shadow state; 3: MSG; 4: CARD; 5: Sparx; 6: flame */
 constexpr double kTimeout = 5.0;
 constexpr double kSendInterval = 1.0 / 30.0;
-constexpr int kWorldPerPacket = 7;         /* 7 x 182 B: keeps a WORLD datagram under ~1.3 KB */
+constexpr int kWorldPerPacket = 5;         /* 5 x 250 B: keeps a WORLD datagram under ~1.3 KB */
 
 enum : uint8_t { HELLO = 1, WELCOME, REJECT, STATE, WORLD, NAMES, BYE, PUNCH, MSG, CARDREQ, CARD };
 
@@ -223,9 +223,9 @@ struct Buf {
     void u32(uint32_t v) { std::memcpy(d + n, &v, 4); n += 4; }
     void raw(const void* p, size_t k) { std::memcpy(d + n, p, k); n += k; }
     void head(uint8_t type) { u32(kMagic); u8(type); u8(kVersion); }
-    void snap(const SpyroMpSnapshot& s) { u16(s.level); u16(s.game_state); raw(s.block, SPYRO_MP_BLOCK); raw(s.shadow, SPYRO_MP_SHADOW); raw(s.sparx, SPYRO_MP_SPARX); }
+    void snap(const SpyroMpSnapshot& s) { u16(s.level); u16(s.game_state); raw(s.block, SPYRO_MP_BLOCK); raw(s.shadow, SPYRO_MP_SHADOW); raw(s.sparx, SPYRO_MP_SPARX); raw(s.flame, SPYRO_MP_FLAME); }
 };
-constexpr size_t kSnapBytes = 4 + SPYRO_MP_BLOCK + SPYRO_MP_SHADOW + SPYRO_MP_SPARX;
+constexpr size_t kSnapBytes = 4 + SPYRO_MP_BLOCK + SPYRO_MP_SHADOW + SPYRO_MP_SPARX + SPYRO_MP_FLAME;
 
 struct Reader {
     const uint8_t* d;
@@ -235,7 +235,7 @@ struct Reader {
     uint16_t u16() { uint16_t v; std::memcpy(&v, d + i, 2); i += 2; return v; }
     uint32_t u32() { uint32_t v; std::memcpy(&v, d + i, 4); i += 4; return v; }
     void raw(void* p, size_t k) { std::memcpy(p, d + i, k); i += k; }
-    void snap(SpyroMpSnapshot& s) { s.level = u16(); s.game_state = u16(); raw(s.block, SPYRO_MP_BLOCK); raw(s.shadow, SPYRO_MP_SHADOW); raw(s.sparx, SPYRO_MP_SPARX); }
+    void snap(SpyroMpSnapshot& s) { s.level = u16(); s.game_state = u16(); raw(s.block, SPYRO_MP_BLOCK); raw(s.shadow, SPYRO_MP_SHADOW); raw(s.sparx, SPYRO_MP_SPARX); raw(s.flame, SPYRO_MP_FLAME); }
 };
 
 void push_snapshot(SpyroMpPeer& p, const SpyroMpSnapshot& s, double t, bool first) {

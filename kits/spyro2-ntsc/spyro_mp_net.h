@@ -23,6 +23,7 @@ extern "C" {
 #define SPYRO_MP_BLOCK       0x40   /* bytes of Spyro state copied from RAM */
 #define SPYRO_MP_SHADOW      0x14   /* bytes of Spyro's shadow state */
 #define SPYRO_MP_SPARX       0x58   /* Sparx's moby (all zero: no Sparx) */
+#define SPYRO_MP_FLAME       0x44   /* flame state: 0x8006AA1C +0..+0x2F, +0xB0..+0xC3 */
 #define SPYRO_MP_NAME_LEN    16
 
 typedef struct SpyroMpSnapshot {
@@ -31,6 +32,7 @@ typedef struct SpyroMpSnapshot {
     uint8_t  block[SPYRO_MP_BLOCK];  /* raw Spyro state */
     uint8_t  shadow[SPYRO_MP_SHADOW];/* raw shadow state (ground point under Spyro) */
     uint8_t  sparx[SPYRO_MP_SPARX];  /* raw Sparx moby */
+    uint8_t  flame[SPYRO_MP_FLAME];  /* raw flame breath state */
 } SpyroMpSnapshot;
 
 typedef struct SpyroMpPeer {

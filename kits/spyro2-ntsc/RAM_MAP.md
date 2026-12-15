@@ -5,6 +5,10 @@ so it does not have to be found again. Addresses are KSEG0 (0x80xxxxxx).
 "Seen" means read in a running game; "cheat" means taken from public cheat
 codes (almarsguides.com, GameShark / Codebreaker lists) and not all checked.
 
+Overlay code (0x8007xxxx) is not in the exe: dump RAM with `dump_ram(d)`,
+prepend a 0x800-byte header with load address 0x80000000 at +0x18, and run
+`tools/dis.py` on that file.
+
 Tools: `tools/dis.py <exe> <addr> [n]`, `tools/xref.py <exe> <seeds> <lo> <hi>`
 (exe = `.build/games/spyro2-ntsc/project/disc/SCUS_944.25`, seeds =
 `kits/spyro2-ntsc/seeds/ghidra_funcs.txt`), the debug server (`tools/psxdbg.py`:
@@ -28,7 +32,10 @@ Tools: `tools/dis.py <exe> <addr> [n]`, `tools/xref.py <exe> <seeds> <lo> <hi>`
 | 0x800698D0 | Spyro shadow block, 0x14 bytes | Ground point x, y, z at +4, +8, +0x0C; +0x10 angles; +0x13 = 0 to draw. Seen. |
 | 0x80041DBC | DrawSpyro(void) | Reads the state block. Called from 0x8004C5E8 and 0x8004C620 (we patch the latter). |
 | 0x800495E8 | DrawSpyroShadow(void) | Called right after 0x8004C620. Reads the shadow block. Found by NOPing calls. |
-| 0x8006A248 | health (Sparx) | Cheat. |
+| 0x8006A248 | health (Sparx) | Cheat; seen: 3 at full, writing 1 turns Sparx green at once. |
+| 0x80067028 | pointer to Sparx's moby (type 0x78) | Seen 0x80174C14 in Glimmer = index 201 of the fixed array. Written only at level setup (0x8001C734). |
+| 0x80061ADC + 4 * health | Sparx colour table | Sparx's AI writes moby +0x54 = this every frame (0x80073830), so the moby carries its colour. |
+| 0x80072F00..0x80073900 | Sparx's AI (overlay code in RAM, Glimmer) | s4 = Sparx moby; writes +0x4C, +0x54, position. Disassemble from a RAM dump (see Tools). |
 | 0x8006712C | lives | Cheat. |
 
 ## Level objects (mobys)
@@ -45,7 +52,9 @@ Tools: `tools/dis.py <exe> <addr> [n]`, `tools/xref.py <exe> <seeds> <lo> <hi>`
 | moby + 0x34 | bucket index (s16), < 0 = in no bucket | Despawn unlinks from [0x80067174] + 4 * index. |
 | moby + 0x36 | type (u16) | 1 = gem, 0x78 = Sparx, 200 = decoration (42 in Glimmer), 496 / 554 = Glimmer enemies, 544 = Moneybags. |
 | moby + 0x48 | state byte: 0xFD = despawned (fixed array), 0xFE = despawned (dynamic), 0xFF = end of the array | Gems go 1 -> 0xFD when picked up; enemies 0xFD when killed (seen on 3 kills of type 496, +0 kept its AI pointer). Written by Despawn. |
+| moby + 0x52 | zone byte | The moby pass skips a moby whose zone is not flagged visible (table at gp + zone). |
 | moby + 0x53 | gem value (& 0x7F) | Read by 0x8004C3D4. |
+| moby + 0x54 | colour (Sparx) | See the Sparx colour table. |
 | moby size | 0x58 | |
 
 Testing gem pickups by script: write Spyro's x, y, z (0x80069FF0) onto the
@@ -84,6 +93,9 @@ Enemies are idle until Spyro is near. Ripto's Rage enemies drop no gems
 | 0x8004C3D4 | MarkCollected(moby): sets the collected bit, adds +0x53 & 0x7F to 0x80066FB0. Called for gems and for killed enemies. |
 | 0x8004132C | Despawn(moby): unlinks from its bucket, sets +0x48 (see above). Callers include 0x80016F84, 0x8001D1D4, 0x8003CAC0, 0x800533F8, 0x80053414. Gem pickup reaches it from 0x8007D5F0. |
 | 0x80015784 | after the camera matrices are built (widescreen hook). |
+| 0x80043858 | ListMobys: hand-written moby pass. Walks [0x80066F14] by 0x58 (skips +0x48 < 0, stops at 0xFF), culls (zone, distance) and lists the visible ones; writes +0x4D. Draws nothing itself. |
+| 0x80044504 | DrawMobys: draws what ListMobys listed. Calling ListMobys + DrawMobys with 0x80066F14 pointing at a small array of our own draws just those mobys (used for remote Sparx). |
+| 0x8004C534 | the object pass: 0x8001B3E4, ListMobys, DrawMobys, 0x80046FD8, 0x800499D4, 0x8002B078, DrawSpyro x2, DrawSpyroShadow, 0x80048F04. |
 | 0x80077E3C / 0x80079878 | title overlay: card line / menu sprite (spyro_title.c). |
 
 ## Memory cards (runtime, not the game)

@@ -4,7 +4,7 @@
  *     and the choice screen is never seen; the card messages read "Loading...".
  *   - The "Memory Card 1  (triangle) to Return" line is gone, and so is
  *     triangle on the New Game / Load Game row (it led back to the card choice).
- *   - "Multiplayer" and "Settings" entries under that row open the in-game
+ *   - "Room Setup" and "Settings" entries under that row open the in-game
  *     menu (spyro_menu_ui.cpp): the Multiplayer page on its own, or the
  *     Settings list. Their labels are drawn by spyro_pixel_ui.cpp (the title
  *     has no text font).

@@ -3,7 +3,7 @@
  *   - The in-game menu (spyro_menu_ui.cpp) is rendered into a 240-line
  *     framebuffer and scaled up to the window without smoothing, so its text
  *     and panels have the same big pixels as the game at any resolution.
- *   - On the title screen, the "Multiplayer" and "Settings" entries under New Game / Load Game
+ *   - On the title screen, the "Room Setup" and "Settings" entries under New Game / Load Game
  *     (spyro_title.c) is drawn here: the title has no text font of its own (its
  *     words are pictures), so the label is written in the menu font on a
  *     512x240 layer laid exactly over the game's picture.
@@ -259,7 +259,7 @@ void draw_text_at(const char *text, float cx, float y, ImU32 col) {
 
 /* The title entries, top to bottom; lit is the entry number (1-based) or 0. */
 void draw_label(int lit) {
-    const char *const entries[] = {"Multiplayer", "Settings"};
+    const char *const entries[] = {"Room Setup", "Settings"};
     for (int i = 0; i < 2; ++i)
         draw_text_at(entries[i], kLabelCx, kLabelY + kLabelStep * (float)i, lit == i + 1 ? kLabelLit : kLabelNormal);
 }

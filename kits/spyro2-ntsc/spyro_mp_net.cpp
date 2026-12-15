@@ -15,7 +15,7 @@
  *
  * Rooms: with `room = <key>` in multiplayer.ini, players meet through the
  * room finder Worker (repository SpyroWorker) instead of an IP. The host
- * registers its port there and polls it; the Worker hands each joiner the
+ * registers its port there and holds a WebSocket to it; the Worker hands each joiner the
  * host's public address (or its LAN address when both share a public IP) and
  * tells the host who is joining, so both send first and their NATs let the
  * other in. Game data never goes through the Worker.
@@ -68,7 +68,6 @@ constexpr int kWorldPerPacket = 16;        /* keeps a WORLD datagram under ~1.2 
 enum : uint8_t { HELLO = 1, WELCOME, REJECT, STATE, WORLD, NAMES, BYE, PUNCH };
 
 constexpr const char* kDefaultServer = "https://spyroworker.soyalejandrocalixto.workers.dev";
-constexpr double kPollInterval = 15.0;     /* the Worker drops a room after 60 s */
 constexpr double kPunchFor = 10.0;         /* seconds the host keeps punching a joiner */
 
 struct Config {
@@ -313,7 +312,7 @@ std::string url_escape(const std::string& v) {
 #ifdef _WIN32
 /* Host: hold a WebSocket to the room; the Worker pushes each join at once and
  * the open socket keeps the room alive, so there is no polling. Returns false
- * if the socket could not be opened (then the caller polls instead). */
+ * if the socket could not be opened. */
 bool ws_session(const std::string& token) {
     std::string url = g_cfg.server + "/ws?key=" + url_escape(g_cfg.room) + "&token=" + token;
     std::wstring wurl(url.begin(), url.end());
@@ -387,8 +386,8 @@ bool ws_session(const std::string& token) {
 bool ws_session(const std::string&) { return false; }
 #endif
 
-/* Host: register the room, then keep it alive and collect joiners to punch:
- * over a WebSocket when it opens, else by polling. */
+/* Host: register the room, then hold a WebSocket to it: the open socket keeps
+ * the room alive and the Worker pushes each joiner to punch. No polling. */
 void host_room_main() {
     const std::string body = "{\"key\":\"" + json_escape(g_cfg.room) + "\",\"port\":" + std::to_string(g_cfg.port) +
                              ",\"name\":\"" + json_escape(g_cfg.name) + "\",\"max\":" + std::to_string(g_cfg.max_players) +
@@ -402,23 +401,17 @@ void host_room_main() {
             g_room_status = token.empty() ? "room server: " + (r.empty() ? std::string("unreachable") : json_get(r, "error"))
                                           : "room \"" + g_cfg.room + "\" open";
         } else if (ws_session(token)) {
-            /* Socket closed (network, Worker restart): reopen at once. A
-             * room that expired meanwhile fails to open and gets polled,
-             * which finds the bad token and registers again. */
+            /* Socket closed (network, Worker restart): reopen at once. */
             std::this_thread::sleep_for(std::chrono::seconds(2));
             continue;
         } else {
-            std::string r = http("/poll", "{\"key\":\"" + json_escape(g_cfg.room) + "\",\"token\":\"" + token + "\"}");
-            if (json_get(r, "error").size() || r.empty()) { token.clear(); continue; }
-            /* {"joiners":[{"ip":"a","port":1,"name":"n"},...]} */
-            size_t i = 0;
-            const double t = now_s();
+            /* Could not open it: the room expired (bad token) or the Worker
+             * is unreachable. Register again. */
+            token.clear();
             std::lock_guard<std::mutex> lk(g_mu);
-            while ((i = r.find('{', i + 1)) != std::string::npos) {
-                punch_joiner(r.substr(i, r.find('}', i) - i + 1), t);
-            }
+            g_room_status = "room server: no connection, retrying";
         }
-        std::this_thread::sleep_for(std::chrono::duration<double>(token.empty() ? 5.0 : kPollInterval));
+        std::this_thread::sleep_for(std::chrono::seconds(5));
     }
 }
 

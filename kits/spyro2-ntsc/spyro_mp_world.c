@@ -73,6 +73,7 @@
 #include "mod_plugins.h"
 #include "spyro_mp_net.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -298,6 +299,9 @@ static void send_summary(void) {
 }
 
 static unsigned s_prog_sent, s_prog_recv, s_prog_merged;
+static unsigned s_snap_n, s_snap_big;
+static uint64_t s_snap_sum;
+static int64_t s_snap_max;
 
 static void send_progress(void) {
     uint8_t msg[W_PROGRESS_LEN] = {'P'};
@@ -464,6 +468,12 @@ static void apply(const uint8_t* msg, int len, const Player* me, const Player* o
          * we keep ours (and send it). */
         if (we_own(me, others, n_others, rd(m + 0x0C), rd(m + 0x10), rd(m + 0x14))) { ++s_kept_n[idx]; continue; }
         ++s_applied_n[idx];
+        {   /* how far the update moves it (smoothing stats) */
+            int32_t nx, ny, nz; memcpy(&nx, src + 0x0C, 4); memcpy(&ny, src + 0x10, 4); memcpy(&nz, src + 0x14, 4);
+            const int64_t dx = nx - rd(m + 0x0C), dy = ny - rd(m + 0x10), dz = nz - rd(m + 0x14);
+            const int64_t d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 > 0) { ++s_snap_n; s_snap_sum += (uint64_t)d2; if (d2 > s_snap_max) s_snap_max = d2; if (d2 > 200 * 200) ++s_snap_big; }
+        }
         s_gone_applied += gone;
         for (uint32_t off = (gone || !in_ram(p)) ? 0 : 4; off < W_MOBY; off += 4) {
             uint32_t w; memcpy(&w, src + off, 4);
@@ -539,6 +549,7 @@ static void debug_log(void) {
     if (!f || s_frame % 60) return;
     fprintf(f, "gems=%d/%d/%d s%u r%u ", rd(0x800670CCu), rd(0x80067660u), rd(0x8006AC08u), s_gems_sent, s_gems_recv);
     fprintf(f, "collected=%d bits=%08x ", rd(W_COLLECT_SUM), psx_mod_read_word(W_COLLECTED));
+    fprintf(f, "snap n%u big%u rms%.0f max%.0f ", s_snap_n, s_snap_big, s_snap_n ? sqrt((double)s_snap_sum / s_snap_n) : 0.0, sqrt((double)s_snap_max));
     fprintf(f, "prog idol=%d orbs2=%02x tal2=%u total gems=%d orbs=%u r%u m%u ", rd(W_LEVEL_GEMS + 8), psx_mod_read_byte(W_LEVEL_ORBS + 2),
             psx_mod_read_byte(W_TALISMANS + 2), rd(W_TOTAL_GEMS), psx_mod_read_byte(W_TOTAL_ORBS), s_prog_recv, s_prog_merged);
     fprintf(f, "sum s%u r%u g%u desp s%u a%u ", s_sum_sent, s_sum_recv, s_sum_gems, s_desp_sent, s_desp_applied);

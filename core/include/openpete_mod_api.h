@@ -781,7 +781,7 @@ typedef struct openpete_mod_cam_pose {
 typedef void (*openpete_mod_host_fn)(openpete_mod_t* self);
 
 /** @brief The api version this header describes. */
-#define OPENPETE_MOD_API_VERSION 13u
+#define OPENPETE_MOD_API_VERSION 14u
 
 /**
  * @brief Return value of an api entry whose surface the running game does not serve.
@@ -2306,6 +2306,32 @@ typedef struct openpete_mod_api {
      * @since api 13
      */
     int (*register_host_hook)(openpete_mod_t* self, openpete_mod_host_fn fn);
+    /** @} */
+
+    /** @name Memory cards
+     * @{ */
+    /**
+     * @brief Copy a slot's card image, the 131072 bytes the game reads and writes.
+     * @param slot 0 for port A, 1 for port B.
+     * @param dst Receives the image.
+     * @param cap Capacity of @p dst; at least 131072.
+     * @return 0, or -1 when the slot holds no loaded card or @p cap is short.
+     * @since api 14
+     */
+    int (*card_image_copy)(openpete_mod_t* self, int slot, uint8_t* dst, uint32_t cap);
+    /**
+     * @brief Bind a slot to another image file and load it, optionally replacing its bytes.
+     *
+     * The game sees a new card at its next probe. With @p image the file and
+     * the loaded card both become those 131072 bytes. A NULL or empty
+     * @p path returns the slot to the player's own card. Tick context only.
+     * @param slot 0 for port A, 1 for port B.
+     * @param path The image file, or NULL / "" for the default.
+     * @param image 131072 bytes to write into the newly bound card, or NULL.
+     * @return 0, or -1 when the slot is bad or the file is not writable.
+     * @since api 14
+     */
+    int (*card_bind)(openpete_mod_t* self, int slot, const char* path, const uint8_t* image);
     /** @} */
 } openpete_mod_api_t;
 

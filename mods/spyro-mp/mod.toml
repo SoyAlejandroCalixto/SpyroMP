@@ -1,0 +1,58 @@
+[mod]
+id       = "spyro-mp"
+name     = "Spyro online"
+version  = "0.1.0"
+game     = "spyro-2"
+api      = 14
+sim_mutative = true
+# state and runahead are left undeclared on purpose: the network makes every
+# tick depend on other players, so rewind and runahead stay off while the mod
+# is loaded.
+
+[[config]]
+key     = "session.mode"
+type    = "string"
+default = "off"
+items   = ["off", "host", "join"]
+label   = "Mode"
+group   = "Room Setup"
+help    = "host: your game is the room's server. join: play in someone else's room."
+
+[[config]]
+key     = "session.name"
+type    = "string"
+default = "Spyro"
+label   = "Player name"
+group   = "Room Setup"
+
+[[config]]
+key     = "session.room"
+type    = "string"
+default = ""
+label   = "Room key"
+group   = "Room Setup"
+help    = "Players with the same room key meet through the room server; no address or port forwarding needed. Empty: connect directly by address."
+
+[[config]]
+key     = "session.max_players"
+type    = "int"
+default = 8
+min     = 2
+max     = 16
+label   = "Max players (host)"
+group   = "Room Setup"
+
+[[config]]
+key     = "direct.address"
+type    = "string"
+default = "127.0.0.1"
+label   = "Host address"
+group   = "Direct connection"
+help    = "Only used without a room key, when joining."
+
+[[config]]
+key     = "direct.port"
+type    = "int"
+default = 27542
+label   = "UDP port"
+group   = "Direct connection"

@@ -44,6 +44,7 @@
 #include "openpete_modsave.h"
 #include "mod_vec.h"
 #include "mod_bus.h"          /* bus table, snapshot, key table */
+#include "openpete_memcard.h"   /* card_image_copy, card_bind */
 #include "mod_host_control.h"  /* host-control entries, host hooks, restore */
 #include "mod_prepare.h"       /* the off-thread prepare of a live enable */
 #include "mod_link_prefetch.h"  /* the link-cache prefetch started at load */
@@ -3778,6 +3779,19 @@ static int api_material_set_selector(openpete_mod_t* self, int material,
  * written out below; guest, guest_addr and draw_text take no mod; base,
  * call, bus_call, bus_call_to, guest and guest_addr are not counted (see
  * mod_api_enter). */
+/* Documented at openpete_mod_api::card_image_copy. */
+static int api_card_image_copy(openpete_mod_t* self, int slot, uint8_t* dst, uint32_t cap) {
+    (void)self;
+    return openpete_memcard_image_copy(slot, dst, cap) ? 0 : -1;
+}
+
+/* Documented at openpete_mod_api::card_bind. */
+static int api_card_bind(openpete_mod_t* self, int slot, const char* path, const uint8_t* image) {
+    (void)self;
+    if (openpete_memcard_rebind(slot, path) != 0) return -1;
+    return image ? openpete_memcard_image_restore(slot, image, 131072u) : 0;
+}
+
 #define MOD_API_GATED_ENTRIES(X) \
     X(int, override_addr, api_override_addr, -1, (openpete_mod_t* self, uint32_t addr, openpete_mod_override_fn fn), (self, addr, fn)) \
     X(int, override_name, api_override_name, -1, (openpete_mod_t* self, const char* name, openpete_mod_override_fn fn), (self, name, fn)) \
@@ -3841,7 +3855,9 @@ static int api_material_set_selector(openpete_mod_t* self, int material,
     X(int, camlock_pose_set, openpete_mods_hc_camlock_pose_set, -1, (openpete_mod_t* self, const openpete_mod_cam_pose_t* p), (self, p)) \
     X(int, freecam_pose_get, openpete_mods_hc_freecam_pose_get, -1, (openpete_mod_t* self, CPUState* cpu, openpete_mod_cam_pose_t* out), (self, cpu, out)) \
     X(int, freecam_pose_set, openpete_mods_hc_freecam_pose_set, -1, (openpete_mod_t* self, const openpete_mod_cam_pose_t* p), (self, p)) \
-    X(int, register_host_hook, openpete_mods_hc_register_host_hook, -1, (openpete_mod_t* self, openpete_mod_host_fn fn), (self, fn))
+    X(int, register_host_hook, openpete_mods_hc_register_host_hook, -1, (openpete_mod_t* self, openpete_mod_host_fn fn), (self, fn)) \
+    X(int, card_image_copy, api_card_image_copy, -1, (openpete_mod_t* self, int slot, uint8_t* dst, uint32_t cap), (self, slot, dst, cap)) \
+    X(int, card_bind, api_card_bind, -1, (openpete_mod_t* self, int slot, const char* path, const uint8_t* image), (self, slot, path, image))
 
 /* One gate_<member> per MOD_API_GATED_ENTRIES row. */
 #define MOD_API_GATED(ret, name, impl, refused, params, args)             \

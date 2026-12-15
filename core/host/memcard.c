@@ -863,6 +863,26 @@ void openpete_memcard_set_presence(int slot, int present)
     if (slot == 0 || slot == 1) s_present[slot] = present ? 1 : 0;
 }
 
+int openpete_memcard_rebind(int slot, const char* path)
+{
+    if (slot != 0 && slot != 1) return -1;
+    if (path && *path)
+        snprintf(s_path_override[slot], sizeof(s_path_override[slot]), "%s", path);
+    else
+        s_path_override[slot][0] = '\0';
+    s_present[slot]       = 1;
+    s_loaded[slot]        = 0;
+    s_mem_only[slot]      = 0;
+    s_readonly[slot]      = 0;
+    s_write_failed[slot]  = 0;
+    s_refuse_warned[slot] = 0;
+    s_spec_dirty[slot]    = 0;
+    s_new_card[slot]      = 1;
+    mc_ensure_loaded(slot);
+    OPL_INFO_F("memcard", "card %d: rebound to %s", slot, s_path[slot]);
+    return (s_mem_only[slot] || s_readonly[slot]) ? -1 : 0;
+}
+
 void openpete_memcard_set_adopt(int on)
 {
     s_adopt = on ? 1 : 0;

@@ -45,6 +45,19 @@ void openpete_memcard_set_paths(const char* card_a, const char* card_b);
  * @param present Nonzero inserts the card, zero removes it. */
 void openpete_memcard_set_presence(int slot, int present);
 
+/** @brief Bind a slot to another image file while the game runs and load it.
+ *
+ * The slot drops its loaded image, takes @p path as its file (NULL or ""
+ * returns it to its default path) and loads that file at once, formatting a
+ * card that does not exist yet. The game sees a new card at its next probe.
+ * A pending speculative write of the old image is dropped. Used by the
+ * multiplayer mod to play on the host's save without writing the player's
+ * own card.
+ * @param slot 0 for port A, 1 for port B.
+ * @param path The image file, or NULL / "" for the default.
+ * @return 0, or -1 for a bad slot or when no writable file backs the slot. */
+int openpete_memcard_rebind(int slot, const char* path);
+
 /** @brief Select an all-zero unformatted image instead of a formatted empty card when provisioning a card (--card-unformatted).
  *
  * Provisioning happens on first access when the image file is absent or

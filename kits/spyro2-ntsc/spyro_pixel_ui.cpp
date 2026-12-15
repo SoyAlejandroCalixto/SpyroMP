@@ -35,6 +35,8 @@ extern "C" {
 extern void (*spyro_menu_draw_hook)(void *ctx, int w, int h, const PsxMenuProvider *menu);
 int spyro_title_options_label(void);  /* spyro_title.c: -1 hidden, else lit entry (0 none, 1, 2) */
 int spyro_title_loading(uint32_t *seq, uint32_t *x, uint32_t *y);  /* spyro_title.c */
+int spyro_mp_tags(float *x, float *y, float *depth, char (*names)[16], int max);  /* spyro_mp.c */
+int spyro_ws_wide_now(void) __attribute__((weak));  /* spyro_widescreen.c */
 extern int g_psx_display_crop_rows;   /* gpu.c (framework patch level 8) */
 extern int g_host_osd_toasts_muted;   /* host_osd.c (framework patch level 18) */
 }
@@ -232,11 +234,14 @@ void composite(ImDrawList *dl, const Target &t, ImVec2 p0, ImVec2 p1) {
     dl->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
 }
 
-/* Where the game's 512x240 picture lies in the window: 4:3, fitted, with
- * the rows hidden by "Hide black borders" pushed off the top and bottom. */
+/* Where the game's 512x240 picture lies in the window: 4:3 (16:9 on
+ * widescreen frames), fitted, with the rows hidden by "Hide black borders"
+ * pushed off the top and bottom. */
 void game_rect(int w, int h, ImVec2 &p0, ImVec2 &p1) {
+    const float ax = spyro_ws_wide_now && spyro_ws_wide_now() ? 16.0f : 4.0f;
+    const float ay = ax == 16.0f ? 9.0f : 3.0f;
     float gw = (float)w, gh = (float)h;
-    if (gw * 3.0f > gh * 4.0f) gw = gh * 4.0f / 3.0f; else gh = gw * 3.0f / 4.0f;
+    if (gw * ay > gh * ax) gw = gh * ax / ay; else gh = gw * ay / ax;
     const float x0 = ((float)w - gw) * 0.5f, y0 = ((float)h - gh) * 0.5f;
     const int crop = std::clamp(g_psx_display_crop_rows, 0, 100);
     const float row = gh / (240.0f - 2.0f * (float)crop);
@@ -279,6 +284,21 @@ bool loading_visible(float *cx, float *y) {
     return true;
 }
 
+/* Names over the other players' Spyros (spyro_mp.c gives where each was
+ * drawn, in the game's 512x240 picture). */
+constexpr int kMaxTags = 16;
+constexpr float kTagHead = 330.0f;     /* world units from Spyro's origin to above his horns */
+constexpr float kTagFarthest = 14000;  /* no name past this camera depth */
+struct Tags { int n = 0; float x[kMaxTags], y[kMaxTags], z[kMaxTags]; char name[kMaxTags][16]; };
+
+void draw_tags(const Tags &t) {
+    for (int i = 0; i < t.n; ++i) {
+        if (t.z[i] > kTagFarthest || !t.name[i][0]) continue;
+        const float lift = 341.0f * kTagHead / t.z[i];   /* GTE H = 341 */
+        draw_text_at(t.name[i], t.x[i], t.y[i] - lift - 16.0f, kLabelNormal);
+    }
+}
+
 void pixel_draw(void *ctx, int w, int h, const PsxMenuProvider *menu) {
     /* The menu on the 240-line grid is not decided yet (kMenuOnGrid). */
     const bool open = kMenuOnGrid && menu->is_open && menu->is_open(ctx);
@@ -286,7 +306,9 @@ void pixel_draw(void *ctx, int w, int h, const PsxMenuProvider *menu) {
     const int label = menu_up ? -1 : spyro_title_options_label();
     float load_cx = 0, load_y = 0;
     const bool loading = !menu_up && loading_visible(&load_cx, &load_y);
-    if ((!open && label < 0 && !loading) || w <= 0 || h <= 0 || !gl_load()) {
+    Tags tags;
+    if (!menu_up) tags.n = spyro_mp_tags(tags.x, tags.y, tags.z, tags.name, kMaxTags);
+    if ((!open && label < 0 && !loading && tags.n == 0) || w <= 0 || h <= 0 || !gl_load()) {
         menu->draw(ctx, w, h);
         return;
     }
@@ -312,6 +334,7 @@ void pixel_draw(void *ctx, int w, int h, const PsxMenuProvider *menu) {
         imgui_frame(512, 240);
         if (label >= 0) draw_label(label);
         if (loading) draw_text_at("Loading...", load_cx, load_y, kLabelNormal);
+        draw_tags(tags);
         imgui_end();
         have_label = true;
     }

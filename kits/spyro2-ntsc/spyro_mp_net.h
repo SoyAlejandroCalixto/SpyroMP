@@ -21,12 +21,14 @@ extern "C" {
 
 #define SPYRO_MP_MAX_PLAYERS 16
 #define SPYRO_MP_BLOCK       0x40   /* bytes of Spyro state copied from RAM */
+#define SPYRO_MP_SHADOW      0x14   /* bytes of Spyro's shadow state */
 #define SPYRO_MP_NAME_LEN    16
 
 typedef struct SpyroMpSnapshot {
     uint16_t level;                  /* level id, 0 = not in a level */
     uint16_t game_state;             /* game state word (0 = gameplay) */
     uint8_t  block[SPYRO_MP_BLOCK];  /* raw Spyro state */
+    uint8_t  shadow[SPYRO_MP_SHADOW];/* raw shadow state (ground point under Spyro) */
 } SpyroMpSnapshot;
 
 typedef struct SpyroMpPeer {
@@ -45,6 +47,16 @@ void spyro_mp_net_restart(void);
 void spyro_mp_net_publish(const SpyroMpSnapshot* snap);
 /* Copy the other players into out[]; returns how many. */
 int spyro_mp_net_peers(SpyroMpPeer* out, int max);
+/* Opaque game messages (world sync), at most SPYRO_MP_MSG_MAX bytes, sent to
+ * every other player through the host. Unreliable, like the snapshots.
+ * send: queued, returns 0 when the queue is full or the session is off.
+ * recv: pops the next one into out (cap bytes); returns its length (0 = none)
+ * and the sender's slot. */
+#define SPYRO_MP_MSG_MAX 1200
+int spyro_mp_net_send_msg(const void* data, int len);
+int spyro_mp_net_recv_msg(void* out, int cap, int* from_slot);
+/* Our slot (0 = host), -1 when not in a session. */
+int spyro_mp_net_my_slot(void);
 /* Monotonic seconds (same clock as SpyroMpPeer times). */
 double spyro_mp_net_now(void);
 /* One-line status for the debug server / menu. */

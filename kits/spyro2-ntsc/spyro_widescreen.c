@@ -68,6 +68,7 @@ static volatile int s_scale = 3072;
 
 /* Scale in use on the camera matrices right now (0 = untouched). */
 static int s_applied;
+static int s_active;   /* the widescreen feature is on */
 static uint32_t s_base;
 
 static void scale_row0(uint32_t matrix, int num, int den) {
@@ -115,7 +116,12 @@ static void spyro_widescreen_camera(struct CPUState* cpu, uint32_t address) {
     psx_mod_counter_add("spyro_ws.camera", 1);
 }
 
+/* For overlays: whether this frame is shown 16:9 (the game's 512x240 picture
+ * stretched over a 16:9 area) rather than 4:3. Any thread. */
+int spyro_ws_wide_now(void) { return s_active && in_gameplay(); }
+
 static void spyro_widescreen_activate(void) {
+    s_active = 1;
     (void)psx_mod_set_fixed_display_aspect(16, 9);
     s_applied = 0;
     update_state_gate();

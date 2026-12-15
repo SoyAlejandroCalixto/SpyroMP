@@ -10,6 +10,8 @@
  *   NAMES   host->client  u8 count, count x (u8 slot, name[16])
  *   BYE     either way
  *   PUNCH   host->joiner  (empty; opens the host's NAT towards a joiner)
+ *   MSG     either way    u8 from slot, u16 len, payload (game messages:
+ *                         the host relays a client's MSG to everyone else)
  * A client that is silent for TIMEOUT seconds is dropped; a client that hears
  * nothing from the host for TIMEOUT seconds says hello again.
  *
@@ -28,6 +30,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <mutex>
 #include <string>
@@ -60,12 +63,12 @@ typedef int sock_t;
 namespace {
 
 constexpr uint32_t kMagic = 0x504D3253u;   /* "S2MP" */
-constexpr uint8_t kVersion = 1;
+constexpr uint8_t kVersion = 3;  /* 2: snapshots carry the shadow state; 3: MSG */
 constexpr double kTimeout = 5.0;
 constexpr double kSendInterval = 1.0 / 30.0;
 constexpr int kWorldPerPacket = 16;        /* keeps a WORLD datagram under ~1.2 KB */
 
-enum : uint8_t { HELLO = 1, WELCOME, REJECT, STATE, WORLD, NAMES, BYE, PUNCH };
+enum : uint8_t { HELLO = 1, WELCOME, REJECT, STATE, WORLD, NAMES, BYE, PUNCH, MSG };
 
 constexpr const char* kDefaultServer = "https://spyroworker.soyalejandrocalixto.workers.dev";
 constexpr double kPunchFor = 10.0;         /* seconds the host keeps punching a joiner */
@@ -94,6 +97,16 @@ Slot g_slots[SPYRO_MP_MAX_PLAYERS];   /* host: everyone (0 = us); client: peers 
 int g_my_slot = -1;
 std::string g_status = "off";
 std::string g_room_status;   /* room finder state, shown before g_status */
+
+/* Game messages (spyro_mp_net_send_msg / recv_msg), under g_mu. */
+struct Msg { int from; std::vector<uint8_t> data; };
+std::deque<Msg> g_out, g_in;
+constexpr size_t kMsgQueue = 256;
+
+void push_in(int from, const uint8_t* d, size_t n) {
+    if (g_in.size() >= kMsgQueue) g_in.pop_front();
+    g_in.push_back(Msg{from, std::vector<uint8_t>(d, d + n)});
+}
 
 /* Restart (spyro_mp_net_restart): every thread notes the generation it was
  * started in and leaves when it changes; g_threads counts the ones still
@@ -180,9 +193,9 @@ struct Buf {
     void u32(uint32_t v) { std::memcpy(d + n, &v, 4); n += 4; }
     void raw(const void* p, size_t k) { std::memcpy(d + n, p, k); n += k; }
     void head(uint8_t type) { u32(kMagic); u8(type); u8(kVersion); }
-    void snap(const SpyroMpSnapshot& s) { u16(s.level); u16(s.game_state); raw(s.block, SPYRO_MP_BLOCK); }
+    void snap(const SpyroMpSnapshot& s) { u16(s.level); u16(s.game_state); raw(s.block, SPYRO_MP_BLOCK); raw(s.shadow, SPYRO_MP_SHADOW); }
 };
-constexpr size_t kSnapBytes = 4 + SPYRO_MP_BLOCK;
+constexpr size_t kSnapBytes = 4 + SPYRO_MP_BLOCK + SPYRO_MP_SHADOW;
 
 struct Reader {
     const uint8_t* d;
@@ -192,7 +205,7 @@ struct Reader {
     uint16_t u16() { uint16_t v; std::memcpy(&v, d + i, 2); i += 2; return v; }
     uint32_t u32() { uint32_t v; std::memcpy(&v, d + i, 4); i += 4; return v; }
     void raw(void* p, size_t k) { std::memcpy(p, d + i, k); i += k; }
-    void snap(SpyroMpSnapshot& s) { s.level = u16(); s.game_state = u16(); raw(s.block, SPYRO_MP_BLOCK); }
+    void snap(SpyroMpSnapshot& s) { s.level = u16(); s.game_state = u16(); raw(s.block, SPYRO_MP_BLOCK); raw(s.shadow, SPYRO_MP_SHADOW); }
 };
 
 void push_snapshot(SpyroMpPeer& p, const SpyroMpSnapshot& s, double t, bool first) {
@@ -423,13 +436,20 @@ void host_room_main(int gen) {
     ThreadMark mark;
     const std::string body = "{\"key\":\"" + json_escape(g_cfg.room) + "\",\"port\":" + std::to_string(g_cfg.port) +
                              ",\"name\":\"" + json_escape(g_cfg.name) + "\",\"max\":" + std::to_string(g_cfg.max_players) +
-                             ",\"lan\":\"" + lan_ip() + "\"}";
-    std::string token;
+                             ",\"lan\":\"" + lan_ip() + "\"";
+    std::string token, last_token;   /* last_token: ours, to take the room back after a drop */
     while (g_gen == gen) {
         if (token.empty()) {
-            std::string r = http("/host", body);
+            std::string r = http("/host", body + (last_token.empty() ? "" : ",\"token\":\"" + last_token + "\"") + "}");
             token = json_get(r, "token");
+            if (!token.empty()) last_token = token;
             std::lock_guard<std::mutex> lk(g_mu);
+            if (json_get(r, "error") == "room taken") {
+                /* Someone else hosts this key: say so and stop; the game still
+                 * hosts by IP. Applying another key restarts this. */
+                g_room_status = "room key in use, choose another";
+                return;
+            }
             g_room_status = token.empty() ? "room server: " + (r.empty() ? std::string("unreachable") : json_get(r, "error"))
                                           : "room \"" + g_cfg.room + "\" open";
         } else if (ws_session(token, gen)) {
@@ -526,10 +546,31 @@ void host_loop(sock_t s, int gen) {
                 } else if (idx >= 0 && type == BYE) {
                     g_slots[idx].used = false;
                     std::fprintf(stdout, "spyro-mp: slot %d left\n", idx);
+                } else if (idx >= 0 && type == MSG && r.ok(3)) {
+                    r.u8();
+                    size_t len = r.u16();
+                    if (len <= SPYRO_MP_MSG_MAX && r.ok(len)) {
+                        const uint8_t* body = r.d + r.i;
+                        push_in(idx, body, len);
+                        Buf b; b.head(MSG); b.u8((uint8_t)idx); b.u16((uint16_t)len); b.raw(body, len);
+                        for (int dst = 1; dst < SPYRO_MP_MAX_PLAYERS; ++dst)
+                            if (dst != idx && g_slots[dst].used) send_to(s, b, g_slots[dst].addr, g_slots[dst].addr_len);
+                    }
+                    g_slots[idx].last_heard = t;
                 }
             }
         }
         double t = now_s();
+        {   /* our own game messages, to every client */
+            std::lock_guard<std::mutex> lk(g_mu);
+            while (!g_out.empty()) {
+                const Msg& m = g_out.front();
+                Buf b; b.head(MSG); b.u8(0); b.u16((uint16_t)m.data.size()); b.raw(m.data.data(), m.data.size());
+                for (int dst = 1; dst < SPYRO_MP_MAX_PLAYERS; ++dst)
+                    if (g_slots[dst].used) send_to(s, b, g_slots[dst].addr, g_slots[dst].addr_len);
+                g_out.pop_front();
+            }
+        }
         if (t >= next_punch) {
             next_punch = t + 0.5;
             std::lock_guard<std::mutex> lk(g_mu);
@@ -624,6 +665,10 @@ void client_loop(sock_t s, const sockaddr_storage& host, socklen_t hlen, int gen
                         sl.has_state = true;
                         sl.last_heard = t;
                     }
+                } else if (type == MSG && r.ok(3)) {
+                    int from = r.u8();
+                    size_t len = r.u16();
+                    if (len <= SPYRO_MP_MSG_MAX && r.ok(len)) push_in(from, r.d + r.i, len);
                 } else if (type == NAMES && r.ok(1)) {
                     int k = r.u8();
                     for (int j = 0; j < k && r.ok(1 + SPYRO_MP_NAME_LEN); ++j) {
@@ -649,6 +694,15 @@ void client_loop(sock_t s, const sockaddr_storage& host, socklen_t hlen, int gen
             std::snprintf(nm, sizeof(nm), "%s", g_cfg.name.c_str());
             b.raw(nm, sizeof(nm));
             send_to(s, b, host, hlen);
+        }
+        if (joined) {   /* our game messages, through the host */
+            std::lock_guard<std::mutex> lk(g_mu);
+            while (!g_out.empty()) {
+                const Msg& m = g_out.front();
+                Buf b; b.head(MSG); b.u8((uint8_t)g_my_slot); b.u16((uint16_t)m.data.size()); b.raw(m.data.data(), m.data.size());
+                send_to(s, b, host, hlen);
+                g_out.pop_front();
+            }
         }
         if (joined && t >= next_send) {
             next_send = t + kSendInterval;
@@ -798,4 +852,31 @@ extern "C" void spyro_mp_net_status(char* out, int cap) {
     std::lock_guard<std::mutex> lk(g_mu);
     if (g_room_status.empty()) std::snprintf(out, (size_t)cap, "%s", g_status.c_str());
     else std::snprintf(out, (size_t)cap, "%s | %s", g_room_status.c_str(), g_status.c_str());
+}
+
+extern "C" int spyro_mp_net_send_msg(const void* data, int len) {
+    if (len <= 0 || len > SPYRO_MP_MSG_MAX) return 0;
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (g_my_slot < 0 || g_out.size() >= kMsgQueue) return 0;
+    const uint8_t* d = (const uint8_t*)data;
+    g_out.push_back(Msg{g_my_slot, std::vector<uint8_t>(d, d + len)});
+    return 1;
+}
+
+extern "C" int spyro_mp_net_recv_msg(void* out, int cap, int* from_slot) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    while (!g_in.empty()) {
+        Msg m = std::move(g_in.front());
+        g_in.pop_front();
+        if ((int)m.data.size() > cap) continue;
+        std::memcpy(out, m.data.data(), m.data.size());
+        if (from_slot) *from_slot = m.from;
+        return (int)m.data.size();
+    }
+    return 0;
+}
+
+extern "C" int spyro_mp_net_my_slot(void) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    return g_my_slot;
 }

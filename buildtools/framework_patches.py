@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-PATCH_LEVEL = "spyro-patches-19"
+PATCH_LEVEL = "spyro-patches-20"
 
 _RT = "recomp-ui/src/common/backends/imgui/runtime_ui_imgui.cpp"
 
@@ -1279,6 +1279,15 @@ PATCHES += [
                     snprintf(osd, sizeof(osd), "Game %.0f FPS  %.2fx",
                              fps, speed);
                 }""", """                snprintf(osd, sizeof(osd), "%.0f", display_fps > 0.0 ? display_fps : fps);"""),
+]
+
+# Level 20: no key toggles the frame-rate display (F did); only the Show FPS
+# setting does. A [KeyMap] DisplayPerf line in config.ini still binds one.
+PATCHES += [
+    ("psxrecomp/runtime/src/host_keymap.c", """    if (want_default(HOST_KEYMAP_DISPLAY_PERF))
+        add_bind(HOST_KEYMAP_DISPLAY_PERF, (int)SDLK_f, (int)SDL_SCANCODE_F, 0);
+""", """    /* Spyro Recomp Trilogy: DisplayPerf has no default key (Show FPS setting). */
+"""),
 ]
 
 def apply(root: Path) -> None:

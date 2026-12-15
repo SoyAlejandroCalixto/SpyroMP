@@ -49,7 +49,9 @@ Tools: `tools/dis.py <exe> <addr> [n]`, `tools/xref.py <exe> <seeds> <lo> <hi>`
 | moby + 0x00 | pointer to the moby's AI data | Seen 0x00009FA0 here on enemy 0 (type 496) right after flaming it, with +0x34/+0x35 = 0 and +0x44..+0x4B changed, but about a second later the moby was back to its exact alive bytes at the same spot. Not a reliable "dead" marker; may even be a save-state-load artifact (every try began with a state load). The real death marker is +0x48 = 0xFD (below); +0 keeps its pointer on a real kill. Writing that 0x9FA0 state into a live moby (and keeping it) stops the game from picking up gems. |
 | moby + 0x04 | next moby in its bucket list | Used by Despawn. |
 | moby + 0x0C | x, y, z (s32) | |
-| moby + 0x34 | bucket index (s16), < 0 = in no bucket | Despawn unlinks from [0x80067174] + 4 * index. |
+| moby + 0x34 | bucket index (s16), < 0 = in no bucket | Despawn unlinks from [0x80067174] + 4 * index. Free gems have -1 (seen). Never write +0x04 / +0x34 from another instance: a moby missing from the bucket its +0x34 names hangs the game forever (see 0x80041538). |
+| moby + 0x3A | index of the moby a gem came out of (0xFF = none) | AddGem marks that one collected instead (disassembly). |
+| moby + 0x49 | gem colour: value = byte [0x80064428 + colour] = 1, 2, 5, 10, 25 | Disassembly; colour 1 = 2 gems seen. |
 | moby + 0x36 | type (u16) | 1 = gem, 0x78 = Sparx, 200 = decoration (42 in Glimmer), 496 / 554 = Glimmer enemies, 544 = Moneybags. |
 | moby + 0x48 | state byte: 0xFD = despawned (fixed array), 0xFE = despawned (dynamic), 0xFF = end of the array | Gems go 1 -> 0xFD when picked up; enemies 0xFD when killed (seen on 3 kills of type 496, +0 kept its AI pointer). Written by Despawn. |
 | moby + 0x52 | zone byte | The moby pass skips a moby whose zone is not flagged visible (table at gp + zone). |
@@ -91,6 +93,9 @@ Enemies are idle until Spyro is near. Ripto's Rage enemies drop no gems
 |---|---|
 | 0x8004C620 | jal DrawSpyro in the object pass; patched to our stub at 0x8000FE00 (spyro_mp.c). |
 | 0x8004C3D4 | MarkCollected(moby): sets the collected bit, adds +0x53 & 0x7F to 0x80066FB0. Called for gems and for killed enemies. |
+| 0x80041538 | MobyUpdateSector(moby, flags). Bit 2: sector = (x>>13) + ((y>>13)<<5); if it differs from +0x34 (and +0x34 >= 0) it walks the old bucket list to unlink the moby, then pushes it on the new one. The walk (0x80041634) has no end check: a moby not in its list makes it spin forever. That was the multiplayer freeze (freeze dumps: pc 0x80041634, a2 = 4, v0 = 0). Called with flags 2 from 0x8003BE04 (per-moby update 0x8003BB14). |
+| 0x80039678 | AddGem(gem): value v = [0x80064428 + +0x49]; level gems [0x8006AC04 + 4 * [0x80066F54]] += v; 0x800670CC += v; colour into ring 0x80078218 + (0x800670B0 & 31); 0x800670B0 += 1; all-gems message 0x800676B8 = 0x78 when level gems == 100 * [0x800647F4 + level] and orbs/talisman not done; floats the value number (0x80038F90); MarkCollected on itself or its +0x3A owner; sets the owner's bit in 0x8006AC84 + 32 * level. Replicated by spyro_mp_world.c pick_gem; checked equal to a real pickup. |
+| 0x80066F54 | current level index n (for the per-level tables) | Disassembly of AddGem. |
 | 0x8004132C | Despawn(moby): unlinks from its bucket, sets +0x48 (see above). Callers include 0x80016F84, 0x8001D1D4, 0x8003CAC0, 0x800533F8, 0x80053414. Gem pickup reaches it from 0x8007D5F0. |
 | 0x80015784 | after the camera matrices are built (widescreen hook). |
 | 0x80043858 | ListMobys: hand-written moby pass. Walks [0x80066F14] by 0x58 (skips +0x48 < 0, stops at 0xFF), culls (zone, distance) and lists the visible ones; writes +0x4D. Draws nothing itself. |

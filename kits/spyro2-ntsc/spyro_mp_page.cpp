@@ -39,6 +39,7 @@ struct SpyroMenuExtraPage {
     const char *(*note)(void);
 };
 extern "C" {
+extern const void *spyro_menu_raw_event;
 extern RecompRuntimeUi *spyro_menu_model;
 void spyro_menu_add_direct_page(const SpyroMenuExtraPage *page,
                                 int (*event)(const void *sdl_event, const PsxMenuHost *host));
@@ -223,6 +224,7 @@ int page_event(const void *raw, const PsxMenuHost *) {
     if (!g_loaded) load();
     const SDL_Event *ev = static_cast<const SDL_Event *>(raw);
     if (g_editing) {
+        if (spyro_menu_raw_event) ev = static_cast<const SDL_Event *>(spyro_menu_raw_event);  /* the real key */
         const size_t cap = row_id(g_row) == kRoom ? kRoomMax : kNameMax;
         switch (ev->type) {
         case SDL_EVENT_TEXT_INPUT:

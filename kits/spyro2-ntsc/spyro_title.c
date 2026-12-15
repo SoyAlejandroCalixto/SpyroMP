@@ -87,11 +87,13 @@ static int title_overlay(uint32_t fn, uint32_t first_op) {
 /* Main thread, possibly several times a guest frame: depends only on the
  * host buttons and game state (edges come from the host buttons). */
 static int title_pad(const PSXModPadFrame* in, PSXModPadOutput* out) {
+    /* Only pad 1: the other pad's call must not reset the held buttons, or
+     * a held direction counts as a new press on every frame. */
+    if (in->player != 0) return 0;
     uint32_t raw = ~in->buttons & 0xFFFFu;
     if (s_test_calls) { --s_test_calls; raw |= s_test_mask; }
     const uint32_t edge = raw & ~s_prev_held;
     s_prev_held = raw;
-    if (in->player != 0) return 0;
     if (!on_title()) {
         s_cursor = T_ROW;
         if (!(raw & ~(~in->buttons & 0xFFFFu))) return 0;

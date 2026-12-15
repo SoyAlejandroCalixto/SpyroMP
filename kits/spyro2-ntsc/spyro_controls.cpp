@@ -37,6 +37,7 @@ struct SpyroMenuExtraPage {
     const char *(*note)(void);
 };
 extern "C" {
+extern const void *spyro_menu_raw_event;
 extern RecompRuntimeUi *spyro_menu_model;
 void spyro_menu_add_page(const SpyroMenuExtraPage *page,
                          int (*event)(const void *sdl_event, const PsxMenuHost *host));
@@ -241,6 +242,7 @@ int page_event(const void *raw, const PsxMenuHost *host) {
     std::lock_guard<std::mutex> lk(g_lock);
     if (!g_loaded) load_pad();
     if (g_capturing) {
+        if (spyro_menu_raw_event) ev = static_cast<const SDL_Event *>(spyro_menu_raw_event);  /* the real key */
         switch (ev->type) {
         case SDL_EVENT_KEY_DOWN:
             if (ev->key.repeat) return 1;

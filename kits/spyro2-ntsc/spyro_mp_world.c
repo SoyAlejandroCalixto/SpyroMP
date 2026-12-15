@@ -195,8 +195,8 @@ static int we_own(const Player* me, const Player* others, int n, int32_t x, int3
 static uint32_t hash_object(uint32_t moby, int ai_len) {
     uint32_t h = 2166136261u;
     const int gem = moby_type(moby) == 1;
-    for (uint32_t off = 0x04; off < W_MOBY; off += 4)
-        if (!gem || !gem_volatile(off)) h = (h ^ psx_mod_read_word(moby + off)) * 16777619u;
+    for (uint32_t off = 0x08; off < W_MOBY; off += 4)   /* not the bucket link (+0x04, +0x34) */
+        if (off != 0x34 && (!gem || !gem_volatile(off))) h = (h ^ psx_mod_read_word(moby + off)) * 16777619u;
     const uint32_t p = psx_mod_read_word(moby);
     h = (h ^ p) * 16777619u;
     if (in_ram(p) && !gem)
@@ -215,27 +215,26 @@ static void put32(uint8_t* b, int* n, uint32_t v) { memcpy(b + *n, &v, 4); *n +=
 #define W_COLLECT_SUM 0x80066FB0u /* += byte +0x53 & 0x7F per collected moby */
 static int despawned(uint32_t m) { return psx_mod_read_byte(m + 0x48) == W_DESPAWNED; }
 
+/* Takes moby m out of bucket list b (head [W_BUCKETS] + 4b, next at +4). */
+static void unlink_bucket(uint32_t m, int16_t b) {
+    uint32_t slot = psx_mod_read_word(W_BUCKETS) + 4u * (uint32_t)b;
+    for (int n = 0; n < 4096 && in_ram(slot); ++n) {
+        const uint32_t v = psx_mod_read_word(slot);
+        if (v == m) { psx_mod_write_word(slot, psx_mod_read_word(m + 4)); return; }
+        if (!in_ram(v)) return;
+        slot = v + 4;
+    }
+}
+
+static void mark_collected(int i);
+
 /* What Despawn (0x8004132C) does to a moby of the fixed array. */
 static void despawn_local(int i) {
     const uint32_t m = s_base + (uint32_t)i * W_MOBY;
     if (despawned(m) || m >= psx_mod_read_word(W_ARRAY_END)) return;
     const int16_t bucket = (int16_t)(psx_mod_read_word(m + 0x34) & 0xFFFF);
-    if (bucket >= 0) {
-        uint32_t slot = psx_mod_read_word(W_BUCKETS) + 4u * (uint32_t)bucket;
-        for (int n = 0; n < 4096 && in_ram(slot); ++n) {
-            const uint32_t v = psx_mod_read_word(slot);
-            if (v == m) { psx_mod_write_word(slot, psx_mod_read_word(m + 4)); break; }
-            if (!in_ram(v)) break;
-            slot = v + 4;
-        }
-    }
-    /* MarkCollected (0x8004C3D4) */
-    const uint32_t word = W_COLLECTED + 4u * (uint32_t)(i >> 5);
-    const uint32_t bit = 1u << (i & 31);
-    if (!(psx_mod_read_word(word) & bit)) {
-        psx_mod_write_word(word, psx_mod_read_word(word) | bit);
-        psx_mod_write_word(W_COLLECT_SUM, psx_mod_read_word(W_COLLECT_SUM) + (psx_mod_read_byte(m + 0x53) & 0x7Fu));
-    }
+    if (bucket >= 0) unlink_bucket(m, bucket);
+    mark_collected(i);
     psx_mod_write_byte(m + 0x48, (uint8_t)W_DESPAWNED);
     s_desp_done[i] = 1;
     ++s_desp_applied;
@@ -275,10 +274,56 @@ static void announce_gems(void) {
 }
 
 /* Puts gem i on our Spyro: the game picks it up the normal way. */
+#define W_LEVEL_INDEX  0x80066F54u  /* n of the current level (gems at W_LEVEL_GEMS + 4n) */
+#define W_GEM_VALUES   0x80064428u  /* byte per gem colour (moby +0x49): 1, 2, 5, 10, 25 */
+#define W_TOTAL_GEMS   0x800670CCu
+#define W_GEMS_PICKED  0x800670B0u  /* count; colour ring at W_GEM_RING + (count & 31) */
+#define W_GEM_RING     0x80078218u
+#define W_LEVEL_TARGET 0x800647F4u  /* byte per level: all its gems = 100 * this */
+#define W_ORB_TARGET   0x800648D4u  /* byte per level: its orb flags when all are found */
+#define W_ALL_GEMS_MSG 0x800676B8u  /* 0x78 = "all gems" message */
+#define W_GEM_BITS     0x8006AC84u  /* + 32n: level n's collected gems, bit per moby index */
+
+/* MarkCollected (0x8004C3D4) */
+static void mark_collected(int i) {
+    const uint32_t m = s_base + (uint32_t)i * W_MOBY;
+    const uint32_t word = W_COLLECTED + 4u * (uint32_t)(i >> 5);
+    const uint32_t bit = 1u << (i & 31);
+    if (psx_mod_read_word(word) & bit) return;
+    psx_mod_write_word(word, psx_mod_read_word(word) | bit);
+    psx_mod_write_word(W_COLLECT_SUM, psx_mod_read_word(W_COLLECT_SUM) + (psx_mod_read_byte(m + 0x53) & 0x7Fu));
+}
+
+/* Another player picked up gem i: count it here the way the game's AddGem
+ * (0x80039678) does and remove the gem, without the pickup itself (moving the
+ * gem onto our Spyro made the game float its value over OUR Spyro). Left out
+ * of AddGem: the value number (0x80038F90). */
 static void pick_gem(int i) {
     const uint32_t m = s_base + (uint32_t)i * W_MOBY;
     s_gem_done[i] = 1;
-    for (int k = 0; k < 3; ++k) psx_mod_write_word(m + 0x0C + 4u * (uint32_t)k, (uint32_t)rd(W_SPYRO_ADDR + 4u * (uint32_t)k));
+    const uint32_t n = psx_mod_read_word(W_LEVEL_INDEX);
+    if (n >= W_LEVELS) return;
+    const uint32_t value = psx_mod_read_byte(W_GEM_VALUES + psx_mod_read_byte(m + 0x49));
+    const uint32_t lg = W_LEVEL_GEMS + 4u * n;
+    psx_mod_write_word(lg, psx_mod_read_word(lg) + value);
+    psx_mod_write_word(W_TOTAL_GEMS, psx_mod_read_word(W_TOTAL_GEMS) + value);
+    const uint32_t picked = psx_mod_read_word(W_GEMS_PICKED);
+    psx_mod_write_byte(W_GEM_RING + (picked & 31u), psx_mod_read_byte(m + 0x49));
+    psx_mod_write_word(W_GEMS_PICKED, picked + 1);
+    if (psx_mod_read_word(lg) == 100u * psx_mod_read_byte(W_LEVEL_TARGET + n) &&
+        (psx_mod_read_byte(W_LEVEL_ORBS + n) != psx_mod_read_byte(W_ORB_TARGET + n) ||
+         psx_mod_read_byte(W_TALISMANS + n) == 0))
+        psx_mod_write_word(W_ALL_GEMS_MSG, 0x78);
+    /* A gem from a container counts as the container (+0x3A: its index). */
+    const uint8_t owner = psx_mod_read_byte(m + 0x3A);
+    const int k = owner != 0xFF ? owner : i;
+    mark_collected(k);
+    const uint32_t bits = W_GEM_BITS + 32u * n + 4u * (uint32_t)(k >> 5);
+    psx_mod_write_word(bits, psx_mod_read_word(bits) | (1u << (k & 31)));
+    /* What Despawn (0x8004132C) does; a free gem is in no bucket (+0x34 < 0). */
+    const int16_t bucket = (int16_t)(psx_mod_read_word(m + 0x34) & 0xFFFF);
+    if (bucket >= 0) unlink_bucket(m, bucket);
+    psx_mod_write_byte(m + 0x48, (uint8_t)W_DESPAWNED);
 }
 
 static void send_summary(void) {
@@ -475,7 +520,15 @@ static void apply(const uint8_t* msg, int len, const Player* me, const Player* o
             if (d2 > 0) { ++s_snap_n; s_snap_sum += (uint64_t)d2; if (d2 > s_snap_max) s_snap_max = d2; if (d2 > 200 * 200) ++s_snap_big; }
         }
         s_gone_applied += gone;
+        /* Never the bucket link: +0x04 (next moby in the bucket list) and the
+         * word at +0x34 (bucket index; +0x36 is the type, the same on both).
+         * They describe OUR lists; the sender's values leave the moby in a
+         * list its index does not name, and the game's next relink
+         * (0x80041538) or Despawn walks that list forever without finding it.
+         * With our own index the game moves it to the right bucket itself
+         * once the new position is in another sector. */
         for (uint32_t off = (gone || !in_ram(p)) ? 0 : 4; off < W_MOBY; off += 4) {
+            if (off == 0x04 || off == 0x34) continue;
             uint32_t w; memcpy(&w, src + off, 4);
             psx_mod_write_word(m + off, w);
         }
@@ -490,10 +543,16 @@ static void apply(const uint8_t* msg, int len, const Player* me, const Player* o
 }
 
 static void debug_log(void);
+static volatile int s_test_gem;
 
 static void world_vblank(void) {
     static uint8_t buf[SPYRO_MP_MSG_MAX];
     ++s_frame;
+    if (s_test_gem) {
+        const int g = s_test_gem - 1;
+        s_test_gem = 0;
+        if (g < s_count && moby_type(s_base + (uint32_t)g * W_MOBY) == 1 && !gem_picked(s_base + (uint32_t)g * W_MOBY)) pick_gem(g);
+    }
     debug_log();
     const int my_slot = spyro_mp_net_my_slot();
     const uint32_t state = psx_mod_read_word(W_STATE_ADDR);
@@ -571,6 +630,8 @@ static int world_command(const char* args, char* reply, int cap) {
                      s_sum_sent, s_sum_recv, s_sum_gems, s_desp_sent, s_desp_applied,
                      s_prog_sent, s_prog_recv, s_prog_merged);
     int32_t tp[3];
+    int gem;   /* "gem <i>": count gem i as picked up by another player (tests) */
+    if (args && sscanf(args, "gem %d", &gem) == 1) s_test_gem = gem + 1;
     if (args && sscanf(args, "tp %d %d %d", &tp[0], &tp[1], &tp[2]) == 3) {
         uint8_t msg[13] = {'T'};
         memcpy(msg + 1, tp, 12);

@@ -41,6 +41,11 @@ extern "C" int spyro_crop_rows(void);     // spyro_crop.c
 #include "recomp_ui_psx_menu.h"
 #define SPYRO_HAS_MENU 1
 #endif
+#if __has_include("psx_keybinds.h")
+#include "psx_keybinds.h"
+#include <SDL3/SDL.h>
+#define SPYRO_MENU_KEYBINDS 1
+#endif
 #endif
 
 extern "C" const char *(*recomp_runtime_ui_translate)(const char *);
@@ -562,6 +567,12 @@ extern "C" void (*spyro_menu_draw_hook)(void *ctx, int w, int h, const PsxMenuPr
 extern "C" int (*spyro_menu_event_hook)(const void *sdl_event, const PsxMenuHost *host);
 extern "C" int (*spyro_menu_event_hook)(const void *sdl_event, const PsxMenuHost *host) = nullptr;
 
+/* While a page's event hook runs: the event as SDL gave it, before player 1's
+ * keys were turned into the menu's own (see menu_keys). A page that wants the
+ * real key (binding a key, typing text) reads this one. */
+extern "C" const void *spyro_menu_raw_event;
+extern "C" const void *spyro_menu_raw_event = nullptr;
+
 /* Set by spyro_menu_ui.cpp: told when the menu closes. */
 extern "C" void (*spyro_menu_closed_hook)(void);
 extern "C" void (*spyro_menu_closed_hook)(void) = nullptr;
@@ -606,9 +617,44 @@ void spyro_draw(void *ctx, int w, int h) {
 
 /* Main thread: a game page of its own (spyro2-ntsc: spyro_controls.cpp) may
  * take the menu's input first; it returns non-zero for an event it used. */
+#if defined(SPYRO_MENU_KEYBINDS)
+/* The menus move with the arrows, accept with Enter and go back with Escape.
+ * A key bound to player 1's D-pad, Cross or Circle (keybinds.ini) acts as
+ * that menu key, so the menus follow the game's controls. Other keys pass. */
+bool menu_keys(const SDL_Event &in, SDL_Event &out) {
+    if (in.type != SDL_EVENT_KEY_DOWN && in.type != SDL_EVENT_KEY_UP) return false;
+    const PsxKeyBinds *kb = psx_keybinds_get();
+    if (!kb) return false;
+    const PsxPlayerBinds &p = kb->player[0];
+    const SDL_Scancode sc = in.key.scancode;
+    SDL_Scancode to = SDL_SCANCODE_UNKNOWN;
+    if (sc == p.up) to = SDL_SCANCODE_UP;
+    else if (sc == p.down) to = SDL_SCANCODE_DOWN;
+    else if (sc == p.left) to = SDL_SCANCODE_LEFT;
+    else if (sc == p.right) to = SDL_SCANCODE_RIGHT;
+    else if (sc == p.cross) to = SDL_SCANCODE_RETURN;
+    else if (sc == p.circle) to = SDL_SCANCODE_ESCAPE;
+    if (to == SDL_SCANCODE_UNKNOWN || to == sc) return false;
+    out = in;
+    out.key.scancode = to;
+    out.key.key = SDL_GetKeyFromScancode(to, SDL_KMOD_NONE, false);
+    out.key.mod = SDL_KMOD_NONE;
+    return true;
+}
+#endif
+
 int spyro_event(void *ctx, const void *ev) {
-    if (spyro_menu_event_hook && spyro_menu_event_hook(ev, &g_host)) return 1;
-    return g_inner->event ? g_inner->event(ctx, ev) : 0;
+#if defined(SPYRO_MENU_KEYBINDS)
+    SDL_Event mapped;
+    const void *use = ev && menu_keys(*static_cast<const SDL_Event *>(ev), mapped) ? &mapped : ev;
+#else
+    const void *use = ev;
+#endif
+    spyro_menu_raw_event = ev;
+    const int used = spyro_menu_event_hook && spyro_menu_event_hook(use, &g_host);
+    spyro_menu_raw_event = nullptr;
+    if (used) return 1;
+    return g_inner->event ? g_inner->event(ctx, use) : 0;
 }
 
 int spyro_attach(void *ctx, void *window, void *gl, const PsxMenuHost *host) {

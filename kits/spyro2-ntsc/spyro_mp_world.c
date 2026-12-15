@@ -14,18 +14,30 @@
  * addresses on both sides.
  *
  * Only objects that changed since we last sent them, near us, are sent.
- * Gems (type 1), the decorations of type 200 and Sparx (0x78) are skipped:
- * gems spin all the time and are handled as pickups later; every player has
- * their own Sparx.
+ * Decorations of type 200 and Sparx (0x78) are skipped (every player has
+ * their own Sparx).
+ *
+ * Gems (type 1) are not streamed: when one is picked up (byte +0x48 goes
+ * from 1 to 0xFD), message 'G' says so, and the receiver
+ * moves that gem onto its own Spyro, so its game picks it up the normal way
+ * (counter, collected flag, sound, HUD). Each gem is announced once.
+ *   u8 'G', u8 0, u16 level, u32 moby array address, u16 index
  *
  * Message (SPYRO_MP_MSG_MAX bytes at most):
  *   u8 'W', u8 count, u16 level, u32 moby array address,
- *   count x (u16 index, u16 ai bytes, 0x54 moby bytes from +4, ai bytes)
+ *   count x (u16 index, u16 ai bytes | 0x8000 when gone, 0x58 moby bytes,
+ *            ai bytes)
+ * An object that is gone (killed, collected) has no AI pointer at +0 (the
+ * game leaves another value there); the receiver writes that value too.
+ * Otherwise +0 is left alone. Gone objects are not brought back: an update
+ * for a live object we already lost is ignored.
  *
  * Debug server: {"cmd":"mod_cmd","name":"world","args":"status"}
  * Tests with a second instance (no debug server): SPYRO_MP_WORLD_LOG=<file>
  * appends the status and the positions of the objects listed in
- * SPYRO_MP_WORLD_WATCH (comma-separated indexes) once a second.
+ * SPYRO_MP_WORLD_WATCH (comma-separated indexes) once a second; in that
+ * test mode it also obeys "world tp <x> <y> <z>" sent from another instance
+ * (message 'T': puts our Spyro there).
  */
 #include "mod_plugins.h"
 #include "spyro_mp_net.h"
@@ -51,8 +63,10 @@ static uint16_t s_level;
 static uint16_t s_ai_len[W_MAX_MOBYS];
 static uint32_t s_sent_hash[W_MAX_MOBYS];
 static uint8_t s_sent_age[W_MAX_MOBYS];
+static uint8_t s_gem_done[W_MAX_MOBYS];   /* gem picked up here or announced */
 static unsigned s_frame;
-static unsigned s_stat_sent, s_stat_recv, s_stat_applied;
+static unsigned s_gems_sent, s_gems_recv;
+static unsigned s_stat_sent, s_stat_recv, s_stat_applied, s_gone_sent, s_gone_recv, s_gone_applied;
 static uint16_t s_sent_n[W_MAX_MOBYS], s_applied_n[W_MAX_MOBYS], s_kept_n[W_MAX_MOBYS];
 
 static int32_t rd(uint32_t a) { return (int32_t)psx_mod_read_word(a); }
@@ -63,6 +77,9 @@ static int cmp_u32(const void* a, const void* b) {
     uint32_t x = *(const uint32_t*)a, y = *(const uint32_t*)b;
     return x < y ? -1 : x > y;
 }
+
+static uint32_t moby_type(uint32_t moby);
+static uint32_t hash_object(uint32_t moby, int ai_len);
 
 /* A new level (or a reloaded one): count the mobys and size their blocks. */
 static void scan(uint32_t base, uint16_t level) {
@@ -92,16 +109,25 @@ static void scan(uint32_t base, uint16_t level) {
             if (p < base && p + len > base) len = base - p;
         }
         s_ai_len[i] = (uint16_t)(len & ~3u);
-        s_sent_hash[i] = 0;
+        /* gems: only changes from here on (no first send, no resends) */
+        s_sent_hash[i] = moby_type(base + (uint32_t)i * W_MOBY) == 1 ? hash_object(base + (uint32_t)i * W_MOBY, 0) : 0;
         s_sent_age[i] = 0;
+        s_gem_done[i] = 0;
         s_sent_n[i] = s_applied_n[i] = s_kept_n[i] = 0;
     }
 }
 
+static uint32_t moby_type(uint32_t moby) { return psx_mod_read_word(moby + 0x34) >> 16; }   /* u16 at +0x36 */
+
 static int skipped_type(uint32_t moby) {
-    const uint32_t t = psx_mod_read_word(moby + 0x34) >> 16;   /* u16 at +0x36 */
-    return t == 1 || t == 200 || t == 0x78;
+    const uint32_t t = moby_type(moby);
+    return t == 200 || t == 0x78;
 }
+
+/* Gems (type 1) spin and sparkle all the time: words 0x20..0x30 and
+ * 0x44/0x4C change every frame. Their hash leaves those (and the AI block)
+ * out, so a gem is sent only when it is picked up. */
+static int gem_volatile(uint32_t off) { return (off >= 0x20 && off <= 0x30) || off == 0x44 || off == 0x4C; }
 
 /* Who owns the object at (x,y,z): us when no player in our level is closer
  * (ties go to the lower slot). */
@@ -123,28 +149,50 @@ static int we_own(const Player* me, const Player* others, int n, int32_t x, int3
 
 static uint32_t hash_object(uint32_t moby, int ai_len) {
     uint32_t h = 2166136261u;
-    for (uint32_t off = 0x04; off < W_MOBY; off += 4) h = (h ^ psx_mod_read_word(moby + off)) * 16777619u;
+    const int gem = moby_type(moby) == 1;
+    for (uint32_t off = 0x04; off < W_MOBY; off += 4)
+        if (!gem || !gem_volatile(off)) h = (h ^ psx_mod_read_word(moby + off)) * 16777619u;
     const uint32_t p = psx_mod_read_word(moby);
-    for (int off = 0; off < ai_len; off += 4) h = (h ^ psx_mod_read_word(p + (uint32_t)off)) * 16777619u;
+    h = (h ^ p) * 16777619u;
+    if (in_ram(p) && !gem)
+        for (int off = 0; off < ai_len; off += 4) h = (h ^ psx_mod_read_word(p + (uint32_t)off)) * 16777619u;
     return h | 1u;   /* 0 means "never sent" */
 }
 
 static void put16(uint8_t* b, int* n, uint16_t v) { memcpy(b + *n, &v, 2); *n += 2; }
 static void put32(uint8_t* b, int* n, uint32_t v) { memcpy(b + *n, &v, 4); *n += 4; }
 
+#define W_GEM_PICKED 0xFDu   /* byte +0x48 of a gem: 1 while it is there */
+static int gem_picked(uint32_t m) { return (psx_mod_read_word(m + 0x48) & 0xFF) == W_GEM_PICKED; }
+
+static void announce_gems(void) {
+    for (int i = 0; i < s_count; ++i) {
+        const uint32_t m = s_base + (uint32_t)i * W_MOBY;
+        if (s_gem_done[i] || moby_type(m) != 1 || !gem_picked(m)) continue;
+        uint8_t msg[10] = {'G', 0};
+        memcpy(msg + 2, &s_level, 2);
+        memcpy(msg + 4, &s_base, 4);
+        const uint16_t idx = (uint16_t)i;
+        memcpy(msg + 8, &idx, 2);
+        if (spyro_mp_net_send_msg(msg, sizeof(msg))) { s_gem_done[i] = 1; ++s_gems_sent; }
+    }
+}
+
 static void send_owned(const Player* me, const Player* others, int n_others) {
     static uint8_t msg[SPYRO_MP_MSG_MAX];
     int len = 0, count = 0;
     for (int i = 0; i < s_count; ++i) {
         const uint32_t m = s_base + (uint32_t)i * W_MOBY;
-        if (skipped_type(m)) continue;
+        if (skipped_type(m) || moby_type(m) == 1) continue;
         const int32_t x = rd(m + 0x0C), y = rd(m + 0x10), z = rd(m + 0x14);
         if (dist2(me, x, y, z) > (int64_t)W_SYNC_DIST * W_SYNC_DIST) continue;
         if (!we_own(me, others, n_others, x, y, z)) continue;
-        const int ai = s_ai_len[i];
+        const uint32_t p = psx_mod_read_word(m);
+        const int gone = !in_ram(p);
+        const int ai = gone ? 0 : s_ai_len[i];
         const uint32_t h = hash_object(m, ai);
-        if (h == s_sent_hash[i] && ++s_sent_age[i] < W_RESEND) continue;
-        const int need = 4 + (W_MOBY - 4) + ai;
+        if (h == s_sent_hash[i] && (moby_type(m) == 1 || ++s_sent_age[i] < W_RESEND)) continue;
+        const int need = 4 + W_MOBY + ai;
         if (len && len + need > SPYRO_MP_MSG_MAX) {
             msg[1] = (uint8_t)count;
             if (spyro_mp_net_send_msg(msg, len)) ++s_stat_sent;
@@ -158,11 +206,11 @@ static void send_owned(const Player* me, const Player* others, int n_others) {
             put32(msg, &len, s_base);
         }
         put16(msg, &len, (uint16_t)i);
-        put16(msg, &len, (uint16_t)ai);
-        for (uint32_t off = 0x04; off < W_MOBY; off += 4) put32(msg, &len, psx_mod_read_word(m + off));
-        const uint32_t p = psx_mod_read_word(m);
+        put16(msg, &len, (uint16_t)(ai | (gone ? 0x8000 : 0)));
+        for (uint32_t off = 0; off < W_MOBY; off += 4) put32(msg, &len, psx_mod_read_word(m + off));
         for (int off = 0; off < ai; off += 4) put32(msg, &len, psx_mod_read_word(p + (uint32_t)off));
         ++count;
+        s_gone_sent += gone;
         ++s_sent_n[i];
         s_sent_hash[i] = h;
         s_sent_age[i] = 0;
@@ -173,7 +221,31 @@ static void send_owned(const Player* me, const Player* others, int n_others) {
     }
 }
 
+static int test_mode(void) {
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("SPYRO_MP_WORLD_LOG"); v = e && *e; }
+    return v;
+}
+
 static void apply(const uint8_t* msg, int len, const Player* me, const Player* others, int n_others) {
+    if (len == 13 && msg[0] == 'T' && test_mode()) {
+        for (int k = 0; k < 3; ++k) {
+            uint32_t w; memcpy(&w, msg + 1 + 4 * k, 4);
+            psx_mod_write_word(W_SPYRO_ADDR + 4u * (uint32_t)k, w);
+        }
+        return;
+    }
+    if (len == 10 && msg[0] == 'G') {
+        uint16_t level, idx; uint32_t base;
+        memcpy(&level, msg + 2, 2); memcpy(&base, msg + 4, 4); memcpy(&idx, msg + 8, 2);
+        if (level != s_level || base != s_base || idx >= s_count || s_gem_done[idx]) return;
+        const uint32_t m = s_base + (uint32_t)idx * W_MOBY;
+        if (moby_type(m) != 1 || gem_picked(m)) return;
+        s_gem_done[idx] = 1;
+        ++s_gems_recv;
+        for (int k = 0; k < 3; ++k) psx_mod_write_word(m + 0x0C + 4u * (uint32_t)k, (uint32_t)rd(W_SPYRO_ADDR + 4u * (uint32_t)k));
+        return;
+    }
     if (len < 8 || msg[0] != 'W') return;
     uint16_t level; uint32_t base;
     memcpy(&level, msg + 2, 2);
@@ -186,27 +258,33 @@ static void apply(const uint8_t* msg, int len, const Player* me, const Player* o
         memcpy(&idx, msg + at, 2);
         memcpy(&ai, msg + at + 2, 2);
         at += 4;
-        const int body = (W_MOBY - 4) + ai;
+        const int gone = (ai & 0x8000) != 0;
+        ai &= 0x7FFF;
+        s_gone_recv += gone;
+        const int body = W_MOBY + ai;
         if (at + body > len) return;
         const uint8_t* src = msg + at;
         at += body;
-        if (idx >= s_count || ai != s_ai_len[idx]) continue;
+        if (idx >= s_count) continue;
         const uint32_t m = s_base + (uint32_t)idx * W_MOBY;
+        const uint32_t p = psx_mod_read_word(m);
+        if (!in_ram(p) && !gone) continue;              /* we lost it already */
+        if (!gone && ai != s_ai_len[idx]) continue;
         /* The sender thought it was the closest; if we see ourselves closer,
          * we keep ours (and send it). */
         if (we_own(me, others, n_others, rd(m + 0x0C), rd(m + 0x10), rd(m + 0x14))) { ++s_kept_n[idx]; continue; }
         ++s_applied_n[idx];
-        for (uint32_t off = 0x04; off < W_MOBY; off += 4) {
-            uint32_t w; memcpy(&w, src + off - 4, 4);
+        s_gone_applied += gone;
+        for (uint32_t off = gone ? 0 : 4; off < W_MOBY; off += 4) {
+            uint32_t w; memcpy(&w, src + off, 4);
             psx_mod_write_word(m + off, w);
         }
-        const uint32_t p = psx_mod_read_word(m);
-        if (in_ram(p))
+        if (!gone)
             for (int off = 0; off < ai; off += 4) {
-                uint32_t w; memcpy(&w, src + (W_MOBY - 4) + off, 4);
+                uint32_t w; memcpy(&w, src + W_MOBY + off, 4);
                 psx_mod_write_word(p + (uint32_t)off, w);
             }
-        s_sent_hash[idx] = hash_object(m, ai);   /* not ours to resend as changed */
+        s_sent_hash[idx] = hash_object(m, gone ? 0 : ai);   /* not ours to resend as changed */
         ++s_stat_applied;
     }
 }
@@ -248,6 +326,7 @@ static void world_vblank(void) {
         ++s_stat_recv;
         apply(buf, len, &me, others, n_others);
     }
+    if (n_others) announce_gems();
     if (n_others && s_frame % W_EVERY == 0) send_owned(&me, others, n_others);
 }
 
@@ -266,12 +345,13 @@ static void debug_log(void) {
         }
     }
     if (!f || s_frame % 60) return;
-    fprintf(f, "f=%u level=%u mobys=%d sent=%u recv=%u applied=%u", s_frame, s_level, s_count,
-            s_stat_sent, s_stat_recv, s_stat_applied);
+    fprintf(f, "gems=%d/%d/%d s%u r%u ", rd(0x800670CCu), rd(0x80067660u), rd(0x8006AC08u), s_gems_sent, s_gems_recv);
+    fprintf(f, "f=%u level=%u mobys=%d sent=%u recv=%u applied=%u gone s/r/a=%u/%u/%u", s_frame, s_level, s_count,
+            s_stat_sent, s_stat_recv, s_stat_applied, s_gone_sent, s_gone_recv, s_gone_applied);
     for (int i = 0; i < n_watch; ++i)
         if (s_base && watch[i] < s_count) {
             const uint32_t m = s_base + (uint32_t)watch[i] * W_MOBY;
-            fprintf(f, " [%d %d,%d,%d s%u a%u k%u]", watch[i], rd(m + 0x0C), rd(m + 0x10), rd(m + 0x14),
+            fprintf(f, " [%d p%08x %d,%d,%d s%u a%u k%u]", watch[i], psx_mod_read_word(m), rd(m + 0x0C), rd(m + 0x10), rd(m + 0x14),
                     s_sent_n[watch[i]], s_applied_n[watch[i]], s_kept_n[watch[i]]);
         }
     fputc('\n', f);
@@ -279,8 +359,14 @@ static void debug_log(void) {
 }
 
 static int world_command(const char* args, char* reply, int cap) {
-    int n = snprintf(reply, (size_t)cap, "level=%u base=%08x mobys=%d sent=%u msgs recv=%u objects applied=%u",
-                     s_level, s_base, s_count, s_stat_sent, s_stat_recv, s_stat_applied);
+    int n = snprintf(reply, (size_t)cap, "level=%u base=%08x mobys=%d sent=%u msgs recv=%u objects applied=%u gone s/r/a=%u/%u/%u",
+                     s_level, s_base, s_count, s_stat_sent, s_stat_recv, s_stat_applied, s_gone_sent, s_gone_recv, s_gone_applied);
+    int32_t tp[3];
+    if (args && sscanf(args, "tp %d %d %d", &tp[0], &tp[1], &tp[2]) == 3) {
+        uint8_t msg[13] = {'T'};
+        memcpy(msg + 1, tp, 12);
+        spyro_mp_net_send_msg(msg, sizeof(msg));
+    }
     int i;   /* "watch <i> <j> ...": per-object sent/applied/kept counts */
     const char* a = args && !strncmp(args, "watch", 5) ? args + 5 : 0;
     while (a && sscanf(a, "%d", &i) == 1 && n < cap - 48) {

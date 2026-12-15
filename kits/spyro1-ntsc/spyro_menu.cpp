@@ -562,16 +562,36 @@ extern "C" void (*spyro_menu_draw_hook)(void *ctx, int w, int h, const PsxMenuPr
 extern "C" int (*spyro_menu_event_hook)(const void *sdl_event, const PsxMenuHost *host);
 extern "C" int (*spyro_menu_event_hook)(const void *sdl_event, const PsxMenuHost *host) = nullptr;
 
+/* Set by spyro_menu_ui.cpp: told when the menu closes. */
+extern "C" void (*spyro_menu_closed_hook)(void);
+extern "C" void (*spyro_menu_closed_hook)(void) = nullptr;
+
 namespace {
 
 /* Opening the menu from game code (e.g. an "Options" entry on the title
  * screen): any thread may ask, the main thread opens it on its next poll. */
 std::atomic<bool> g_open_request{false};
+std::atomic<bool> g_close_request{false};
 
 /* is_open runs on the main thread (polled every frame), where set_open must
  * be called (psx_menu_host.h): the request is served here, not in draw. */
+int spyro_is_open_inner(void *ctx);
+/* Wraps the request handling below to tell spyro_menu_ui.cpp when the menu
+ * closes (by any key or request), so a page opened on its own is forgotten. */
 int spyro_is_open(void *ctx) {
+    static int was_open = 0;
+    const int open = spyro_is_open_inner(ctx);
+    if (was_open && !open && spyro_menu_closed_hook) spyro_menu_closed_hook();
+    was_open = open;
+    return open;
+}
+
+int spyro_is_open_inner(void *ctx) {
     const int open = g_inner->is_open ? g_inner->is_open(ctx) : 0;
+    if (g_close_request.exchange(false) && open && g_inner->set_open) {
+        g_inner->set_open(ctx, 0);
+        return g_inner->is_open ? g_inner->is_open(ctx) : 0;
+    }
     if (g_open_request.exchange(false) && !open && g_inner->set_open) {
         g_inner->set_open(ctx, 1);
         return g_inner->is_open ? g_inner->is_open(ctx) : 1;
@@ -642,5 +662,13 @@ const Registration g_registration;
 extern "C" void spyro_menu_request_open(void) {
 #if defined(SPYRO_HAS_MENU)
     g_open_request = true;
+#endif
+}
+
+/* Close the menu on the main thread's next poll (e.g. leaving a page that
+ * was opened on its own from the title screen). Any thread. */
+extern "C" void spyro_menu_request_close(void) {
+#if defined(SPYRO_HAS_MENU)
+    g_close_request = true;
 #endif
 }

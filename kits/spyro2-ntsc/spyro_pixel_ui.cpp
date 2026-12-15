@@ -3,7 +3,7 @@
  *   - The in-game menu (spyro_menu_ui.cpp) is rendered into a 240-line
  *     framebuffer and scaled up to the window without smoothing, so its text
  *     and panels have the same big pixels as the game at any resolution.
- *   - On the title screen, the "Options" entry under New Game / Load Game
+ *   - On the title screen, the "Multiplayer" and "Settings" entries under New Game / Load Game
  *     (spyro_title.c) is drawn here: the title has no text font of its own (its
  *     words are pictures), so the label is written in the menu font on a
  *     512x240 layer laid exactly over the game's picture.
@@ -33,7 +33,7 @@
 
 extern "C" {
 extern void (*spyro_menu_draw_hook)(void *ctx, int w, int h, const PsxMenuProvider *menu);
-int spyro_title_options_label(void);  /* spyro_title.c: -1 hidden, 0 shown, 1 lit */
+int spyro_title_options_label(void);  /* spyro_title.c: -1 hidden, else lit entry (0 none, 1, 2) */
 int spyro_title_loading(uint32_t *seq, uint32_t *x, uint32_t *y);  /* spyro_title.c */
 extern int g_psx_display_crop_rows;   /* gpu.c (framework patch level 8) */
 extern int g_host_osd_toasts_muted;   /* host_osd.c (framework patch level 18) */
@@ -175,7 +175,7 @@ constexpr float kLabelPx = 31.0f;
 /* The font's letters sit further apart than the game's. */
 constexpr float kLabelSpacing = -3.0f;
 /* PS1 coordinates: centred low on the screen, at Spyro's feet. */
-constexpr float kLabelCx = 256.0f, kLabelY = 196.0f;
+constexpr float kLabelCx = 256.0f, kLabelY = 170.0f, kLabelStep = 18.0f;
 constexpr ImU32 kLabelNormal = IM_COL32(255, 231, 206, 255);
 constexpr ImU32 kLabelLit = IM_COL32(255, 255, 49, 255);
 constexpr ImU32 kLabelShadow = IM_COL32(40, 20, 44, 255);
@@ -252,7 +252,12 @@ void draw_text_at(const char *text, float cx, float y, ImU32 col) {
     dl->AddText(g_label_font, kLabelPx, at, col, text);
 }
 
-void draw_label(int lit) { draw_text_at("Options", kLabelCx, kLabelY, lit ? kLabelLit : kLabelNormal); }
+/* The title entries, top to bottom; lit is the entry number (1-based) or 0. */
+void draw_label(int lit) {
+    const char *const entries[] = {"Multiplayer", "Settings"};
+    for (int i = 0; i < 2; ++i)
+        draw_text_at(entries[i], kLabelCx, kLabelY + kLabelStep * (float)i, lit == i + 1 ? kLabelLit : kLabelNormal);
+}
 
 /* "Loading..." where the game's memory card message would be: shown while
  * spyro_title.c keeps hiding that message (its count moved recently). */

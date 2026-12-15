@@ -43,8 +43,12 @@ extern int recomp_runtime_ui_last_input_pad;
 extern const char *(*recomp_runtime_ui_translate)(const char *);
 }
 
-/* A page the game draws rows for itself (spyro2-ntsc: spyro_controls.cpp),
- * shown as one more section of the pixel-font menu. NULL: none. */
+/* Pages the game draws rows for itself (spyro2-ntsc: spyro_controls.cpp,
+ * spyro_mp_page.cpp), each shown as one more section of the pixel-font menu.
+ * A page registers with spyro_menu_add_page() from a static constructor; its
+ * event handler gets menu input first (main thread) and returns 1 when it
+ * took the event. */
+struct PsxMenuHost;
 struct SpyroMenuExtraPage {
     const char *section;                      /* section name in the list */
     int (*row_count)(void);
@@ -52,8 +56,75 @@ struct SpyroMenuExtraPage {
     int (*row)(int i, char *label, size_t label_cap, char *value, size_t value_cap);
     const char *(*note)(void);                /* description line, or NULL */
 };
-extern "C" const SpyroMenuExtraPage *spyro_menu_extra_page;
-extern "C" const SpyroMenuExtraPage *spyro_menu_extra_page = nullptr;
+typedef int (*SpyroMenuPageEvent)(const void *sdl_event, const PsxMenuHost *host);
+extern "C" int (*spyro_menu_event_hook)(const void *sdl_event, const PsxMenuHost *host);
+
+extern "C" void spyro_menu_request_open(void);   /* spyro_menu.cpp */
+extern "C" void spyro_menu_request_close(void);
+extern "C" RecompRuntimeUi *spyro_menu_model;
+
+namespace {
+constexpr int kMaxPages = 4;
+const SpyroMenuExtraPage *g_pages[kMaxPages];
+SpyroMenuPageEvent g_page_events[kMaxPages];
+bool g_page_direct[kMaxPages];   /* opened on its own, not listed in Settings */
+int g_page_count;
+/* The direct page the menu was opened on (spyro_menu_open_page), or NULL for
+ * the Settings list. Set and cleared on the main thread. */
+const SpyroMenuExtraPage *g_direct_open;
+
+int page_dispatch(const void *ev, const PsxMenuHost *host) {
+    for (int i = 0; i < g_page_count; ++i)
+        if (g_page_events[i] && g_page_events[i](ev, host)) return 1;
+    return 0;
+}
+}  // namespace
+
+extern "C" void spyro_menu_add_page(const SpyroMenuExtraPage *page, SpyroMenuPageEvent event) {
+    if (g_page_count >= kMaxPages) return;
+    g_pages[g_page_count] = page;
+    g_page_events[g_page_count] = event;
+    ++g_page_count;
+    spyro_menu_event_hook = page_dispatch;
+}
+
+/* A page that is not in the Settings list: it opens on its own (from the
+ * title screen) with spyro_menu_open_page, and leaving it closes the menu. */
+extern "C" void spyro_menu_add_direct_page(const SpyroMenuExtraPage *page, SpyroMenuPageEvent event) {
+    if (g_page_count >= kMaxPages) return;
+    g_page_direct[g_page_count] = true;
+    spyro_menu_add_page(page, event);
+}
+
+/* Open the menu on the direct page named section, or on the Settings list
+ * when section is NULL. Main thread. */
+extern "C" void spyro_menu_closed(void);
+extern "C" void (*spyro_menu_closed_hook)(void);   /* spyro_menu.cpp */
+extern "C" void spyro_menu_open_page(const char *section) {
+    spyro_menu_closed_hook = spyro_menu_closed;
+    g_direct_open = nullptr;
+    for (int i = 0; section && i < g_page_count; ++i)
+        if (g_page_direct[i] && std::strcmp(g_pages[i]->section, section) == 0) g_direct_open = g_pages[i];
+    spyro_menu_request_open();
+}
+
+/* Leave a direct page: the menu closes. Main thread. */
+extern "C" void spyro_menu_close_page(void) {
+    g_direct_open = nullptr;
+    spyro_menu_request_close();
+}
+
+/* spyro_menu.cpp: the menu was closed (any way). */
+extern "C" void spyro_menu_closed(void) { g_direct_open = nullptr; }
+
+/* Whether page is the one on screen: its direct page, or its section. */
+extern "C" int spyro_menu_page_is_open(const SpyroMenuExtraPage *page) {
+    RecompRuntimeUi *ui = spyro_menu_model;
+    if (!ui || !ui->open) return 0;
+    if (g_direct_open) return g_direct_open == page;
+    return ui->in_section && ui->section_index < ui->section_count &&
+           std::strcmp(ui->sections[ui->section_index], page->section) == 0;
+}
 /* The menu model, for the extra page's input (set while the menu draws). */
 extern "C" RecompRuntimeUi *spyro_menu_model;
 extern "C" RecompRuntimeUi *spyro_menu_model = nullptr;
@@ -556,9 +627,10 @@ void prune_model(RecompRuntimeUi *ui) {
         if (recomp_runtime_ui_section_item_count(ui, i) == 0) { std::free((void *)ui->sections[i]); continue; }
         ui->sections[n++] = ui->sections[i];
     }
-    /* the game's own page, at the end (the array holds one slot per item) */
-    if (spyro_menu_extra_page && n < ui->config.item_count) {
-        const char *name = spyro_menu_extra_page->section;
+    /* the game's own pages, at the end (the array holds one slot per item) */
+    for (int pg = 0; pg < g_page_count && n < ui->config.item_count; ++pg) {
+        if (g_page_direct[pg]) continue;
+        const char *name = g_pages[pg]->section;
         char *copy = (char *)std::malloc(std::strlen(name) + 1);
         if (copy) { std::strcpy(copy, name); ui->sections[n++] = copy; }
     }
@@ -567,9 +639,13 @@ void prune_model(RecompRuntimeUi *ui) {
     ui->in_section = 0;
 }
 
-bool extra_page_open(const RecompRuntimeUi *ui) {
-    return spyro_menu_extra_page && ui->in_section && ui->section_index < ui->section_count &&
-           std::strcmp(ui->sections[ui->section_index], spyro_menu_extra_page->section) == 0;
+/* The game page whose section is open, or NULL. */
+const SpyroMenuExtraPage *extra_page_open(const RecompRuntimeUi *ui) {
+    if (g_direct_open) return g_direct_open;
+    if (!ui->in_section || ui->section_index >= ui->section_count) return nullptr;
+    for (int i = 0; i < g_page_count; ++i)
+        if (std::strcmp(ui->sections[ui->section_index], g_pages[i]->section) == 0) return g_pages[i];
+    return nullptr;
 }
 
 void order_sections(RecompRuntimeUi *ui) {
@@ -966,16 +1042,16 @@ void render_list(RecompRuntimeUi *ui) {
         const bool lit = list_blink_lit();
         const float row_top = 52.0f, row_bottom = 192.0f;
 
-        if (!ui->in_section) {
-            list_center(v, F.title, 18.0f, kListText, TR("Options"));
+        if (!ui->in_section && !g_direct_open) {
+            list_center(v, F.title, 18.0f, kListText, TR("Settings"));
             const float step = list_h(v, F.title) + 3.0f;
             for (size_t i = 0; i < ui->section_count; ++i) {
                 const bool sel = i == ui->section_index;
                 list_center(v, F.title, row_top + (float)i * step, sel && lit ? kListLit : kListText,
                             TR(ui->sections[i]));
             }
-        } else if (extra_page_open(ui)) {
-            const SpyroMenuExtraPage &pg = *spyro_menu_extra_page;
+        } else if (const SpyroMenuExtraPage *open_page = extra_page_open(ui)) {
+            const SpyroMenuExtraPage &pg = *open_page;
             list_center(v, F.title, 18.0f, kListText, TR(pg.section));
             const int count = pg.row_count();
             const float step = list_h(v, F.body) + 3.0f;
@@ -1049,7 +1125,7 @@ void render_list(RecompRuntimeUi *ui) {
         if (ui->status_frames && !ui->confirm_item && std::strncmp(ui->status, "Press again", 11) != 0)
             list_center(v, F.body, 214.0f, kListLit, TR(ui->status));
         if (ui->status_frames) recomp_runtime_ui_advance_status(ui, io.DeltaTime * 60.0f);
-        list_hints(v, ui->in_section != 0, 226.0f);
+        list_hints(v, ui->in_section != 0 || g_direct_open, 226.0f);
     }
     ImGui::End();
     ImGui::PopFont();

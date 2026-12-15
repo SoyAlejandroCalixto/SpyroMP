@@ -38,6 +38,9 @@ typedef struct SpyroMpPeer {
 
 /* Start the network thread from the configuration (no-op when mode = off). */
 void spyro_mp_net_start(void);
+/* Stop the session (closing its room) and start again from multiplayer.ini;
+ * returns at once. Used by the menu's Multiplayer page. */
+void spyro_mp_net_restart(void);
 /* Our latest snapshot (called once per game frame). */
 void spyro_mp_net_publish(const SpyroMpSnapshot* snap);
 /* Copy the other players into out[]; returns how many. */

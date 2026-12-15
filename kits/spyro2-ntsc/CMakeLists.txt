@@ -55,7 +55,7 @@ psxrecomp_add_game_runtime(psx-runtime
     GEN_MARKER "generated/SCUS_944.25_dispatch.c"
     GEN_FULL_GLOB "generated/SCUS_944.25_full_*.c"
     CODEGEN_SETUP_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/codegen_setup.c"
-    EXTRAS_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/spyro_mp.c" "${CMAKE_CURRENT_SOURCE_DIR}/spyro_mp_net.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/spyro_title.c" "${CMAKE_CURRENT_SOURCE_DIR}/spyro_widescreen.c" "${CMAKE_CURRENT_SOURCE_DIR}/spyro_crop.c" "${CMAKE_CURRENT_SOURCE_DIR}/spyro_menu.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/spyro_menu_ui.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/spyro_savestate_ui.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/spyro_pixel_ui.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/spyro_controls.cpp"
+    EXTRAS_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/spyro_mp.c" "${CMAKE_CURRENT_SOURCE_DIR}/spyro_mp_net.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/spyro_title.c" "${CMAKE_CURRENT_SOURCE_DIR}/spyro_widescreen.c" "${CMAKE_CURRENT_SOURCE_DIR}/spyro_crop.c" "${CMAKE_CURRENT_SOURCE_DIR}/spyro_menu.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/spyro_menu_ui.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/spyro_savestate_ui.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/spyro_pixel_ui.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/spyro_controls.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/spyro_mp_page.cpp"
 )
 
 set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/spyro_widescreen.c"

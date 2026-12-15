@@ -4,12 +4,14 @@
  *     and the choice screen is never seen; the card messages read "Loading...".
  *   - The "Memory Card 1  (triangle) to Return" line is gone, and so is
  *     triangle on the New Game / Load Game row (it led back to the card choice).
- *   - An "Options" entry under that row opens the in-game menu (spyro_menu.cpp);
- *     its label is drawn by spyro_pixel_ui.cpp (the title has no text font).
+ *   - "Multiplayer" and "Settings" entries under that row open the in-game
+ *     menu (spyro_menu_ui.cpp): the Multiplayer page on its own, or the
+ *     Settings list. Their labels are drawn by spyro_pixel_ui.cpp (the title
+ *     has no text font).
  *
  * Input goes through a pad transform (player 1, offline only): on the title
  * screen it presses cross for the card choice and takes the buttons that move
- * to and pick "Options". Drawing goes through function-filter hooks on the
+ * to and pick those entries. Drawing goes through function-filter hooks on the
  * title overlay; overlay code is compiled in shards, and a hooked function is
  * seen only when called from another shard (both hooks below are). Every hook
  * checks the game state and the overlay's first instruction, so another
@@ -29,7 +31,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-void spyro_menu_request_open(void);  /* spyro_menu.cpp */
+void spyro_menu_open_page(const char* section);  /* spyro_menu_ui.cpp; NULL: Settings */
 void spyro_title_activate(void);     /* called from spyro_mp.c's activation */
 
 #define T_GAME_STATE    0x800681C8u
@@ -66,7 +68,10 @@ static int on_row(uint32_t phase, uint32_t sub) { return phase == 1 && sub == 1;
 #define PAD_TRIANGLE 0x1000u
 #define PAD_CROSS    0x4000u
 
-static volatile int s_on_options;  /* the cursor is on Options */
+/* Title entries under the New Game / Load Game row. */
+enum { T_ROW = 0, T_MULTIPLAYER = 1, T_SETTINGS = 2, T_ENTRIES = 3 };
+static volatile int s_cursor;      /* T_ROW, or the entry it is on */
+#define s_on_options (s_cursor != T_ROW)
 static uint32_t s_prev_held;       /* host buttons of the last transform */
 static unsigned s_n_pad, s_n_card, s_n_open;
 static int s_auto_card = 1;  /* debug: "auto 0" turns the card skip off, "auto 2" only its pressing */
@@ -87,7 +92,7 @@ static int title_pad(const PSXModPadFrame* in, PSXModPadOutput* out) {
     s_prev_held = raw;
     if (in->player != 0) return 0;
     if (!on_title()) {
-        s_on_options = 0;
+        s_cursor = T_ROW;
         if (!(raw & ~(~in->buttons & 0xFFFFu))) return 0;
         out->buttons = ~raw & 0xFFFFu;  /* debug presses outside the title */
         return 1;
@@ -98,27 +103,31 @@ static int title_pad(const PSXModPadFrame* in, PSXModPadOutput* out) {
     const uint32_t phase = psx_mod_read_word(T_PHASE);
     if (card_steps(phase, sub)) {
         /* Card choice and read: keep card 1 and tap cross through them. */
-        s_on_options = 0;
+        s_cursor = T_ROW;
         held &= ~(uint32_t)(PAD_TRIANGLE | PAD_LEFT | PAD_RIGHT | PAD_CROSS);
         const uint32_t frames = psx_mod_read_word(T_FRAMES);
         if (s_auto_card != 1) held |= raw & (PAD_CROSS | PAD_LEFT | PAD_RIGHT | PAD_TRIANGLE);
         else if (frames >= 2 && (frames & 2)) held |= PAD_CROSS;  /* press, release, press... */
     } else if (on_row(phase, sub)) {
         held &= ~(uint32_t)PAD_TRIANGLE;
-        if (edge & (PAD_UP | PAD_DOWN)) s_on_options = !s_on_options;
+        if (edge & PAD_DOWN) s_cursor = (s_cursor + 1) % T_ENTRIES;
+        if (edge & PAD_UP) s_cursor = (s_cursor + T_ENTRIES - 1) % T_ENTRIES;
         if (s_on_options) {
-            if (edge & (PAD_CROSS | PAD_START)) { ++s_n_open; spyro_menu_request_open(); }
+            if (edge & (PAD_CROSS | PAD_START)) {
+                ++s_n_open;
+                spyro_menu_open_page(s_cursor == T_MULTIPLAYER ? "Multiplayer" : 0);
+            }
             held &= ~(uint32_t)(PAD_CROSS | PAD_START | PAD_LEFT | PAD_RIGHT);
         }
     } else {
-        s_on_options = 0;
+        s_cursor = T_ROW;
         if (held == (~in->buttons & 0xFFFFu)) return 0;
     }
     out->buttons = ~held & 0xFFFFu;
     return 1;
 }
 
-/* The card line is not drawn. "Options" takes its place, drawn by
+/* The card line is not drawn. The entries take its place, drawn by
  * spyro_pixel_ui.cpp over the game's picture (see spyro_title_options_label). */
 static int card_line_filter(CPUState* cpu, uint32_t address) {
     (void)address;
@@ -128,15 +137,16 @@ static int card_line_filter(CPUState* cpu, uint32_t address) {
     return 1;
 }
 
-/* For the label: -1 hidden, 0 shown, 1 lit (the game's own highlight blink,
- * lit for 11 of 16 frames). Any thread. */
+/* For the labels: -1 hidden, else which entry is lit (0 none, T_MULTIPLAYER
+ * or T_SETTINGS; the game's own highlight blink, lit for 11 of 16 frames).
+ * Any thread. */
 int spyro_title_options_label(void) {
     if (!title_overlay(T_FN_CARD_LINE, T_OP_CARD_LINE)) return -1;
     if (!on_row(psx_mod_read_word(T_PHASE), psx_mod_read_word(T_SUBSTATE))) return -1;
-    return s_on_options && (psx_mod_read_word(T_FRAMES) & 0xF) < 11;
+    return (psx_mod_read_word(T_FRAMES) & 0xF) < 11 ? s_cursor : 0;
 }
 
-/* While Options has the cursor, neither New Game nor Load Game is lit. */
+/* While an entry has the cursor, neither New Game nor Load Game is lit. */
 /* The memory card messages: "Accessing MEMORY CARDS..." while the game
  * reads the card, and the card choice (phase 2, substate 4: "Select MEMORY
  * CARD:" and the two slots; the pad transform makes the choice). None is

@@ -95,6 +95,24 @@ int g_my_slot = -1;
 std::string g_status = "off";
 std::string g_room_status;   /* room finder state, shown before g_status */
 
+/* Restart (spyro_mp_net_restart): every thread notes the generation it was
+ * started in and leaves when it changes; g_threads counts the ones still
+ * running, so the next session starts only after the last one is gone. */
+std::atomic<int> g_gen{0};
+std::atomic<int> g_threads{0};
+struct ThreadMark {
+    ThreadMark() { ++g_threads; }
+    ~ThreadMark() { --g_threads; }
+};
+/* Sleep up to secs; false as soon as a restart begins. */
+bool nap(double secs, int gen) {
+    for (double t = 0; t < secs; t += 0.1) {
+        if (g_gen != gen) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    return g_gen == gen;
+}
+
 double now_s() {
     using namespace std::chrono;
     static const auto t0 = steady_clock::now();
@@ -313,7 +331,10 @@ std::string url_escape(const std::string& v) {
 /* Host: hold a WebSocket to the room; the Worker pushes each join at once and
  * the open socket keeps the room alive, so there is no polling. Returns false
  * if the socket could not be opened. */
-bool ws_session(const std::string& token) {
+#ifdef _WIN32
+HINTERNET g_ws;   /* the host's open socket, so a restart can close it (g_mu) */
+#endif
+bool ws_session(const std::string& token, int gen) {
     std::string url = g_cfg.server + "/ws?key=" + url_escape(g_cfg.room) + "&token=" + token;
     std::wstring wurl(url.begin(), url.end());
     URL_COMPONENTS uc{}; uc.dwStructSize = sizeof(uc);
@@ -330,6 +351,7 @@ bool ws_session(const std::string& token) {
                                              uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
                         : nullptr;
     HINTERNET ws = nullptr;
+    if (req) WinHttpSetTimeouts(req, 5000, 5000, 5000, 0);   /* the socket itself waits for pushes */
     if (req && WinHttpSetOption(req, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, nullptr, 0) &&
         WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, nullptr, 0, 0, 0) &&
         WinHttpReceiveResponse(req, nullptr)) {
@@ -350,6 +372,11 @@ bool ws_session(const std::string& token) {
     }
     /* A ping a minute keeps NATs and proxies from closing the idle socket;
      * the Worker answers it without waking up. */
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        g_ws = ws;
+    }
+    if (g_gen != gen) WinHttpWebSocketShutdown(ws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
     std::atomic<bool> alive{true};
     std::thread pinger([&] {
         for (int i = 0; alive; ++i) {
@@ -375,6 +402,10 @@ bool ws_session(const std::string& token) {
         msg.clear();
     }
     alive = false;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        g_ws = nullptr;
+    }
     WinHttpWebSocketClose(ws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
     pinger.join();
     WinHttpCloseHandle(ws);
@@ -383,26 +414,27 @@ bool ws_session(const std::string& token) {
     return true;
 }
 #else
-bool ws_session(const std::string&) { return false; }
+bool ws_session(const std::string&, int) { return false; }
 #endif
 
 /* Host: register the room, then hold a WebSocket to it: the open socket keeps
  * the room alive and the Worker pushes each joiner to punch. No polling. */
-void host_room_main() {
+void host_room_main(int gen) {
+    ThreadMark mark;
     const std::string body = "{\"key\":\"" + json_escape(g_cfg.room) + "\",\"port\":" + std::to_string(g_cfg.port) +
                              ",\"name\":\"" + json_escape(g_cfg.name) + "\",\"max\":" + std::to_string(g_cfg.max_players) +
                              ",\"lan\":\"" + lan_ip() + "\"}";
     std::string token;
-    for (;;) {
+    while (g_gen == gen) {
         if (token.empty()) {
             std::string r = http("/host", body);
             token = json_get(r, "token");
             std::lock_guard<std::mutex> lk(g_mu);
             g_room_status = token.empty() ? "room server: " + (r.empty() ? std::string("unreachable") : json_get(r, "error"))
                                           : "room \"" + g_cfg.room + "\" open";
-        } else if (ws_session(token)) {
+        } else if (ws_session(token, gen)) {
             /* Socket closed (network, Worker restart): reopen at once. */
-            std::this_thread::sleep_for(std::chrono::seconds(2));
+            nap(2, gen);
             continue;
         } else {
             /* Could not open it: the room expired (bad token) or the Worker
@@ -411,8 +443,11 @@ void host_room_main() {
             std::lock_guard<std::mutex> lk(g_mu);
             g_room_status = "room server: no connection, retrying";
         }
-        std::this_thread::sleep_for(std::chrono::seconds(5));
+        nap(5, gen);
     }
+    /* Restarted: take the room down so nobody is sent to it. */
+    if (!token.empty())
+        http("/close", "{\"key\":\"" + json_escape(g_cfg.room) + "\",\"token\":\"" + token + "\"}");
 }
 
 /* Joiner: ask the Worker for the host. Fills address/port; false if none. */
@@ -437,7 +472,7 @@ void send_to(sock_t s, const Buf& b, const sockaddr_storage& a, socklen_t len) {
     sendto(s, (const char*)b.d, (int)b.n, 0, (const sockaddr*)&a, len);
 }
 
-void host_loop(sock_t s) {
+void host_loop(sock_t s, int gen) {
     {
         std::lock_guard<std::mutex> lk(g_mu);
         g_slots[0].used = true;
@@ -446,7 +481,7 @@ void host_loop(sock_t s) {
     }
     double next_send = 0, next_names = 0, next_punch = 0;
     uint32_t seq = 0;
-    for (;;) {
+    while (g_gen == gen) {
         fd_set rs; FD_ZERO(&rs); FD_SET(s, &rs);
         timeval tv{0, 5000};
         if (select((int)s + 1, &rs, nullptr, nullptr, &tv) > 0) {
@@ -551,11 +586,11 @@ void host_loop(sock_t s) {
     }
 }
 
-void client_loop(sock_t s, const sockaddr_storage& host, socklen_t hlen) {
+void client_loop(sock_t s, const sockaddr_storage& host, socklen_t hlen, int gen) {
     double next_send = 0, next_hello = 0, last_heard = -1e9;
     uint32_t seq = 0;
     bool joined = false;
-    for (;;) {
+    while (g_gen == gen) {
         fd_set rs; FD_ZERO(&rs); FD_SET(s, &rs);
         timeval tv{0, 5000};
         if (select((int)s + 1, &rs, nullptr, nullptr, &tv) > 0) {
@@ -634,7 +669,8 @@ void client_loop(sock_t s, const sockaddr_storage& host, socklen_t hlen) {
     }
 }
 
-void net_main() {
+void net_main(int gen) {
+    ThreadMark mark;
 #ifdef _WIN32
     WSADATA wsa;
     WSAStartup(MAKEWORD(2, 2), &wsa);
@@ -646,7 +682,12 @@ void net_main() {
     bind_addr.sin_family = AF_INET;
     bind_addr.sin_addr.s_addr = htonl(INADDR_ANY);
     bind_addr.sin_port = htons(host ? (uint16_t)g_cfg.port : 0);
-    if (bind(s, (sockaddr*)&bind_addr, sizeof(bind_addr)) != 0) {
+    bool bound = false;
+    for (int tries = 0; tries < 20 && !bound && g_gen == gen; ++tries) {   /* a restart's old socket may linger */
+        bound = bind(s, (sockaddr*)&bind_addr, sizeof(bind_addr)) == 0;
+        if (!bound) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    if (!bound) {
         std::lock_guard<std::mutex> lk(g_mu);
         g_status = "cannot bind UDP port " + std::to_string(g_cfg.port);
         std::fprintf(stdout, "spyro-mp: %s\n", g_status.c_str());
@@ -655,19 +696,21 @@ void net_main() {
     }
     if (host) {
         std::fprintf(stdout, "spyro-mp: hosting on UDP %d, max %d players\n", g_cfg.port, g_cfg.max_players);
-        if (!g_cfg.room.empty()) std::thread(host_room_main).detach();
-        host_loop(s);
+        if (!g_cfg.room.empty()) std::thread(host_room_main, gen).detach();
+        host_loop(s, gen);
+        sock_close(s);
         return;
     }
     if (!g_cfg.room.empty()) {
         sockaddr_in me{}; socklen_t mlen = sizeof(me);
         getsockname(s, (sockaddr*)&me, &mlen);
         const int local_port = ntohs(me.sin_port);
-        while (!join_room(local_port)) std::this_thread::sleep_for(std::chrono::seconds(5));
+        while (!join_room(local_port))
+            if (!nap(5, gen)) { sock_close(s); return; }
         /* Until the host lets us in, keep telling the Worker so it keeps punching. */
-        std::thread([local_port] {
-            for (;;) {
-                std::this_thread::sleep_for(std::chrono::seconds(8));
+        std::thread([local_port, gen] {
+            ThreadMark mark;
+            while (nap(8, gen)) {
                 bool in;
                 { std::lock_guard<std::mutex> lk(g_mu); in = g_my_slot >= 0; }
                 if (!in) join_room(local_port);
@@ -681,6 +724,7 @@ void net_main() {
     if (getaddrinfo(g_cfg.address.c_str(), port.c_str(), &hints, &res) != 0 || !res) {
         std::lock_guard<std::mutex> lk(g_mu);
         g_status = "cannot resolve " + g_cfg.address;
+        sock_close(s);
         return;
     }
     sockaddr_storage h{};
@@ -688,7 +732,8 @@ void net_main() {
     socklen_t hlen = (socklen_t)res->ai_addrlen;
     freeaddrinfo(res);
     std::fprintf(stdout, "spyro-mp: joining %s:%d\n", g_cfg.address.c_str(), g_cfg.port);
-    client_loop(s, h, hlen);
+    client_loop(s, h, hlen, gen);
+    sock_close(s);
 }
 
 }  // namespace
@@ -700,7 +745,37 @@ extern "C" void spyro_mp_net_start(void) {
         g_status = "off";
         return;
     }
-    std::thread(net_main).detach();
+    std::thread(net_main, g_gen.load()).detach();
+}
+
+/* Stop the current session (rooms are closed) and start again from
+ * multiplayer.ini. Returns at once; the new session starts on its own
+ * thread once the old threads are gone. */
+extern "C" void spyro_mp_net_restart(void) {
+    g_started = true;
+    const int gen = ++g_gen;
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+#ifdef _WIN32
+        if (g_ws) WinHttpWebSocketShutdown(g_ws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
+#endif
+        for (auto& sl : g_slots) sl = Slot{};
+        g_my_slot = -1;
+        g_punch.clear();
+        g_room_status.clear();
+        g_status = "restarting";
+    }
+    std::thread([gen] {
+        for (int i = 0; i < 100 && g_threads > 0; ++i)   /* HTTP calls time out within 5 s */
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (g_gen != gen) return;                         /* restarted again meanwhile */
+        Config c = load_config();
+        std::lock_guard<std::mutex> lk(g_mu);
+        g_cfg = c;
+        if (g_cfg.mode != "host" && g_cfg.mode != "join") { g_status = "off"; return; }
+        g_status = "starting";
+        std::thread(net_main, gen).detach();
+    }).detach();
 }
 
 extern "C" void spyro_mp_net_publish(const SpyroMpSnapshot* snap) {

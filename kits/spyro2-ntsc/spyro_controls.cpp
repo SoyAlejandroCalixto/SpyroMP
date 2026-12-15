@@ -6,7 +6,7 @@
  *   - controller buttons to input.ini's [mapping] (then the runtime reloads it).
  * The last row puts both back to the defaults.
  *
- * The rows are drawn by spyro_menu_ui.cpp (spyro_menu_extra_page); input comes
+ * The rows are drawn by spyro_menu_ui.cpp (spyro_menu_add_page); input comes
  * first to this file through spyro_menu.cpp's event hook (main thread).
  */
 #if defined(RECOMP_LAUNCHER) && defined(__has_include)
@@ -37,9 +37,9 @@ struct SpyroMenuExtraPage {
     const char *(*note)(void);
 };
 extern "C" {
-extern const SpyroMenuExtraPage *spyro_menu_extra_page;
 extern RecompRuntimeUi *spyro_menu_model;
-extern int (*spyro_menu_event_hook)(const void *sdl_event, const PsxMenuHost *host);
+void spyro_menu_add_page(const SpyroMenuExtraPage *page,
+                         int (*event)(const void *sdl_event, const PsxMenuHost *host));
 }
 
 namespace {
@@ -302,8 +302,7 @@ int page_event(const void *raw, const PsxMenuHost *host) {
 
 struct Install {
     Install() {
-        spyro_menu_extra_page = &kPage;
-        spyro_menu_event_hook = page_event;
+        spyro_menu_add_page(&kPage, page_event);
     }
 } g_install;
 

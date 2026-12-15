@@ -102,6 +102,7 @@ static uint32_t s_base;           /* moby array of the current level, 0 = none *
 static int s_count;
 static uint16_t s_level;
 static uint16_t s_ai_len[W_MAX_MOBYS];
+static uint32_t s_ai_ptr[W_MAX_MOBYS];   /* its AI block when the level was set up */
 static uint32_t s_sent_hash[W_MAX_MOBYS];
 static uint8_t s_sent_age[W_MAX_MOBYS];
 static unsigned s_sum_sent, s_sum_recv, s_sum_gems;
@@ -146,6 +147,10 @@ static void scan(uint32_t base, uint16_t level) {
         const uint32_t p = psx_mod_read_word(base + (uint32_t)i * W_MOBY);
         uint32_t len = 0;
         if (in_ram(p) && !(p & 3)) {
+            /* Up to the next block of the fixed array. The last one has no
+             * known end: what follows can be the data of a moby spawned
+             * later, which differs between instances (copying over it made
+             * that moby read a bad pointer and crash), so it gets none. */
             for (int k = 0; k < np; ++k)
                 if (ptrs[k] > p) { len = ptrs[k] - p; break; }
             if (len > W_AI_MAX) len = W_AI_MAX;
@@ -153,6 +158,7 @@ static void scan(uint32_t base, uint16_t level) {
             if (p < base && p + len > base) len = base - p;
         }
         s_ai_len[i] = (uint16_t)(len & ~3u);
+        s_ai_ptr[i] = p;
         /* gems: only changes from here on (no first send, no resends) */
         s_sent_hash[i] = moby_type(base + (uint32_t)i * W_MOBY) == 1 ? hash_object(base + (uint32_t)i * W_MOBY, 0) : 0;
         s_sent_age[i] = 0;
@@ -509,6 +515,10 @@ static void apply(const uint8_t* msg, int len, const Player* me, const Player* o
         /* Back from gone: the sender's AI block is at the same address. */
         const uint32_t sp = gone ? 0 : (uint32_t)(src[0] | src[1] << 8 | src[2] << 16 | (uint32_t)src[3] << 24);
         if (!gone && (!in_ram(sp) || ai != s_ai_len[idx])) continue;
+        /* Its data only where OUR moby has it (or had it at level setup,
+         * when it is gone here): an AI block written anywhere else lands on
+         * someone else's data. */
+        if (!gone && ai && sp != p && (in_ram(p) || sp != s_ai_ptr[idx])) continue;
         /* The sender thought it was the closest; if we see ourselves closer,
          * we keep ours (and send it). */
         if (we_own(me, others, n_others, rd(m + 0x0C), rd(m + 0x10), rd(m + 0x14))) { ++s_kept_n[idx]; continue; }

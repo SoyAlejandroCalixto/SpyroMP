@@ -2,3 +2,6 @@
 __pycache__/
 .ignore/
 .build/
+
+# Local working notes
+PLAN.md

@@ -100,6 +100,8 @@ Enemies are idle until Spyro is near. Ripto's Rage enemies drop no gems
 | 0x80015784 | after the camera matrices are built (widescreen hook). |
 | 0x80043858 | ListMobys: hand-written moby pass. Walks [0x80066F14] by 0x58 (skips +0x48 < 0, stops at 0xFF), culls (zone, distance) and lists the visible ones; writes +0x4D. Draws nothing itself. |
 | 0x80044504 | DrawMobys: draws what ListMobys listed. Calling ListMobys + DrawMobys with 0x80066F14 pointing at a small array of our own draws just those mobys (used for remote Sparx). |
+| 0x80048F04 | DrawFlame: draws Spyro's flame breath from the flame state at 0x8006AA1C. Only reads it (no damage). Found by NOPing each object-pass call (jal at 0x8004C644) while flaming: only this one removes the flame. |
+| 0x8006AA1C | flame state: +0/+4/+8 flame origin x,y,z (s32, near the mouth); +0x20 8 bytes = frame of each of 8 flame parts (0 = none); +0x28 8 bytes per part; +0xB0..+0xC3 rotation matrix. DrawFlame reads only these. A burst lasts ~0.6 s: +0x20 counts up (05030406.. -> 1d1b1c1e -> 0). Seen; written by 0x8002F174..0x8002F3F4 (Spyro's flame code). |
 | 0x8004C534 | the object pass: 0x8001B3E4, ListMobys, DrawMobys, 0x80046FD8, 0x800499D4, 0x8002B078, DrawSpyro x2, DrawSpyroShadow, 0x80048F04. |
 | 0x80077E3C / 0x80079878 | title overlay: card line / menu sprite (spyro_title.c). |
 

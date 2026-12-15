@@ -27,10 +27,20 @@
  *   u8 'W', u8 count, u16 level, u32 moby array address,
  *   count x (u16 index, u16 ai bytes | 0x8000 when gone, 0x58 moby bytes,
  *            ai bytes)
- * An object that is gone (killed, collected) has no AI pointer at +0 (the
- * game leaves another value there); the receiver writes that value too.
- * Otherwise +0 is left alone. Gone objects are not brought back: an update
- * for a live object we already lost is ignored.
+ * While an object is "gone" its +0 holds no AI pointer (0x9FA0 seen) and the
+ * receiver writes that value too; otherwise +0 is left alone. This state is
+ * not final: an enemy hit this way had its AI pointer back about a second
+ * later. So a receiver follows the owner both ways, gone and back: freezing
+ * a copied gone state (ignoring later updates) left the game unable to pick
+ * up gems.
+ *
+ * Level handover: a player who comes into a level others are in must get the
+ * gems they already picked up there. Every W_SUMMARY frames each player sends
+ *   u8 'L', u8 0, u16 level, u32 moby array address, u16 count,
+ *   gems bitmap (count bits: picked up here or announced)
+ * and a receiver picks up the gems it still has (as for 'G'). Enemies need no
+ * handover beyond the normal stream while the "gone" state is not understood
+ * (see above).
  *
  * Debug server: {"cmd":"mod_cmd","name":"world","args":"status"}
  * Tests with a second instance (no debug server): SPYRO_MP_WORLD_LOG=<file>
@@ -56,6 +66,7 @@
 #define W_SYNC_DIST   16000        /* we send only objects this close to us */
 #define W_EVERY       6            /* frames between sends (60 Hz / 6 = 10 Hz) */
 #define W_RESEND      30           /* resend an unchanged object after this many sends */
+#define W_SUMMARY     120          /* frames between level summaries (2 s) */
 
 static uint32_t s_base;           /* moby array of the current level, 0 = none */
 static int s_count;
@@ -63,6 +74,7 @@ static uint16_t s_level;
 static uint16_t s_ai_len[W_MAX_MOBYS];
 static uint32_t s_sent_hash[W_MAX_MOBYS];
 static uint8_t s_sent_age[W_MAX_MOBYS];
+static unsigned s_sum_sent, s_sum_recv, s_sum_gems;
 static uint8_t s_gem_done[W_MAX_MOBYS];   /* gem picked up here or announced */
 static unsigned s_frame;
 static unsigned s_gems_sent, s_gems_recv;
@@ -178,17 +190,40 @@ static void announce_gems(void) {
     }
 }
 
+/* Puts gem i on our Spyro: the game picks it up the normal way. */
+static void pick_gem(int i) {
+    const uint32_t m = s_base + (uint32_t)i * W_MOBY;
+    s_gem_done[i] = 1;
+    for (int k = 0; k < 3; ++k) psx_mod_write_word(m + 0x0C + 4u * (uint32_t)k, (uint32_t)rd(W_SPYRO_ADDR + 4u * (uint32_t)k));
+}
+
+static void send_summary(void) {
+    static uint8_t msg[10 + W_MAX_MOBYS / 8];
+    const int bytes = (s_count + 7) / 8;
+    memset(msg, 0, sizeof(msg));
+    msg[0] = 'L';
+    memcpy(msg + 2, &s_level, 2);
+    memcpy(msg + 4, &s_base, 4);
+    const uint16_t count = (uint16_t)s_count;
+    memcpy(msg + 8, &count, 2);
+    for (int i = 0; i < s_count; ++i) {
+        const uint32_t m = s_base + (uint32_t)i * W_MOBY;
+        if (moby_type(m) == 1 && (s_gem_done[i] || gem_picked(m))) msg[10 + (i >> 3)] |= (uint8_t)(1u << (i & 7));
+    }
+    if (spyro_mp_net_send_msg(msg, 10 + bytes)) ++s_sum_sent;
+}
+
 static void send_owned(const Player* me, const Player* others, int n_others) {
     static uint8_t msg[SPYRO_MP_MSG_MAX];
     int len = 0, count = 0;
     for (int i = 0; i < s_count; ++i) {
         const uint32_t m = s_base + (uint32_t)i * W_MOBY;
         if (skipped_type(m) || moby_type(m) == 1) continue;
+        const uint32_t p = psx_mod_read_word(m);
+        const int gone = !in_ram(p);
         const int32_t x = rd(m + 0x0C), y = rd(m + 0x10), z = rd(m + 0x14);
         if (dist2(me, x, y, z) > (int64_t)W_SYNC_DIST * W_SYNC_DIST) continue;
         if (!we_own(me, others, n_others, x, y, z)) continue;
-        const uint32_t p = psx_mod_read_word(m);
-        const int gone = !in_ram(p);
         const int ai = gone ? 0 : s_ai_len[i];
         const uint32_t h = hash_object(m, ai);
         if (h == s_sent_hash[i] && (moby_type(m) == 1 || ++s_sent_age[i] < W_RESEND)) continue;
@@ -235,15 +270,30 @@ static void apply(const uint8_t* msg, int len, const Player* me, const Player* o
         }
         return;
     }
+    if (len >= 10 && msg[0] == 'L') {
+        uint16_t level, count; uint32_t base;
+        memcpy(&level, msg + 2, 2); memcpy(&base, msg + 4, 4); memcpy(&count, msg + 8, 2);
+        const int bytes = (count + 7) / 8;
+        if (level != s_level || base != s_base || count != s_count || len < 10 + bytes) return;
+        ++s_sum_recv;
+        const uint8_t* gems = msg + 10;
+        for (int i = 0; i < s_count; ++i) {
+            const uint32_t m = s_base + (uint32_t)i * W_MOBY;
+            if (((gems[i >> 3] >> (i & 7)) & 1) && !s_gem_done[i] && moby_type(m) == 1 && !gem_picked(m)) {
+                pick_gem(i);
+                ++s_sum_gems;
+            }
+        }
+        return;
+    }
     if (len == 10 && msg[0] == 'G') {
         uint16_t level, idx; uint32_t base;
         memcpy(&level, msg + 2, 2); memcpy(&base, msg + 4, 4); memcpy(&idx, msg + 8, 2);
         if (level != s_level || base != s_base || idx >= s_count || s_gem_done[idx]) return;
         const uint32_t m = s_base + (uint32_t)idx * W_MOBY;
         if (moby_type(m) != 1 || gem_picked(m)) return;
-        s_gem_done[idx] = 1;
+        pick_gem(idx);
         ++s_gems_recv;
-        for (int k = 0; k < 3; ++k) psx_mod_write_word(m + 0x0C + 4u * (uint32_t)k, (uint32_t)rd(W_SPYRO_ADDR + 4u * (uint32_t)k));
         return;
     }
     if (len < 8 || msg[0] != 'W') return;
@@ -268,21 +318,22 @@ static void apply(const uint8_t* msg, int len, const Player* me, const Player* o
         if (idx >= s_count) continue;
         const uint32_t m = s_base + (uint32_t)idx * W_MOBY;
         const uint32_t p = psx_mod_read_word(m);
-        if (!in_ram(p) && !gone) continue;              /* we lost it already */
-        if (!gone && ai != s_ai_len[idx]) continue;
+        /* Back from gone: the sender's AI block is at the same address. */
+        const uint32_t sp = gone ? 0 : (uint32_t)(src[0] | src[1] << 8 | src[2] << 16 | (uint32_t)src[3] << 24);
+        if (!gone && (!in_ram(sp) || ai != s_ai_len[idx])) continue;
         /* The sender thought it was the closest; if we see ourselves closer,
          * we keep ours (and send it). */
         if (we_own(me, others, n_others, rd(m + 0x0C), rd(m + 0x10), rd(m + 0x14))) { ++s_kept_n[idx]; continue; }
         ++s_applied_n[idx];
         s_gone_applied += gone;
-        for (uint32_t off = gone ? 0 : 4; off < W_MOBY; off += 4) {
+        for (uint32_t off = (gone || !in_ram(p)) ? 0 : 4; off < W_MOBY; off += 4) {
             uint32_t w; memcpy(&w, src + off, 4);
             psx_mod_write_word(m + off, w);
         }
         if (!gone)
             for (int off = 0; off < ai; off += 4) {
                 uint32_t w; memcpy(&w, src + W_MOBY + off, 4);
-                psx_mod_write_word(p + (uint32_t)off, w);
+                psx_mod_write_word(sp + (uint32_t)off, w);
             }
         s_sent_hash[idx] = hash_object(m, gone ? 0 : ai);   /* not ours to resend as changed */
         ++s_stat_applied;
@@ -327,6 +378,7 @@ static void world_vblank(void) {
         apply(buf, len, &me, others, n_others);
     }
     if (n_others) announce_gems();
+    if (n_others && s_frame % W_SUMMARY == 0) send_summary();
     if (n_others && s_frame % W_EVERY == 0) send_owned(&me, others, n_others);
 }
 
@@ -346,6 +398,7 @@ static void debug_log(void) {
     }
     if (!f || s_frame % 60) return;
     fprintf(f, "gems=%d/%d/%d s%u r%u ", rd(0x800670CCu), rd(0x80067660u), rd(0x8006AC08u), s_gems_sent, s_gems_recv);
+    fprintf(f, "sum s%u r%u g%u ", s_sum_sent, s_sum_recv, s_sum_gems);
     fprintf(f, "f=%u level=%u mobys=%d sent=%u recv=%u applied=%u gone s/r/a=%u/%u/%u", s_frame, s_level, s_count,
             s_stat_sent, s_stat_recv, s_stat_applied, s_gone_sent, s_gone_recv, s_gone_applied);
     for (int i = 0; i < n_watch; ++i)
@@ -359,8 +412,9 @@ static void debug_log(void) {
 }
 
 static int world_command(const char* args, char* reply, int cap) {
-    int n = snprintf(reply, (size_t)cap, "level=%u base=%08x mobys=%d sent=%u msgs recv=%u objects applied=%u gone s/r/a=%u/%u/%u",
-                     s_level, s_base, s_count, s_stat_sent, s_stat_recv, s_stat_applied, s_gone_sent, s_gone_recv, s_gone_applied);
+    int n = snprintf(reply, (size_t)cap, "level=%u base=%08x mobys=%d sent=%u msgs recv=%u objects applied=%u gone s/r/a=%u/%u/%u summary s/r=%u/%u gems=%u",
+                     s_level, s_base, s_count, s_stat_sent, s_stat_recv, s_stat_applied, s_gone_sent, s_gone_recv, s_gone_applied,
+                     s_sum_sent, s_sum_recv, s_sum_gems);
     int32_t tp[3];
     if (args && sscanf(args, "tp %d %d %d", &tp[0], &tp[1], &tp[2]) == 3) {
         uint8_t msg[13] = {'T'};

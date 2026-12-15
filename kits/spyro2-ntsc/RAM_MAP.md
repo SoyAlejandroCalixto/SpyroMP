@@ -37,12 +37,17 @@ Tools: `tools/dis.py <exe> <addr> [n]`, `tools/xref.py <exe> <seeds> <lo> <hi>`
 |---|---|---|
 | 0x80066F14 | pointer to the moby array of the current level | Glimmer: 0x801706FC, 218 mobys. Seen. |
 | 0x800670BC | pointer to the end of the moby array | Used by 0x8004C3D4. |
-| moby + 0x00 | pointer to the moby's AI data | Gone (killed / collected) objects have a non-RAM value here (0x9FA0 seen on a killed enemy). |
+| moby + 0x00 | pointer to the moby's AI data | Seen 0x00009FA0 here on enemy 0 (type 496) right after flaming it, with +0x34/+0x35 = 0 and +0x44..+0x4B changed, but about a second later the moby was back to its exact alive bytes at the same spot. Not a reliable "dead" marker; may even be a save-state-load artifact (every try began with a state load). The real death marker is NOT known yet. Writing that 0x9FA0 state into a live moby (and keeping it) stops the game from picking up gems. |
 | moby + 0x0C | x, y, z (s32) | |
 | moby + 0x36 | type (u16) | 1 = gem, 0x78 = Sparx, 200 = decoration (42 in Glimmer), 496 / 554 = Glimmer enemies, 544 = Moneybags. |
 | moby + 0x48 | gem: 1 while there, 0xFD once picked up | Seen; the other 90 gems kept 1. |
 | moby + 0x53 | gem value (& 0x7F) | Read by 0x8004C3D4. |
 | moby size | 0x58 | |
+
+Testing gem pickups by script: write Spyro's x, y, z (0x80069FF0) onto the
+gem with z + 100, about 15 times 0.1 s apart (one write is not enough); +0x48
+goes to 0xFD and 0x800670CC goes up. Killing enemy 0 by script (teleport 500
+units away, press circle) works only now and then.
 
 Enemies are idle until Spyro is near. Ripto's Rage enemies drop no gems
 (kills count towards power-up gates; "fodder" gives butterflies for Sparx).
@@ -71,3 +76,12 @@ Enemies are idle until Spyro is near. Ripto's Rage enemies drop no gems
 | 0x8004C3D4 | MarkCollected(moby): sets the collected bit, adds the gem value. |
 | 0x80015784 | after the camera matrices are built (widescreen hook). |
 | 0x80077E3C / 0x80079878 | title overlay: card line / menu sprite (spyro_title.c). |
+
+## Memory cards (runtime, not the game)
+
+The runtime's `memcard.h` has `memcard_export_raw(card, dst)` /
+`memcard_import_raw(card, src)` (128 KB images), `memcard_rebind_path(card,
+path)`, `memcard_reload_bound()` and `memcard_debug_info(card, &path, ...)`.
+Card files: `.build/games/spyro2-ntsc/project/saves/card1.mcd`, `card2.mcd`.
+The title reads card 1 at the card step (phase 0, substate 2 to 4), so a card
+swapped before that step is the one the game loads.

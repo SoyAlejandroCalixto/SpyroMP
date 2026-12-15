@@ -51,6 +51,18 @@
  * and a receiver picks up the gems it still has (as for 'G') and despawns
  * the objects it still has.
  *
+ * Progress (any level, as long as we are in gameplay): every W_PROGRESS
+ * frames each player sends what it has, and receivers merge it in, so the
+ * host's save gets what a joiner earns elsewhere (addresses from cheat code
+ * lists, see RAM_MAP.md):
+ *   u8 'P', u8 0, u16 0, 32 x u32 gems of level n (0x8006AC04 + 4n),
+ *   32 bytes orbs of level n (bit flags, 0x80069FD0 + n),
+ *   32 bytes talisman of level n (0x8006B264 + n)
+ * Gems per level take the larger value and the total (0x800670CC) goes up by
+ * the same amount, except for the level we are in (n = level id - 10: its
+ * gems come through 'G' and 'L', merging them too would count them twice); orb flags are OR'ed and the orb total (0x8006702C) goes up
+ * by the new bits; talismans are OR'ed.
+ *
  * Debug server: {"cmd":"mod_cmd","name":"world","args":"status"}
  * Tests with a second instance (no debug server): SPYRO_MP_WORLD_LOG=<file>
  * appends the status and the positions of the objects listed in
@@ -76,6 +88,14 @@
 #define W_EVERY       6            /* frames between sends (60 Hz / 6 = 10 Hz) */
 #define W_RESEND      30           /* resend an unchanged object after this many sends */
 #define W_SUMMARY     120          /* frames between level summaries (2 s) */
+#define W_PROGRESS    60           /* frames between progress messages (1 s) */
+#define W_LEVELS      32
+#define W_LEVEL_GEMS  0x8006AC04u  /* + 4n: gems of level n */
+#define W_TOTAL_GEMS  0x800670CCu
+#define W_LEVEL_ORBS  0x80069FD0u  /* + n: orb flags of level n */
+#define W_TOTAL_ORBS  0x8006702Cu  /* byte */
+#define W_TALISMANS   0x8006B264u  /* + n: 1 = talisman of level n */
+#define W_PROGRESS_LEN (4 + 4 * W_LEVELS + 2 * W_LEVELS)
 
 static uint32_t s_base;           /* moby array of the current level, 0 = none */
 static int s_count;
@@ -277,6 +297,47 @@ static void send_summary(void) {
     if (spyro_mp_net_send_msg(msg, 10 + 2 * bytes)) ++s_sum_sent;
 }
 
+static unsigned s_prog_sent, s_prog_recv, s_prog_merged;
+
+static void send_progress(void) {
+    uint8_t msg[W_PROGRESS_LEN] = {'P'};
+    for (int n = 0; n < W_LEVELS; ++n) {
+        const uint32_t g = psx_mod_read_word(W_LEVEL_GEMS + 4u * (uint32_t)n);
+        memcpy(msg + 4 + 4 * n, &g, 4);
+        msg[4 + 4 * W_LEVELS + n] = psx_mod_read_byte(W_LEVEL_ORBS + (uint32_t)n);
+        msg[4 + 5 * W_LEVELS + n] = psx_mod_read_byte(W_TALISMANS + (uint32_t)n);
+    }
+    if (spyro_mp_net_send_msg(msg, sizeof(msg))) ++s_prog_sent;
+}
+
+static int popcount8(unsigned v) { int c = 0; for (; v; v &= v - 1) ++c; return c; }
+
+static void merge_progress(const uint8_t* msg) {
+    ++s_prog_recv;
+    for (int n = 0; n < W_LEVELS; ++n) {
+        uint32_t theirs; memcpy(&theirs, msg + 4 + 4 * n, 4);
+        const uint32_t a = W_LEVEL_GEMS + 4u * (uint32_t)n;
+        const uint32_t mine = psx_mod_read_word(a);
+        if (n != (int)s_level - 10 && theirs > mine && theirs <= 1000) {   /* not our level (see above); 400 gems at most */
+            psx_mod_write_word(a, theirs);
+            psx_mod_write_word(W_TOTAL_GEMS, psx_mod_read_word(W_TOTAL_GEMS) + (theirs - mine));
+            ++s_prog_merged;
+        }
+        const uint8_t orbs = psx_mod_read_byte(W_LEVEL_ORBS + (uint32_t)n);
+        const uint8_t new_orbs = (uint8_t)(msg[4 + 4 * W_LEVELS + n] & ~orbs);
+        if (new_orbs) {
+            psx_mod_write_byte(W_LEVEL_ORBS + (uint32_t)n, (uint8_t)(orbs | new_orbs));
+            psx_mod_write_byte(W_TOTAL_ORBS, (uint8_t)(psx_mod_read_byte(W_TOTAL_ORBS) + popcount8(new_orbs)));
+            ++s_prog_merged;
+        }
+        const uint8_t tal = msg[4 + 5 * W_LEVELS + n];
+        if (tal && !psx_mod_read_byte(W_TALISMANS + (uint32_t)n)) {
+            psx_mod_write_byte(W_TALISMANS + (uint32_t)n, tal);
+            ++s_prog_merged;
+        }
+    }
+}
+
 static void send_owned(const Player* me, const Player* others, int n_others) {
     static uint8_t msg[SPYRO_MP_MSG_MAX];
     int len = 0, count = 0;
@@ -352,6 +413,7 @@ static void apply(const uint8_t* msg, int len, const Player* me, const Player* o
         }
         return;
     }
+    if (len == W_PROGRESS_LEN && msg[0] == 'P') { merge_progress(msg); return; }
     if (len >= 8 && msg[0] == 'D') {
         uint16_t level; uint32_t base;
         memcpy(&level, msg + 2, 2); memcpy(&base, msg + 4, 4);
@@ -455,6 +517,7 @@ static void world_vblank(void) {
         apply(buf, len, &me, others, n_others);
     }
     if (n_others) { announce_gems(); announce_despawns(); }
+    if (n > 0 && s_frame % W_PROGRESS == 0) send_progress();
     if (n_others && s_frame % W_SUMMARY == 0) send_summary();
     if (n_others && s_frame % W_EVERY == 0) send_owned(&me, others, n_others);
 }
@@ -476,6 +539,8 @@ static void debug_log(void) {
     if (!f || s_frame % 60) return;
     fprintf(f, "gems=%d/%d/%d s%u r%u ", rd(0x800670CCu), rd(0x80067660u), rd(0x8006AC08u), s_gems_sent, s_gems_recv);
     fprintf(f, "collected=%d bits=%08x ", rd(W_COLLECT_SUM), psx_mod_read_word(W_COLLECTED));
+    fprintf(f, "prog idol=%d orbs2=%02x tal2=%u total gems=%d orbs=%u r%u m%u ", rd(W_LEVEL_GEMS + 8), psx_mod_read_byte(W_LEVEL_ORBS + 2),
+            psx_mod_read_byte(W_TALISMANS + 2), rd(W_TOTAL_GEMS), psx_mod_read_byte(W_TOTAL_ORBS), s_prog_recv, s_prog_merged);
     fprintf(f, "sum s%u r%u g%u desp s%u a%u ", s_sum_sent, s_sum_recv, s_sum_gems, s_desp_sent, s_desp_applied);
     fprintf(f, "f=%u level=%u mobys=%d sent=%u recv=%u applied=%u gone s/r/a=%u/%u/%u", s_frame, s_level, s_count,
             s_stat_sent, s_stat_recv, s_stat_applied, s_gone_sent, s_gone_recv, s_gone_applied);
@@ -490,9 +555,10 @@ static void debug_log(void) {
 }
 
 static int world_command(const char* args, char* reply, int cap) {
-    int n = snprintf(reply, (size_t)cap, "level=%u base=%08x mobys=%d sent=%u msgs recv=%u objects applied=%u gone s/r/a=%u/%u/%u summary s/r=%u/%u gems=%u despawn s/a=%u/%u",
+    int n = snprintf(reply, (size_t)cap, "level=%u base=%08x mobys=%d sent=%u msgs recv=%u objects applied=%u gone s/r/a=%u/%u/%u summary s/r=%u/%u gems=%u despawn s/a=%u/%u progress s/r/merged=%u/%u/%u",
                      s_level, s_base, s_count, s_stat_sent, s_stat_recv, s_stat_applied, s_gone_sent, s_gone_recv, s_gone_applied,
-                     s_sum_sent, s_sum_recv, s_sum_gems, s_desp_sent, s_desp_applied);
+                     s_sum_sent, s_sum_recv, s_sum_gems, s_desp_sent, s_desp_applied,
+                     s_prog_sent, s_prog_recv, s_prog_merged);
     int32_t tp[3];
     if (args && sscanf(args, "tp %d %d %d", &tp[0], &tp[1], &tp[2]) == 3) {
         uint8_t msg[13] = {'T'};

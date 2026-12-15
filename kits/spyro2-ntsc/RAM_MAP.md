@@ -70,8 +70,9 @@ Enemies are idle until Spyro is near. Ripto's Rage enemies drop no gems
 | 0x8006AC04 + 4 * n | gems of level n | Cheat; Glimmer (n = 1) 0x8006AC08, seen. n: 0 Summer Forest, 1 Glimmer, 2 Idol Springs, 3 Colossus, 4 Hurricos, 5 Aquaria Towers, 6 Sunny Beach, 7 Ocean Speedway, 9 Autumn Plains, 10 Skelos Badlands, 11 Crystal Glacier, 12 Breeze Harbor, 13 Zephyr, 14 Metro Speedway, 15 Scorch, 16 Shady Oasis, 17 Magma Cone, 18 Fracture Hills, 19 Icy Speedway, 21 Winter Tundra, 22 Mystic Marsh, 23 Cloud Temples, 24 Canyon Speedway, 25 Robotica Farms, 26 Metropolis. |
 | 0x800670B0 | gems picked up (count) | Seen. |
 | 0x80069FD0 + n | orbs of level n (bit flags, byte) | Cheat ("have all orbs" = 0x0F). |
+| level id vs n | n = level id - 10 assumed | Only checked for Glimmer (id 11, n 1). The cheat lists skip n = 8 and 20 (likely the boss levels). |
 | 0x8006702C | total orbs (byte) | Cheat. |
-| 0x8006B264 + n | talisman of level n (byte, 1 = have) | Cheat (Scorch's is listed as 0x80069273, likely a typo for 0x8006B273). |
+| 0x8006B264 + n | talisman of level n (byte, 1 = have) | Cheat; writing these mid-level is taken without trouble (progress sync test) (Scorch's is listed as 0x80069273, likely a typo for 0x8006B273). |
 | 0x80064682 / 0x80064686 / 0x8006468A | swim / climb / headbash learned (u16) | Cheat. |
 | 0x8006B084 | levels unlocked | Cheat ("all levels": 0x0101 with a 50000F02 repeat). |
 

@@ -1,210 +1,57 @@
-# Spyro Recomp Trilogy
+# Spyro recomp (source)
 
-Native PC ports of the three PlayStation Spyro games (PAL/Europe and
-NTSC-U/USA) – **no emulation**, built from **your own** discs.
-
-Spyro Recomp Trilogy is an app for Windows and Linux that turns disc images of Spyro the Dragon,
-Spyro 2: Gateway to Glimmer / Ripto's Rage! and Spyro: Year of the Dragon into native PC games
-through static recompilation ([PSXRecomp](https://github.com/mstan/psxrecomp)),
-and launches them. This repository contains **no game data, no game code and
-no prebuilt games** – everything is created on your PC from your images.
-
-**[⬇ Download the latest version](https://github.com/leoncon99/Spyro-Recomp-Trilogy/releases/latest)**
-
-![Library](docs/screenshots/library.png)
-
-## Features
-
-- **Guided setup:** pick your images (or a folder). The app identifies and
-  verifies them (serial, size, SHA-1, LibCrypt `.sbi`) and builds the games
-  you choose.
-- **Library:** launch and configure all three games – with mouse, keyboard or
-  controller. PAL and NTSC versions can be installed side by side and switched
-  on the game's card, each with its own saves and settings. Each card shows
-  a drawn landscape of its game, how long you have played that version and
-  when you last played it.
-- **Original look by default:** native resolution, sharp pixels and the
-  console's dithering – change anything you like per game.
-- **Per-game settings:** fullscreen, VSync, internal resolution (1× up to 9×
-  or match your monitor), antialiasing, texture filtering, picture scaling,
-  dithering, CRT filter and scanlines, wobble fix (PGXP, experimental),
-  volume, and keyboard and controller bindings.
-- **Widescreen (16:9)** (off by default, all games and versions): shows more
-  of the world at the sides while playing, in conversations, the pause menu
-  and loading flights. Title screens, storybook pages and cutscenes stay 4:3,
-  so nothing odd shows up at their edges. On NTSC the black bars are hidden
-  in 16:9.
-- **Hide black borders** (NTSC versions): the NTSC games leave thin black bars
-  at the top and bottom that a CRT TV hid. This option removes them and fills
-  a 4:3 picture, like a CRT did. Off by default.
-- **In-game menu** (F10 · Ctrl+L · Select+L3) in the app's style, with the
-  same settings in the same order as the app. A change in one shows in the
-  other. Changing a setting that needs a restart resumes right where you were.
-- **Save states:** twelve slots with a picture and the time, in their own
-  menu (F7 · Select+R1). F5 quick-saves, Shift+F5 loads the quick save. They
-  sit next to the game's own memory-card saves and never replace them.
-- **Rewind** (off by default, Settings → Assists): F8 or Select+R3 shows the
-  last 12 seconds as a film strip – pick a moment and carry on from there.
-- **Frame-rate display and replays** (both off by default, Settings →
-  Display and Assists): show the frame rate from the start, or let PSXRecomp save each
-  session as a replay file in the game's `saves\replays` folder.
-- **Safe saves:** memory cards live outside the build folders, so rebuilding or
-  updating never touches them. Each version (PAL / NTSC) has its own cards.
-- **Updates from inside the app** (Windows): checks GitHub for a new release
-  on start, downloads it (checksum-verified) and restarts into it. Can be
-  switched off. On Linux you install the new Flatpak instead.
-- **Windows and Linux:** the same app and the same games on both, Linux as a
-  Flatpak.
-- **Languages:** English and German.
-
-## Screenshots
-
-**In the app**
-
-| Setup | Building |
-|:---:|:---:|
-| <img src="docs/screenshots/setup.png" alt="Choosing disc images (PAL and NTSC side by side)" width="420"> | <img src="docs/screenshots/building.png" alt="Building the games" width="420"> |
-
-**In the game**
-
-| In-game menu | Save states | Rewind |
-|:---:|:---:|:---:|
-| <img src="docs/screenshots/ingame-menu.png" alt="In-game menu" width="280"> | <img src="docs/screenshots/save-states.png" alt="Save-state menu with twelve slots" width="280"> | <img src="docs/screenshots/rewind.png" alt="Rewind film strip at the bottom of the game" width="280"> |
-
-## Supported discs
-
-| Game | Region | Serial | Note |
-|---|---|---|---|
-| Spyro the Dragon | PAL | SCES-01438 | |
-| Spyro 2: Gateway to Glimmer | PAL | SCES-02104 | `.sbi` required |
-| Spyro: Year of the Dragon | PAL | SCES-02835 | `.sbi` required |
-| Spyro the Dragon | NTSC-U | SCUS-94228 | |
-| Spyro 2: Ripto's Rage! | NTSC-U | SCUS-94425 | |
-| Spyro: Year of the Dragon | NTSC-U | SCUS-94467 | v1.0 or v1.1 (Greatest Hits) |
-
-Images as `.cue` + `.bin` (Redump dumps). For the PAL versions of Spyro 2 and
-3 the matching `.sbi` file must sit next to the `.cue` with the same name.
-
-## Usage (Windows)
-
-1. Download the latest ZIP from the
-   [latest release](https://github.com/leoncon99/Spyro-Recomp-Trilogy/releases/latest)
-   and extract it, or package the app yourself (see below).
-2. Run `Spyro Recomp Trilogy.exe` → **Start setup** → choose your images →
-   **Build games**. On first use the app downloads its tools once (Python,
-   Clang/CMake, the PSXRecomp framework, about 400 MB). After that each game
-   takes about 5–15 minutes to build. Every download is checked against a
-   pinned checksum; if a source is down, the app uses its
-   [mirror](https://github.com/leoncon99/Spyro-Recomp-Trilogy-Deps).
-3. Click **Play** in the library.
-
-If Windows shows **"Windows protected your PC"** (SmartScreen), click
-**More info** → **Run anyway**. The app is not code-signed, so Windows doesn't
-know it yet.
-
-Data is stored in `%LOCALAPPDATA%\SpyroRecompTrilogy`.
-
-## Linux
-
-The Linux version is a Flatpak and works the same as the Windows version.
-
-1. Download `SpyroRecompTrilogy-linux.flatpak` from the
-   [latest release](https://github.com/leoncon99/Spyro-Recomp-Trilogy/releases/latest).
-2. Install it from the folder you downloaded it to:
-   ```sh
-   flatpak install --user SpyroRecompTrilogy-linux.flatpak
-   ```
-   Flatpak fetches the GNOME runtime it needs from Flathub on first install
-   (Flathub has to be set up, as it is on most distributions). The runtime
-   includes the compiler the games are built with, so the app only downloads
-   the PSXRecomp framework before the first build.
-3. Start **Spyro Recomp Trilogy** from your application menu, or run
-   `flatpak run io.github.leoncon99.SpyroRecompTrilogy`.
-
-- **Disc images** can be anywhere in your home folder, or on drives under
-  `/run/media`, `/media` or `/mnt`. The app only reads them.
-- **Updates:** download the new `.flatpak` and install it the same way,
-  with `--reinstall`. Saves, settings and built games are kept. The update
-  button of the Windows version is hidden on Linux.
-- **Data** is stored in
-  `~/.var/app/io.github.leoncon99.SpyroRecompTrilogy/data/SpyroRecompTrilogy`.
-- **Steam Deck:** not tested yet.
-
-## Keys in the game
-
-Spyro himself is controlled with the keys or controller buttons set in the
-app (Settings → Controls). On top of that, the games know these shortcuts:
-
-| Function | Keyboard | Controller |
-|---|---|---|
-| In-game menu (settings, quit) | F10 or Ctrl+L | Select + L3 |
-| Save states (12 slots) | F7 | Select + R1 |
-| Quick save / quick load | F5 / Shift+F5 | – |
-| Rewind (switch on in Settings → Assists) | F8 | Select + R3 |
-| Fast forward while held | Tab | Select + L1 |
-| Fast forward on / off | F9 | – |
-| Fullscreen on / off | Alt+Enter or Ctrl+F | – |
-| Scanlines on / off | F6 | – |
-| Frame rate display on / off | F | – |
-| Volume up / down | Numpad + / Numpad − | – |
-| Controller "Analog" button | F3 | – |
-| Swap controller 1 to port 2 and back | Ctrl+F6 | – |
-| Capture the mouse (not used by Spyro) | Ctrl+F10 | – |
-
-What you switch with F, F6 and the volume keys is remembered: the app's
-settings show it too, and the next start uses it.
-
-In the save-state menu: arrows / D-pad choose a slot (keys 1–9, 0, - and =
-jump to slots 1–12), Enter / ✕ loads, Shift+Enter / □ saves, Esc / ○ goes
-back. In the rewind strip: left / right pick a moment, Enter / ✕ loads it,
-Esc / ○ closes.
-
-## Good to know
-
-- **Disc images:** keep them in a folder of their own, outside the app
-  folder. Updates on Windows replace the app folder; files you add there are kept from
-  0.8.3 on, but a separate folder is the safe place.
-- **First visit of a level:** the game translates the level's code in the
-  background at low priority and keeps the result. A compiler process
-  (`clang` on Windows, `cc1` on Linux) then uses one CPU core for a moment.
-  This stops once you have visited the levels.
-- **Frame rate:** the games run their original logic, so they run at the
-  original rate – 30 fps (NTSC) or 25 fps (PAL) – at any resolution.
-- **Not included (yet):** 60 fps and a free camera on the right stick.
-  These are ideas for later, without a date.
-
-## Packaging it yourself (Windows)
-
-Requires Python 3.11–3.13 (not 3.14, because of pythonnet).
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\package.ps1          # EXE + ZIP in dist\
-powershell -ExecutionPolicy Bypass -File .\package.ps1 -RunOnly  # run directly
-```
+Native PC builds of the PlayStation Spyro games through static recompilation
+([PSXRecomp](https://github.com/mstan/psxrecomp)), from **your own** disc
+images. No game data or game code is included.
 
 ## Layout
 
-| Path | Contents |
-|---|---|
-| `app.py` | Window (pywebview: WebView2 on Windows, WebKitGTK on Linux); development server with `--serve` |
-| `backend/` | Disc checks, build pipeline, settings, controls, framework patches |
-| `ui/` | User interface (HTML/CSS/JS), translations, fonts |
-| `kits/spyro1…3`, `kits/*-ntsc*` | Per-version project files (PAL / NTSC, without generated code), in-game menu, fixes |
-| `kits/common/` | Shared source: in-game menu (`spyro_menu*.cpp`), save-state menu and rewind strip (`spyro_savestate_ui.cpp`), optional features |
-| `flatpak/` | Linux Flatpak manifest, launcher, desktop entry, metadata |
-| `docs/` | Screenshots, release notes for the maintainer (`RELEASING.md`) |
+- `kits/<edition>/` – one PSXRecomp project per game and region
+  (`spyro1`, `spyro1-ntsc`, `spyro2`, `spyro2-ntsc`, `spyro3`, `spyro3-ntsc`,
+  `spyro3-ntsc-v10`). `kits/common/` holds the shared game-side sources
+  (in-game menu, save-state UI, widescreen, border crop) that every kit copies.
+- `buildtools/` – disc identification, pinned framework/toolchain downloads
+  (SHA256-checked) and the patches applied to the framework.
+- `build.py` – builds one game from a `.cue`.
 
-## Licences and notes
+## Build
 
-- Spyro Recomp Trilogy is licensed under the **PolyForm Noncommercial License 1.0.0**
-  (see `LICENSE`): you may use, modify and share it, but not commercially. The
-  fonts are excluded (own licence, see below).
-- PSXRecomp is also licensed under the PolyForm Noncommercial License 1.0.0.
-  The app downloads it on first run and does not include it. Games built with
-  it must not be used commercially.
-- recomp-ui: MIT licence.
-- Fonts: Fredoka and Atkinson Hyperlegible, SIL Open Font License 1.1
-  (licence texts in `ui/fonts/` and `kits/*/assets/spyro/`).
-- Unofficial fan project, not affiliated with Sony Interactive Entertainment,
-  Insomniac Games, Toys for Bob or Activision. "Spyro" is a trademark of its
-  respective owners.
+Needs Python 3.10+. On Windows the pinned cmake + clang pack is downloaded;
+on Linux the system compiler is used.
+
+```
+python build.py path/to/game.cue
+```
+
+The disc is identified by its serial and verified (size + SHA-1). Output:
+`.build/games/<edition>/project/build-release/<Exe>`.
+
+Options: `--clean` (fresh project), `--skip-generate` (reuse generated C
+after kit-only changes), `--no-verify`, `--kit <folder>`,
+`SPYRO_BUILD_HOME=<dir>` to move the `.build` cache.
+
+## Spyro 2 multiplayer (NTSC-U, work in progress)
+
+Phase 1: several Spyros in the same level see each other. One player hosts
+(their game is the server, no dedicated server); the others join over UDP.
+Configure `multiplayer.ini` next to `Spyro2NTSC.exe` (`mode = host|join`,
+`address`, `port`, `name`, `max_players` 1–24), or the `SPYRO_MP_*`
+environment variables. Sources: `kits/spyro2-ntsc/spyro_mp*.{c,cpp,h}`.
+`tools/` holds the reverse-engineering helpers (debug-server client, MIPS
+xref/disassembler).
+
+## Supported discs
+
+| Kit | Game | Serial |
+|---|---|---|
+| spyro1 | Spyro the Dragon (PAL) | SCES-01438 |
+| spyro1-ntsc | Spyro the Dragon (NTSC-U) | SCUS-94228 |
+| spyro2 | Spyro 2: Gateway to Glimmer (PAL, `.sbi` required) | SCES-02104 |
+| spyro2-ntsc | Spyro 2: Ripto's Rage! (NTSC-U) | SCUS-94425 |
+| spyro3 | Spyro: Year of the Dragon (PAL, `.sbi` required) | SCES-02835 |
+| spyro3-ntsc | Spyro: Year of the Dragon (NTSC-U v1.1) | SCUS-94467 |
+| spyro3-ntsc-v10 | Spyro: Year of the Dragon (NTSC-U v1.0) | SCUS-94467 |
+
+## License
+
+PolyForm Noncommercial 1.0.0 – see `LICENSE` (keep its `Required Notice`).

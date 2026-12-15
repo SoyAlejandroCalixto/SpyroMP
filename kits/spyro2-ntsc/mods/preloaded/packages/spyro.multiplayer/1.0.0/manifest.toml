@@ -1,0 +1,21 @@
+format_version = 5
+id = "spyro.multiplayer"
+version = "1.0.0"
+name = "Multiplayer"
+description = "Online co-op: several Spyros in the same world."
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "*"
+
+[[feature]]
+id = "multiplayer"
+name = "Multiplayer"
+description = "Play together with other Spyros over the network."
+group = "Online"
+default_enabled = true
+
+[[plugin]]
+feature = "multiplayer"
+id = "spyro.multiplayer"

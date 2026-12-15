@@ -1,4 +1,4 @@
-/* Spyro Recomp Trilogy - optional "Hide black borders" (NTSC versions).
+/* Spyro Recomp Trilogy - "Hide black borders" (NTSC versions), always on.
  *
  * The NTSC Spyro games draw only the middle rows of their 240-line picture
  * and leave thin black bars above and below (a CRT hid them in its
@@ -23,11 +23,15 @@ int spyro_crop_rows(void) { return SPYRO_CROP_ROWS; }
  * and goes back to this choice in 4:3 scenes. */
 int g_spyro_crop_user;
 
+/* Always on: the bars are hidden from the start, whatever mods/state.toml
+ * says (the menu no longer offers the choice). The mod feature stays
+ * registered, or a state.toml that lists it would refuse to start. */
 static void spyro_crop_activate(void) {
-    g_spyro_crop_user = 1;
+    g_spyro_crop_user = SPYRO_CROP_ROWS > 0;
     g_psx_display_crop_rows = SPYRO_CROP_ROWS;
 }
 
 PSX_MOD_CONSTRUCTOR(spyro_register_crop) {
+    spyro_crop_activate();
     (void)psx_mod_register_activation_plugin("spyro.crop-borders", spyro_crop_activate);
 }

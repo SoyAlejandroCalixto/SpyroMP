@@ -1,10 +1,10 @@
-/* spyro_menu.cpp -- in-game menu for the Spyro Recomp Trilogy ports.
+/* spyro_menu.cpp -- in-game menu for the Spyro ports.
  *
  * 1. Registers recomp-ui's full in-game menu (psxrecomp only attaches it by
  *    default for multi-disc titles).
- * 2. Leaving the game returns to Spyro Recomp Trilogy (still open behind the game),
+ * 2. Leaving the game quits it,
  *    never to the framework's own launcher.
- * 3. Translates the menu. Language: SPYRO_LANG (set by Spyro Recomp Trilogy), else
+ * 3. Translates the menu. Language: SPYRO_LANG, else
  *    the system UI language, else English. Needs the Spyro framework patch
  *    that adds recomp_runtime_ui_translate.
  *
@@ -185,10 +185,10 @@ const Entry kGerman[] = {
     {"Reset the emulated machine.", "Die Konsole zurücksetzen."},
     {"Return to launcher", "Zurück zur Bibliothek"},
     {"Close the game, open the launcher. Press twice.",
-     "Spiel beenden und zurück zu Spyro Recomp Trilogy. Zweimal drücken."},
+     "Spiel beenden. Zweimal drücken."},
     {"Press again for the launcher", "Erneut drücken, um zur Bibliothek zurückzukehren"},
     {"Quit game", "Spiel beenden"},
-    {"Close the game. Press twice.", "Spiel schließen und zurück zu Spyro Recomp Trilogy. Zweimal drücken."},
+    {"Close the game. Press twice.", "Spiel schließen. Zweimal drücken."},
     {"Press again to quit", "Zum Beenden erneut drücken"},
     {"Restart game", "Spiel neu starten"},
     {"Reset the console: the game starts again from its boot screen. Unsaved progress is lost.",
@@ -271,7 +271,7 @@ const Entry kGerman[] = {
 const Entry kEnglish[] = {
     {"OPEN", "\u203A"},
     {"Return to launcher", "Back to library"},
-    {"Close the game, open the launcher. Press twice.", "Quit the game and return to Spyro Recomp Trilogy. Press twice."},
+    {"Close the game, open the launcher. Press twice.", "Close the game. Press twice."},
     {"Press again for the launcher", "Press again to return to the library"},
     {"System", "Game"},
     {"Audio", "Sound"},
@@ -290,7 +290,7 @@ const Entry kEnglish[] = {
     {"Press again to restart the game. Unsaved progress is lost.",
      "Press again to restart the game. Unsaved progress is lost."},
     {"Press again to return to the library", "Press again to return to the library"},
-    {"Close the game. Press twice.", "Quit the game and return to Spyro Recomp Trilogy. Press twice."},
+    {"Close the game. Press twice.", "Close the game. Press twice."},
 };
 
 std::unordered_map<std::string, const char *> g_table;
@@ -533,7 +533,7 @@ void restart_with_resume() {
 #endif
 
 void spyro_request_exit(int how) {
-    /* Spyro Recomp Trilogy is the launcher: leaving the game returns to it. */
+    /* There is no launcher behind the game: leaving the game quits it. */
     if (how == PSX_MENU_EXIT_TO_FRONTEND) how = PSX_MENU_EXIT_QUIT;
     if (how == PSX_MENU_EXIT_RELAUNCH) {
         if (g_cold_restart.exchange(false)) {
@@ -551,6 +551,44 @@ void spyro_request_exit(int how) {
         }
     }
     if (g_inner_exit) g_inner_exit(how);
+}
+
+}  // namespace
+
+/* A game's own drawing around the menu (spyro2-ntsc: spyro_pixel_ui.cpp draws
+ * the menu on the PS1's pixel grid); NULL draws the menu as it is. */
+extern "C" void (*spyro_menu_draw_hook)(void *ctx, int w, int h, const PsxMenuProvider *menu);
+extern "C" void (*spyro_menu_draw_hook)(void *ctx, int w, int h, const PsxMenuProvider *menu) = nullptr;
+extern "C" int (*spyro_menu_event_hook)(const void *sdl_event, const PsxMenuHost *host);
+extern "C" int (*spyro_menu_event_hook)(const void *sdl_event, const PsxMenuHost *host) = nullptr;
+
+namespace {
+
+/* Opening the menu from game code (e.g. an "Options" entry on the title
+ * screen): any thread may ask, the main thread opens it on its next poll. */
+std::atomic<bool> g_open_request{false};
+
+/* is_open runs on the main thread (polled every frame), where set_open must
+ * be called (psx_menu_host.h): the request is served here, not in draw. */
+int spyro_is_open(void *ctx) {
+    const int open = g_inner->is_open ? g_inner->is_open(ctx) : 0;
+    if (g_open_request.exchange(false) && !open && g_inner->set_open) {
+        g_inner->set_open(ctx, 1);
+        return g_inner->is_open ? g_inner->is_open(ctx) : 1;
+    }
+    return open;
+}
+
+void spyro_draw(void *ctx, int w, int h) {
+    if (spyro_menu_draw_hook) spyro_menu_draw_hook(ctx, w, h, g_inner);
+    else g_inner->draw(ctx, w, h);
+}
+
+/* Main thread: a game page of its own (spyro2-ntsc: spyro_controls.cpp) may
+ * take the menu's input first; it returns non-zero for an event it used. */
+int spyro_event(void *ctx, const void *ev) {
+    if (spyro_menu_event_hook && spyro_menu_event_hook(ev, &g_host)) return 1;
+    return g_inner->event ? g_inner->event(ctx, ev) : 0;
 }
 
 int spyro_attach(void *ctx, void *window, void *gl, const PsxMenuHost *host) {
@@ -585,6 +623,9 @@ struct Registration {
         if (!g_inner) return;
         g_provider = *g_inner;
         g_provider.attach = spyro_attach;
+        g_provider.draw = spyro_draw;
+        g_provider.is_open = spyro_is_open;
+        g_provider.event = spyro_event;
         psx_menu_set_provider(&g_provider);
     }
 };
@@ -597,3 +638,9 @@ const Registration g_registration;
 #endif
 
 }  // namespace
+
+extern "C" void spyro_menu_request_open(void) {
+#if defined(SPYRO_HAS_MENU)
+    g_open_request = true;
+#endif
+}

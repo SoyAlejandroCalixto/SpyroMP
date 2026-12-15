@@ -20,12 +20,15 @@
 #include "recomp_runtime_ui_internal.h"
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
+#include <SDL3/SDL.h>
 
 #include <algorithm>
 #include <cfloat>
 #include <initializer_list>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -39,6 +42,21 @@ extern void (*recomp_runtime_ui_fonts_hook)(int, int);
 extern int recomp_runtime_ui_last_input_pad;
 extern const char *(*recomp_runtime_ui_translate)(const char *);
 }
+
+/* A page the game draws rows for itself (spyro2-ntsc: spyro_controls.cpp),
+ * shown as one more section of the pixel-font menu. NULL: none. */
+struct SpyroMenuExtraPage {
+    const char *section;                      /* section name in the list */
+    int (*row_count)(void);
+    /* label and value of row i; returns 1 when the row is selected */
+    int (*row)(int i, char *label, size_t label_cap, char *value, size_t value_cap);
+    const char *(*note)(void);                /* description line, or NULL */
+};
+extern "C" const SpyroMenuExtraPage *spyro_menu_extra_page;
+extern "C" const SpyroMenuExtraPage *spyro_menu_extra_page = nullptr;
+/* The menu model, for the extra page's input (set while the menu draws). */
+extern "C" RecompRuntimeUi *spyro_menu_model;
+extern "C" RecompRuntimeUi *spyro_menu_model = nullptr;
 
 namespace {
 
@@ -81,7 +99,8 @@ std::string g_font_dir;  // ".../assets/spyro"
 struct Fonts {
     ImFont *body = nullptr, *bold = nullptr, *small = nullptr;
     ImFont *title = nullptr, *head = nullptr, *key = nullptr;
-    float scale = 0.0f;
+    float scale = 0.0f;       // layout scale
+    float scale_key = 0.0f;   // what the fonts were built for (layout or pixel scale)
 } F;
 
 bool file_exists(const std::string &p) {
@@ -89,23 +108,253 @@ bool file_exists(const std::string &p) {
     return false;
 }
 
+/* A game may ship SpyroMenu-Pixel.ttf (Spyro 2: its own menu font, a pixel
+ * font). Every text then uses it on the game's pixel grid: glyphs are
+ * rasterized at the font's native size (one font pixel per atlas texel),
+ * trimmed to their ink, and scaled up so one font pixel covers one game
+ * pixel (of a 240-line picture fitted 4:3 in the window), sampled nearest. */
+constexpr float kPixelNative = 31.0f;    // ImGui size whose raster is the font's own grid
+constexpr float kPixelSpacing = -3.0f;   // the font sets letters wider apart than the game
+constexpr float kPixelFallbackPx = 13.0f;  // regular menu font, capitals about as tall
+bool g_pixel = false;                    // fonts are the pixel font
+bool g_pixel_tex_set = false;            // its atlas texture is filtered nearest
+
+/* Cuts the empty band above the capitals (the font's line box is much taller
+ * than its letters), then scales every metric by k. */
+void pixel_font_fit(ImFont *f, float k) {
+    const ImFontGlyph *cap = f->FindGlyphNoFallback((ImWchar)'H');
+    const ImFontGlyph *low = f->FindGlyphNoFallback((ImWchar)'p');
+    if (!cap || !low) return;
+    const float top = std::floor(cap->Y0) - 1.0f, bottom = std::ceil(low->Y1) + 1.0f;
+    for (ImFontGlyph &g : f->Glyphs) {
+        g.X0 *= k; g.X1 *= k; g.AdvanceX *= k;
+        g.Y0 = (g.Y0 - top) * k; g.Y1 = (g.Y1 - top) * k;
+    }
+    for (float &a : f->IndexAdvanceX) a *= k;
+    f->FallbackAdvanceX *= k;
+    f->Ascent = (f->Ascent - top) * k;
+    f->FontSize = (bottom - top) * k;
+    f->Descent = f->Ascent - f->FontSize;
+}
+
+/* Characters the pixel font lacks (a fallback would show "?"), drawn here in
+ * its style: 2-pixel strokes, capitals 8 pixels tall, a slight slant. `top`
+ * counts rows above the baseline; `adv` is the advance (already as tight as
+ * the font's own letters with kPixelSpacing). The rarer ones come from the
+ * regular menu font, merged in. */
+struct DrawnGlyph { ImWchar c; int top, adv; const char *rows[11]; };
+const DrawnGlyph kDrawn[] = {
+    {',', 2, 4, {".##", ".##", "##."}},
+    {';', 6, 4, {"..##", "..##", "....", "..##", "..##", ".##."}},
+    {'(', 9, 5, {"...##", "..##.", ".##..", ".##..", "##...", "##...", "##...", "##...", ".##..", "..##."}},
+    {')', 9, 5, {".##..", "..##.", "...##", "...##", "...##", "...##", "..##.", "..##.", ".##..", "##..."}},
+    {'[', 9, 5, {"..####", "..##..", ".##...", ".##...", ".##...", ".##...", "##....", "##....", "##....", "####.."}},
+    {']', 9, 5, {"..####", "....##", "...##.", "...##.", "...##.", "...##.", "..##..", "..##..", "..##..", "####.."}},
+    {'|', 9, 3, {".##", ".##", ".##", ".##", ".##", "##.", "##.", "##.", "##.", "##.", "##."}},
+    {'_', -1, 7, {"#######", "#######"}},
+    {'#', 7, 8, {"..##.##", ".##.##.", "#######", ".##.##.", "#######", ".##.##.", "##.##.."}},
+    {'&', 8, 8, {".####..", "##..##.", "##.##..", ".###...", "##.##.#", "##..##.", "##..###", ".####.#"}},
+    {0x2018, 8, 3, {"##.", "###", ".##"}},          // ‘
+    {0x2019, 8, 3, {".##", "###", "##."}},          // ’
+    {0x201C, 8, 6, {"##.##.", "######", ".##.##"}}, // “
+    {0x201D, 8, 6, {".##.##", "######", "##.##."}}, // ”
+    {0x2039, 6, 4, {"..##", ".##.", "##..", ".##.", "..##"}},              // ‹
+    {0x203A, 6, 4, {"##..", ".##.", "..##", ".##.", "##.."}},              // ›
+    {0x00AB, 6, 7, {"..##.##", ".##.##.", "##.##..", ".##.##.", "..##.##"}},  // «
+    {0x00BB, 6, 7, {"##.##..", ".##.##.", "..##.##", ".##.##.", "##.##.."}},  // »
+    {0x00B0, 8, 4, {"###", "#.#", "###"}},          // °
+    {0x2013, 5, 7, {".######", "######."}},         // –
+    {0x2014, 5, 11, {".##########", "##########."}},  // —
+    {'X', 8, 9, {".##....##", ".##...##.", "..##.##..", "...###...", "..###....", ".##.##...", "##...##..", "##....##."}},
+};
+
+/* Letters with accents the pixel font leaves blank (or lacks): its own base
+ * letter with the accent drawn above (cedilla: below). */
+enum Accent { GRAVE, ACUTE, CIRC, DIAER, TILDE, RING, CEDIL };
+const char *const kAccentRows[][3] = {
+    {"##..", ".##.", nullptr},   // grave
+    {"..##", ".##.", nullptr},   // acute
+    {".##.", "##.##", nullptr},  // circumflex
+    {"##.##", nullptr, nullptr}, // diaeresis
+    {".##.#", "#.##.", nullptr}, // tilde
+    {".##.", "#..#", ".##."},    // ring
+    {".##", "##.", nullptr},     // cedilla (below)
+};
+struct ComposedGlyph { ImWchar c, base; Accent accent; };
+const ComposedGlyph kComposed[] = {
+    {0xC0, 'A', GRAVE}, {0xC2, 'A', CIRC}, {0xC3, 'A', TILDE}, {0xC5, 'A', RING}, {0xC7, 'C', CEDIL},
+    {0xC8, 'E', GRAVE}, {0xC9, 'E', ACUTE}, {0xCA, 'E', CIRC}, {0xCB, 'E', DIAER},
+    {0xCC, 'I', GRAVE}, {0xCD, 'I', ACUTE}, {0xCE, 'I', CIRC}, {0xCF, 'I', DIAER}, {0xD1, 'N', TILDE},
+    {0xD2, 'O', GRAVE}, {0xD3, 'O', ACUTE}, {0xD4, 'O', CIRC}, {0xD5, 'O', TILDE},
+    {0xD9, 'U', GRAVE}, {0xDA, 'U', ACUTE}, {0xDB, 'U', CIRC}, {0xDD, 'Y', ACUTE},
+    {0xE3, 'a', TILDE}, {0xE5, 'a', RING}, {0xE7, 'c', CEDIL}, {0xEB, 'e', DIAER},
+    {0xEC, 'i', GRAVE}, {0xEE, 'i', CIRC}, {0xEF, 'i', DIAER}, {0xF5, 'o', TILDE},
+    {0xFB, 'u', CIRC}, {0xFD, 'y', ACUTE}, {0xFF, 'y', DIAER},
+};
+constexpr int kComposedW = 16, kComposedH = 20;  // atlas room; the glyph uses less
+
+/* Codepoints for the merged fallback: the menu's ranges minus the drawn ones
+ * (whatever the pixel font has itself is kept: merging never overwrites). */
+const ImWchar *pixel_fallback_ranges() {
+    static ImVector<ImWchar> out;
+    if (!out.empty()) return out.Data;
+    static const ImWchar spans[][2] = {{0x0020, 0x00FF}, {0x2010, 0x203A}, {0x2190, 0x21FF}, {0x25A0, 0x25FF}};
+    for (const auto &sp : spans)
+        for (unsigned c = sp[0]; c <= sp[1]; ++c) {
+            bool drawn = false;
+            for (const DrawnGlyph &g : kDrawn) drawn = drawn || g.c == c;
+            for (const ComposedGlyph &g : kComposed) drawn = drawn || g.c == c;
+            if (drawn) continue;
+            out.push_back((ImWchar)c);
+            out.push_back((ImWchar)c);
+        }
+    out.push_back(0);
+    return out.Data;
+}
+
+/* A composed letter: the base glyph's pixels copied from the atlas (the dot
+ * of i left out), the accent above it with one empty row between. */
+void paint_composed(const ImFontAtlasCustomRect *r, const ComposedGlyph &cg, unsigned char *px, int tw, int th) {
+    ImFont *font = r->Font;
+    const ImFontGlyph *base = font->FindGlyphNoFallback(cg.base);
+    ImFontGlyph *g = const_cast<ImFontGlyph *>(font->FindGlyphNoFallback(cg.c));
+    if (!base || !g || g == base) return;
+    auto at = [&](int x, int y) { return px + ((size_t)y * tw + x) * 4; };
+    for (int y = 0; y < r->Height; ++y)
+        for (int x = 0; x < r->Width; ++x) { unsigned char *q = at(r->X + x, r->Y + y); q[0] = q[1] = q[2] = 255; q[3] = 0; }
+    const int bx = (int)std::lround(base->U0 * tw), by = (int)std::lround(base->V0 * th);
+    const int bw = (int)std::lround((base->U1 - base->U0) * tw), bh = (int)std::lround((base->V1 - base->V0) * th);
+    int skip = 0;  // the dot of i: rows down to the first empty row
+    if (cg.base == 'i') {
+        for (int y = 0; y < bh; ++y) {
+            bool empty = true;
+            for (int x = 0; x < bw; ++x) empty = empty && at(bx + x, by + y)[3] < 128;
+            if (empty) { skip = y + 1; break; }
+        }
+    }
+    const char *const *acc = kAccentRows[cg.accent];
+    int arows = 0, aw = 0;
+    while (arows < 3 && acc[arows]) aw = std::max(aw, (int)std::strlen(acc[arows++]));
+    const bool below = cg.accent == CEDIL;
+    const int top_pad = below ? 0 : arows + 1;
+    const int h = top_pad + (bh - skip) + (below ? arows : 0);
+    const int w = std::max(bw, aw);
+    if (w > r->Width || h > r->Height) return;
+    for (int y = skip; y < bh; ++y)
+        for (int x = 0; x < bw; ++x) {
+            unsigned char *q = at(r->X + x, r->Y + top_pad + y - skip);
+            q[3] = at(bx + x, by + y)[3];
+        }
+    const int ax = (bw - aw) / 2 + (below ? 0 : 1);  // the font leans right at the top
+    const int ay = below ? top_pad + (bh - skip) : 0;
+    for (int y = 0; y < arows; ++y)
+        for (int x = 0; x < (int)std::strlen(acc[y]); ++x)
+            if (acc[y][x] == '#' && ax + x >= 0 && ax + x < r->Width) at(r->X + ax + x, r->Y + ay + y)[3] = 255;
+    g->X0 = base->X0;
+    g->X1 = base->X0 + (float)w;
+    g->Y0 = base->Y0 + (float)skip - (float)top_pad;
+    g->Y1 = g->Y0 + (float)h;
+    g->U0 = (float)r->X / (float)tw;
+    g->V0 = (float)r->Y / (float)th;
+    g->U1 = (float)(r->X + w) / (float)tw;
+    g->V1 = (float)(r->Y + h) / (float)th;
+    g->AdvanceX = base->AdvanceX;
+    if ((int)cg.c < font->IndexAdvanceX.Size) font->IndexAdvanceX[(int)cg.c] = base->AdvanceX;
+    g->Visible = 1;
+}
+
+/* After the atlas is built: paint the drawn glyphs into their rectangles and
+ * put them on the font's baseline (the bottom of 'H'). */
+void pixel_paint_drawn(ImFontAtlas *atlas, const ImVector<int> &rects) {
+    unsigned char *px = nullptr;
+    int tw = 0, th = 0;
+    atlas->GetTexDataAsRGBA32(&px, &tw, &th);
+    if (!px) return;
+    for (int id : rects) {
+        const ImFontAtlasCustomRect *r = atlas->GetCustomRectByIndex(id);
+        if (!r || !r->IsPacked() || !r->Font) continue;
+        const ComposedGlyph *cg = nullptr;
+        for (const ComposedGlyph &g : kComposed) if (g.c == r->GlyphID) cg = &g;
+        if (cg) { paint_composed(r, *cg, px, tw, th); continue; }
+        const DrawnGlyph *d = nullptr;
+        for (const DrawnGlyph &g : kDrawn) if (g.c == r->GlyphID) d = &g;
+        if (!d) continue;
+        for (int y = 0; y < r->Height; ++y)
+            for (int x = 0; x < r->Width; ++x) {
+                unsigned char *q = px + ((size_t)(r->Y + y) * tw + (r->X + x)) * 4;
+                const char *row = d->rows[y];
+                const unsigned char a = row && x < (int)std::strlen(row) && row[x] == '#' ? 255 : 0;
+                q[0] = q[1] = q[2] = 255;
+                q[3] = a;
+            }
+        const ImFontGlyph *cap = r->Font->FindGlyphNoFallback((ImWchar)'H');
+        ImFontGlyph *g = const_cast<ImFontGlyph *>(r->Font->FindGlyphNoFallback(r->GlyphID));
+        if (cap && g) {
+            /* the whole glyph from the rectangle: the lookup may hold the
+             * font's own blank glyph for this character */
+            g->X0 = 0.0f;
+            g->X1 = (float)r->Width;
+            g->Y0 = cap->Y1 - (float)d->top;
+            g->Y1 = g->Y0 + (float)r->Height;
+            g->U0 = (float)r->X / (float)tw;
+            g->V0 = (float)r->Y / (float)th;
+            g->U1 = (float)(r->X + r->Width) / (float)tw;
+            g->V1 = (float)(r->Y + r->Height) / (float)th;
+            g->AdvanceX = (float)d->adv;
+            if ((int)d->c < r->Font->IndexAdvanceX.Size) r->Font->IndexAdvanceX[(int)d->c] = (float)d->adv;
+            g->Visible = 1;
+        }
+    }
+}
+
 void fonts_hook(int w, int h) {
     const float s = std::clamp(std::min(w, h) / 720.0f, 1.0f, 3.0f);
-    if (F.body && std::fabs(s - F.scale) < 0.08f) return;
+    const std::string pixel = g_font_dir + "/SpyroMenu-Pixel.ttf";
+    const bool use_pixel = file_exists(pixel);
+    /* one game pixel, in window pixels */
+    const float game_px = std::min((float)h, (float)w * 0.75f) / 240.0f;
+    /* menu text on a half-pixel grid (like the PS1's 480-line modes): at the
+     * game's own pixel the font is too big for a settings list; the title
+     * font keeps the game's pixel */
+    const float unit = game_px * 0.5f;
+    const float key = use_pixel ? unit : s;
+    if (F.body && std::fabs(key - F.scale_key) < 0.01f) return;
     ImGuiIO &io = ImGui::GetIO();
     if (F.body && io.BackendRendererUserData) ImGui_ImplOpenGL3_DestroyFontsTexture();
     io.Fonts->Clear();
+    g_pixel = use_pixel;
+    g_pixel_tex_set = false;
     /* Latin-1, punctuation (German quotes, ‹ ›), arrows, geometric shapes */
     static const ImWchar ranges[] = {0x0020, 0x00FF, 0x2010, 0x203A, 0x2190, 0x21FF,
                                      0x25A0, 0x25FF, 0};
+    ImVector<int> drawn_rects;
     auto add = [&](const char *file, float px) -> ImFont * {
-        const std::string p = g_font_dir + "/" + file;
+        const std::string p = use_pixel ? pixel : g_font_dir + "/" + file;
         ImFontConfig cfg;
-        cfg.OversampleH = 2;
+        cfg.OversampleH = use_pixel ? 1 : 2;
         cfg.OversampleV = 1;
-        ImFont *f = file_exists(p)
-            ? io.Fonts->AddFontFromFileTTF(p.c_str(), std::round(px * s), &cfg, ranges)
-            : nullptr;
+        cfg.PixelSnapH = use_pixel;
+        cfg.GlyphExtraAdvanceX = use_pixel ? kPixelSpacing : 0.0f;
+        const float size = use_pixel ? kPixelNative : std::round(px * s);
+        ImFont *f = file_exists(p) ? io.Fonts->AddFontFromFileTTF(p.c_str(), size, &cfg, ranges)
+                                   : nullptr;
+        if (f && use_pixel) {
+            const std::string fb = g_font_dir + "/SpyroMenu-Regular.ttf";
+            if (file_exists(fb)) {
+                ImFontConfig m;
+                m.MergeMode = true;
+                m.OversampleH = m.OversampleV = 1;
+                m.PixelSnapH = true;
+                io.Fonts->AddFontFromFileTTF(fb.c_str(), kPixelFallbackPx, &m, pixel_fallback_ranges());
+            }
+            for (const DrawnGlyph &g : kDrawn) {
+                int rows = 0, wide = 0;
+                while (rows < 11 && g.rows[rows]) wide = std::max(wide, (int)std::strlen(g.rows[rows++]));
+                drawn_rects.push_back(io.Fonts->AddCustomRectFontGlyph(f, g.c, wide, rows, (float)g.adv));
+            }
+            for (const ComposedGlyph &g : kComposed)
+                drawn_rects.push_back(io.Fonts->AddCustomRectFontGlyph(f, g.c, kComposedW, kComposedH, 0.0f));
+        }
         if (!f) {
             ImFontConfig d;
             d.SizePixels = std::round(px * s);
@@ -119,7 +368,36 @@ void fonts_hook(int w, int h) {
     F.title = add("SpyroMenu-Display.ttf", 24.0f);
     F.head = add("SpyroMenu-Display.ttf", 16.5f);
     F.key = add("SpyroMenu-Display.ttf", 13.0f);
+    if (use_pixel && io.Fonts->Build()) {
+        pixel_paint_drawn(io.Fonts, drawn_rects);
+        for (ImFont *f : {F.body, F.bold, F.small, F.head, F.key}) pixel_font_fit(f, unit);
+        pixel_font_fit(F.title, unit * 2.0f);
+    }
     F.scale = s;
+    F.scale_key = key;
+}
+
+/* The pixel font's atlas, once the backend has made it: nearest, no smoothing. */
+void pixel_font_texture() {
+    if (!g_pixel || g_pixel_tex_set) return;
+    const ImTextureID id = ImGui::GetIO().Fonts->TexID;
+    if (!id) return;
+    using GetIntegerv = void (*)(unsigned, int *);
+    using BindTexture = void (*)(unsigned, unsigned);
+    using TexParameteri = void (*)(unsigned, unsigned, int);
+    static auto get = reinterpret_cast<GetIntegerv>(SDL_GL_GetProcAddress("glGetIntegerv"));
+    static auto bind = reinterpret_cast<BindTexture>(SDL_GL_GetProcAddress("glBindTexture"));
+    static auto param = reinterpret_cast<TexParameteri>(SDL_GL_GetProcAddress("glTexParameteri"));
+    if (!get || !bind || !param) return;
+    constexpr unsigned kTex2D = 0x0DE1, kBinding = 0x8069, kMin = 0x2801, kMag = 0x2800;
+    constexpr int kNearest = 0x2600;
+    int prev = 0;
+    get(kBinding, &prev);
+    bind(kTex2D, (unsigned)(intptr_t)id);
+    param(kTex2D, kMin, kNearest);
+    param(kTex2D, kMag, kNearest);
+    bind(kTex2D, (unsigned)prev);
+    g_pixel_tex_set = true;
 }
 
 /* -------------------------------------------------------------- drawing */
@@ -253,6 +531,47 @@ bool paused(RecompRuntimeUi *ui) {
 }
 
 /* Game first (resume / restart / quit), then the picture, sound and input. */
+/* Rows the pixel-font menu (Spyro 2) leaves out: the whole "System" section
+ * (resume, pause in menu, quit, restart), the controller port (the game uses
+ * one pad), the wobble fix, the border choice (always on, spyro_crop.c) and
+ * the assists. They are moved to a section nobody can open; sections left
+ * empty are dropped from the list. */
+bool pruned_row(const RecompRuntimeUiItem &it) {
+    static const char *const kKeys[] = {"input.controller_port", "graphics.pgxp", "display.crop_borders"};
+    static const char *const kSections[] = {"System", "Assists"};
+    for (const char *k : kKeys) if (it.key && std::strcmp(it.key, k) == 0) return true;
+    for (const char *sct : kSections) if (it.section && std::strcmp(it.section, sct) == 0) return true;
+    return false;
+}
+
+void prune_model(RecompRuntimeUi *ui) {
+    static RecompRuntimeUi *done = nullptr;
+    if (done == ui || !g_pixel || !ui->owned_items || ui->config.items != ui->owned_items) return;
+    done = ui;
+    static const char kHidden[] = "\x01hidden";
+    for (size_t i = 0; i < ui->config.item_count; ++i)
+        if (pruned_row(ui->owned_items[i])) ui->owned_items[i].section = kHidden;
+    size_t n = 0;
+    for (size_t i = 0; i < ui->section_count; ++i) {
+        if (recomp_runtime_ui_section_item_count(ui, i) == 0) { std::free((void *)ui->sections[i]); continue; }
+        ui->sections[n++] = ui->sections[i];
+    }
+    /* the game's own page, at the end (the array holds one slot per item) */
+    if (spyro_menu_extra_page && n < ui->config.item_count) {
+        const char *name = spyro_menu_extra_page->section;
+        char *copy = (char *)std::malloc(std::strlen(name) + 1);
+        if (copy) { std::strcpy(copy, name); ui->sections[n++] = copy; }
+    }
+    ui->section_count = n;
+    ui->section_index = 0;
+    ui->in_section = 0;
+}
+
+bool extra_page_open(const RecompRuntimeUi *ui) {
+    return spyro_menu_extra_page && ui->in_section && ui->section_index < ui->section_count &&
+           std::strcmp(ui->sections[ui->section_index], spyro_menu_extra_page->section) == 0;
+}
+
 void order_sections(RecompRuntimeUi *ui) {
     static bool done = false;
     if (done || ui->in_section) return;
@@ -511,13 +830,243 @@ void draw_toast(RecompRuntimeUi *ui) {
     if (body) text(dl, F.small, ImVec2(p0.x + 18 * s, y), rgb(kText), body, maxw);
 }
 
+/* --------------------------------------------- the pixel-font list menu */
+/* With the pixel font (Spyro 2) the menu is drawn like the game's own menus:
+ * centred words on the darkened game, cream text, the selection lit yellow
+ * with the game's blink, laid out on the game's 240-line picture. The model
+ * (sections, pages, rows, navigation) is the same as the panel menu's. */
+constexpr unsigned kListText = 0xFFE7CE, kListLit = 0xFFFF31, kListDim = 0x9C8C84,
+                   kListShadow = 0x28142C, kListValue = 0xC8F0FF;
+
+struct ListView {
+    ImDrawList *dl;
+    ImVec2 o;      // window position of game pixel (0, 0)
+    float u;       // window pixels per game pixel
+    float x(float gx) const { return o.x + std::round(gx) * u; }
+    float y(float gy) const { return o.y + std::round(gy) * u; }
+    float gw(float px) const { return px / u; }   // window width in game pixels
+};
+
+/* One font pixel of shadow below and right, like the game's words. */
+void list_text(const ListView &v, ImFont *f, float gx, float gy, unsigned col, const char *t,
+               float a = 1.0f, float wrap_g = 0.0f) {
+    const float px = f == F.title ? v.u : v.u * 0.5f;
+    const float wrap = wrap_g > 0 ? wrap_g * v.u : 0.0f;
+    const ImVec2 at(v.x(gx), v.y(gy));
+    text(v.dl, f, ImVec2(at.x + px, at.y + px), rgb(kListShadow, a), t, wrap);
+    text(v.dl, f, at, rgb(col, a), t, wrap);
+}
+float list_w(const ListView &v, ImFont *f, const char *t) { return v.gw(text_size(f, t).x); }
+float list_h(const ListView &v, ImFont *f) { return v.gw(f->FontSize); }
+void list_center(const ListView &v, ImFont *f, float gy, unsigned col, const char *t, float a = 1.0f) {
+    list_text(v, f, 160.0f - list_w(v, f, t) * 0.5f, gy, col, t, a);
+}
+
+bool list_blink_lit() { return std::fmod(ImGui::GetTime() * 60.0, 16.0) < 11.0; }
+
+/* The value column of a row, right-aligned at gx_right. */
+void list_value(const ListView &v, RecompRuntimeUi *ui, const RecompRuntimeUiItem *it, float gx_right,
+                float gy, bool selected, float a) {
+    const Value val = value_of(ui, it);
+    const unsigned col = selected ? kListText : kListValue;
+    std::string t;
+    switch (val.kind) {
+    case Value::TOGGLE: t = val.on ? TR("On") : TR("Off"); break;
+    case Value::ACTION: return;
+    default: t = val.text;
+    }
+    if (val.kind == Value::SLIDER) {
+        /* a bar of whole game pixels left of the number */
+        const float bw = 40.0f, bx = gx_right - 22.0f - bw, by = gy + list_h(v, F.body) * 0.5f - 1.0f;
+        v.dl->AddRectFilled(ImVec2(v.x(bx), v.y(by)), ImVec2(v.x(bx + bw), v.y(by + 2)), rgb(kListShadow, a));
+        v.dl->AddRectFilled(ImVec2(v.x(bx), v.y(by)), ImVec2(v.x(bx + std::round(bw * val.frac)), v.y(by + 2)),
+                            rgb(selected ? kListLit : kListValue, a));
+    }
+    if (selected && (val.kind == Value::STEPPER || val.kind == Value::TOGGLE)) t = "< " + t + " >";
+    list_text(v, F.body, gx_right - list_w(v, F.body, t.c_str()), gy, col, t.c_str(), a);
+}
+
+/* The text field of a TEXT row being edited (an ImGui input in the pixel font). */
+void list_edit(const ListView &v, RecompRuntimeUi *ui, const RecompRuntimeUiItem *it, float gx0, float gx1,
+               float gy) {
+    ImGui::SetCursorScreenPos(ImVec2(v.x(gx0), v.y(gy - 1)));
+    ImGui::SetNextItemWidth((gx1 - gx0) * v.u);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(v.u, v.u * 0.5f));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, rgb(kListShadow, 0.9f));
+    ImGui::PushStyleColor(ImGuiCol_Text, rgb(kListLit));
+    if (!ImGui::IsAnyItemActive()) ImGui::SetKeyboardFocusHere();
+    const bool submitted = ImGui::InputText("##edit", ui->edit_buffer, sizeof(ui->edit_buffer),
+                                            ImGuiInputTextFlags_EnterReturnsTrue |
+                                                ImGuiInputTextFlags_AutoSelectAll);
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(2);
+    if (submitted) {
+        recomp_runtime_ui_commit_text(ui, it, ui->edit_buffer);
+        ui->editing_text = 0;
+    } else if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        ui->editing_text = 0;
+    }
+}
+
+/* Controls along the bottom: drawn PlayStation shapes or key names. */
+void list_hints(const ListView &v, bool in_section, float gy) {
+    const bool pad = recomp_runtime_ui_last_input_pad != 0;
+    struct Hint { int shape; const char *key, *label; };
+    const Hint hints[] = {{0, "Enter", in_section ? "Select" : "Open"},
+                          {1, "Esc", in_section ? "Back" : "Resume game"}};
+    float total = 0;
+    for (const Hint &h : hints)
+        total += (pad ? 9.0f : list_w(v, F.body, h.key) + 4.0f) + list_w(v, F.body, TR(h.label)) + 14.0f;
+    float gx = 160.0f - (total - 14.0f) * 0.5f;
+    const float mid = gy + list_h(v, F.body) * 0.5f;
+    for (const Hint &h : hints) {
+        if (pad) {
+            const ImVec2 c(v.x(gx + 3.5f), v.y(mid) );
+            const float r = 3.0f * v.u;
+            if (h.shape == 0) {
+                v.dl->AddLine(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), rgb(kCross), v.u);
+                v.dl->AddLine(ImVec2(c.x - r, c.y + r), ImVec2(c.x + r, c.y - r), rgb(kCross), v.u);
+            } else {
+                v.dl->AddCircle(c, r, rgb(kPadB), 16, v.u);
+            }
+            gx += 9.0f;
+        } else {
+            list_text(v, F.body, gx, gy, kListLit, h.key);
+            gx += list_w(v, F.body, h.key) + 4.0f;
+        }
+        list_text(v, F.body, gx, gy, kListText, TR(h.label));
+        gx += list_w(v, F.body, TR(h.label)) + 14.0f;
+    }
+}
+
+struct ListScroll { size_t first = 0; int in = -1; char page[192] = {}; } g_list_scroll;
+
+void render_list(RecompRuntimeUi *ui) {
+    ImGuiIO &io = ImGui::GetIO();
+    const ImVec2 display = io.DisplaySize;
+    /* the game's 4:3 picture, 240 game pixels tall */
+    float gw = display.x, gh = display.y;
+    if (gw * 3.0f > gh * 4.0f) gw = gh * 4.0f / 3.0f; else gh = gw * 3.0f / 4.0f;
+    ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), display,
+        IM_COL32(0, 0, 0, (int)std::lround(255.0f * std::clamp(0.6f + ui->dim, 0.0f, 0.85f))));
+
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(display);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushFont(F.body);
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
+                                   ImGuiWindowFlags_NoScrollWithMouse |
+                                   (ui->editing_text ? 0 : ImGuiWindowFlags_NoNavInputs);
+    if (ImGui::Begin("##spyro-list", nullptr, flags)) {
+        ListView v{ImGui::GetWindowDrawList(),
+                   ImVec2((display.x - gw) * 0.5f, (display.y - gh) * 0.5f), gh / 240.0f};
+        const bool lit = list_blink_lit();
+        const float row_top = 52.0f, row_bottom = 192.0f;
+
+        if (!ui->in_section) {
+            list_center(v, F.title, 18.0f, kListText, TR("Options"));
+            const float step = list_h(v, F.title) + 3.0f;
+            for (size_t i = 0; i < ui->section_count; ++i) {
+                const bool sel = i == ui->section_index;
+                list_center(v, F.title, row_top + (float)i * step, sel && lit ? kListLit : kListText,
+                            TR(ui->sections[i]));
+            }
+        } else if (extra_page_open(ui)) {
+            const SpyroMenuExtraPage &pg = *spyro_menu_extra_page;
+            list_center(v, F.title, 18.0f, kListText, TR(pg.section));
+            const int count = pg.row_count();
+            const float step = list_h(v, F.body) + 3.0f;
+            const int visible = std::max(1, (int)((row_bottom - row_top) / step));
+            char label[96], value[96];
+            int sel = 0;
+            for (int i = 0; i < count; ++i) { if (pg.row(i, label, sizeof label, value, sizeof value)) sel = i; }
+            static int first = 0;
+            if (sel < first) first = sel;
+            if (sel >= first + visible) first = sel + 1 - visible;
+            for (int i = first; i < count && i < first + visible; ++i) {
+                const bool is_sel = pg.row(i, label, sizeof label, value, sizeof value) != 0;
+                const float gy = row_top + (float)(i - first) * step;
+                list_text(v, F.body, 34.0f, gy, is_sel && lit ? kListLit : kListText, TR(label));
+                list_text(v, F.body, 286.0f - list_w(v, F.body, value), gy, is_sel ? kListText : kListValue, value);
+            }
+            if (first > 0) list_center(v, F.body, row_top - step, kListDim, "...");
+            if (first + visible < count) list_center(v, F.body, row_top + visible * step, kListDim, "...");
+            if (const char *note = pg.note ? pg.note() : nullptr) {
+                const float wrap = 250.0f, w = std::min(wrap, list_w(v, F.body, TR(note)));
+                list_text(v, F.body, 160.0f - w * 0.5f, 200.0f, kListValue, TR(note), 1.0f, wrap);
+            }
+        } else {
+            const std::string title = page_title(ui);
+            list_center(v, F.title, 18.0f, kListText, title.c_str());
+            const size_t count = recomp_runtime_ui_page_entry_count(ui);
+            const float step = list_h(v, F.body) + 5.0f;
+            const size_t visible = std::max<size_t>(1, (size_t)((row_bottom - row_top) / step));
+            /* scroll only as far as keeps the selection on screen */
+            if (g_list_scroll.in != (int)ui->in_section || std::strcmp(g_list_scroll.page, ui->page) != 0)
+                g_list_scroll.first = 0;
+            g_list_scroll.in = ui->in_section;
+            std::snprintf(g_list_scroll.page, sizeof g_list_scroll.page, "%s", ui->page);
+            if (ui->row_index < g_list_scroll.first) g_list_scroll.first = ui->row_index;
+            if (ui->row_index >= g_list_scroll.first + visible) g_list_scroll.first = ui->row_index + 1 - visible;
+            const char *desc = nullptr;
+            unsigned desc_col = kListValue;
+            for (size_t i = g_list_scroll.first; i < count && i < g_list_scroll.first + visible; ++i) {
+                char folder[96] = "";
+                const RecompRuntimeUiItem *it = recomp_runtime_ui_page_entry(ui, i, folder, sizeof folder);
+                if (!it && !folder[0]) continue;
+                const bool sel = i == ui->row_index;
+                const bool enabled = !it || recomp_runtime_ui_item_enabled(ui, it);
+                const float a = enabled ? 1.0f : 0.45f;
+                const float gy = row_top + (float)(i - g_list_scroll.first) * step;
+                const char *label = it ? TR(it->label) : TR(folder);
+                list_text(v, F.body, 34.0f, gy, sel && lit ? kListLit : (enabled ? kListText : kListDim), label, a);
+                if (!it) {
+                    list_text(v, F.body, 286.0f - list_w(v, F.body, ">"), gy, kListValue, ">", a);
+                } else if (sel && ui->editing_text && it->type == RECOMP_RUNTIME_UI_TEXT && enabled) {
+                    list_edit(v, ui, it, 180.0f, 286.0f, gy);
+                } else {
+                    list_value(v, ui, it, 286.0f, gy, sel, a);
+                }
+                if (sel && it) {
+                    const bool confirming = it->type == RECOMP_RUNTIME_UI_ACTION && ui->status_frames &&
+                                            (ui->confirm_item == it || std::strncmp(ui->status, "Press again", 11) == 0);
+                    if (confirming) { desc = TR(ui->status); desc_col = kEmber; }
+                    else if (it->description && it->description[0]) desc = TR(it->description);
+                }
+            }
+            if (g_list_scroll.first > 0) list_center(v, F.body, row_top - step, kListDim, "...");
+            if (g_list_scroll.first + visible < count) list_center(v, F.body, row_top + visible * step, kListDim, "...");
+            if (desc) {
+                const float wrap = 250.0f;
+                const float w = std::min(wrap, list_w(v, F.body, desc));
+                list_text(v, F.body, 160.0f - w * 0.5f, 200.0f, desc_col, desc, 1.0f, wrap);
+            }
+        }
+        /* "Saved" and other short notes, above the controls */
+        if (ui->status_frames && !ui->confirm_item && std::strncmp(ui->status, "Press again", 11) != 0)
+            list_center(v, F.body, 214.0f, kListLit, TR(ui->status));
+        if (ui->status_frames) recomp_runtime_ui_advance_status(ui, io.DeltaTime * 60.0f);
+        list_hints(v, ui->in_section != 0, 226.0f);
+    }
+    ImGui::End();
+    ImGui::PopFont();
+    ImGui::PopStyleVar(2);
+}
+
 void render(RecompRuntimeUi *ui) {
     if (!F.body) return;  // fonts not loaded (no fonts hook): nothing sensible to draw
+    pixel_font_texture();
     if (!ui->open) {
         if (recomp_runtime_ui_toast_visible(ui)) draw_toast(ui);
         return;
     }
+    spyro_menu_model = ui;
+    prune_model(ui);
     order_sections(ui);
+    if (g_pixel) { render_list(ui); return; }
     ImGuiIO &io = ImGui::GetIO();
     const ImVec2 display = io.DisplaySize;
     if (display.x <= 0 || display.y <= 0) return;
@@ -573,10 +1122,14 @@ void render(RecompRuntimeUi *ui) {
         const float gem_w = 46 * s, gem_h = 42 * s;
         gem(dl, ImVec2(p0.x + pad, p0.y + pad), gem_w, gem_h, kWorld);
         const float tx = p0.x + pad + gem_w + 16 * s;
-        const ImVec2 tsz = text_size(F.title, kWorld.title);
+        /* the title steps down a size when it would run under the pills */
+        const float pills_w = text_size(F.key, TR("Paused")).x + 40 * s;
+        ImFont *title_font = F.title;
+        if (text_size(title_font, kWorld.title).x > p1.x - pad - pills_w - tx) title_font = F.head;
+        const ImVec2 tsz = text_size(title_font, kWorld.title);
         const ImVec2 ssz = text_size(F.small, TR("Game menu"));
         const float ty = p0.y + pad + (gem_h - tsz.y - ssz.y) * 0.5f;
-        text(dl, F.title, ImVec2(tx, ty), rgb(kText), kWorld.title);
+        text(dl, title_font, ImVec2(tx, ty), rgb(kText), kWorld.title);
         text(dl, F.small, ImVec2(tx, ty + tsz.y), rgb(kMist), TR("Game menu"));
         const float pill_y = p0.y + pad + gem_h * 0.5f - (text_size(F.key, "X").y + 10 * s) * 0.5f;
         float pill_x = p1.x - pad;
@@ -596,7 +1149,12 @@ void render(RecompRuntimeUi *ui) {
         const float body_y = p0.y + pad + gem_h + 26 * s;
         const float body_h = foot_y - 18 * s - 14 * s - body_y;
         const float nav_w = 196 * s, nav_x = p0.x + pad;
-        const float item_h = 42 * s, item_gap = 4 * s;
+        const float item_gap = 4 * s;
+        /* sections squeeze to fit a short window instead of running into the footer */
+        const float item_h = ui->section_count
+            ? std::max(text_size(F.head, "X").y + 6 * s,
+                       std::min(42 * s, body_h / (float)ui->section_count - item_gap))
+            : 42 * s;
         for (size_t i = 0; i < ui->section_count; ++i) {
             const ImVec2 a(nav_x, body_y + i * (item_h + item_gap)), b(nav_x + nav_w, a.y + item_h);
             const bool sel = i == ui->section_index;

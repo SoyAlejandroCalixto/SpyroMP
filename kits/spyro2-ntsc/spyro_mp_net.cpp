@@ -39,6 +39,7 @@ int memcard_export_raw(int card, uint8_t* dst);       /* runtime memcard.c */
 int memcard_import_raw(int card, const uint8_t* src);
 int memcard_rebind_path(int card, const char* path);
 int memcard_reload_bound(void);
+int memcard_format_file(const char* path);
 int memcard_debug_info(int card, const char** path_out, uint8_t magic_out[2], int* present_out, int* dirty_out);
 }
 
@@ -716,6 +717,7 @@ void client_loop(sock_t s, const sockaddr_storage& host, socklen_t hlen, int gen
                         if (++g_card_count == kCardChunks && g_card_state == 1) {
                             g_card_state = 2;
                             std::fprintf(stdout, "spyro-mp: host's memory card received\n");
+                            std::fflush(stdout);
                         }
                     }
                 } else if (type == MSG && r.ok(3)) {
@@ -921,6 +923,10 @@ extern "C" void spyro_mp_net_status(char* out, int cap) {
     std::lock_guard<std::mutex> lk(g_mu);
     if (g_room_status.empty()) std::snprintf(out, (size_t)cap, "%s", g_status.c_str());
     else std::snprintf(out, (size_t)cap, "%s | %s", g_room_status.c_str(), g_status.c_str());
+    if (g_card_state != 0) {
+        const size_t n = std::strlen(out);
+        std::snprintf(out + n, (size_t)cap - n, " | card %d (%d/%d)", g_card_state.load(), g_card_count, kCardChunks);
+    }
 }
 
 extern "C" int spyro_mp_net_send_msg(const void* data, int len) {
@@ -964,10 +970,17 @@ extern "C" void spyro_mp_net_card_tick(void) {
         size_t cut = dir.find_last_of("/\\");
         dir = cut == std::string::npos ? std::string() : dir.substr(0, cut + 1);
         memcard_rebind_path(0, (dir + "mp_host_card.mcd").c_str());
-        memcard_import_raw(0, g_card.data());
+        const char* blank = std::getenv("SPYRO_MP_CARD_TEST_BLANK");   /* tests: an empty card instead */
+        if (blank && *blank) {
+            memcard_format_file((dir + "mp_host_card.mcd").c_str());
+            memcard_reload_bound();
+        } else {
+            memcard_import_raw(0, g_card.data());
+        }
         bound = true;
         g_card_state = 3;
         std::fprintf(stdout, "spyro-mp: playing on the host's save (card 1 -> %smp_host_card.mcd)\n", dir.c_str());
+        std::fflush(stdout);
     }
     if (g_card_restore.exchange(false) && bound) {
         memcard_rebind_path(0, own_path.empty() ? nullptr : own_path.c_str());

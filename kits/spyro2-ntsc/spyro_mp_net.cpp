@@ -9,12 +9,21 @@
  *   WORLD   host->client  u32 seq, u8 count, count x (u8 slot, snapshot)
  *   NAMES   host->client  u8 count, count x (u8 slot, name[16])
  *   BYE     either way
+ *   PUNCH   host->joiner  (empty; opens the host's NAT towards a joiner)
  * A client that is silent for TIMEOUT seconds is dropped; a client that hears
  * nothing from the host for TIMEOUT seconds says hello again.
+ *
+ * Rooms: with `room = <key>` in multiplayer.ini, players meet through the
+ * room finder Worker (repository SpyroWorker) instead of an IP. The host
+ * registers its port there and polls it; the Worker hands each joiner the
+ * host's public address (or its LAN address when both share a public IP) and
+ * tells the host who is joining, so both send first and their NATs let the
+ * other in. Game data never goes through the Worker.
  */
 #include "spyro_mp_net.h"
 
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -32,6 +41,7 @@
 #  include <winsock2.h>
 #  include <ws2tcpip.h>
 #  include <windows.h>
+#  include <winhttp.h>
 typedef SOCKET sock_t;
 #  define SOCK_BAD INVALID_SOCKET
 #  define sock_close closesocket
@@ -55,10 +65,15 @@ constexpr double kTimeout = 5.0;
 constexpr double kSendInterval = 1.0 / 30.0;
 constexpr int kWorldPerPacket = 16;        /* keeps a WORLD datagram under ~1.2 KB */
 
-enum : uint8_t { HELLO = 1, WELCOME, REJECT, STATE, WORLD, NAMES, BYE };
+enum : uint8_t { HELLO = 1, WELCOME, REJECT, STATE, WORLD, NAMES, BYE, PUNCH };
+
+constexpr const char* kDefaultServer = "https://spyroworker.soyalejandrocalixto.workers.dev";
+constexpr double kPollInterval = 15.0;     /* the Worker drops a room after 60 s */
+constexpr double kPunchFor = 10.0;         /* seconds the host keeps punching a joiner */
 
 struct Config {
     std::string mode = "off", address = "127.0.0.1", name = "Spyro";
+    std::string room, server = kDefaultServer;
     int port = 27542, max_players = 8;
 };
 
@@ -79,6 +94,7 @@ bool g_local_valid = false;
 Slot g_slots[SPYRO_MP_MAX_PLAYERS];   /* host: everyone (0 = us); client: peers by slot */
 int g_my_slot = -1;
 std::string g_status = "off";
+std::string g_room_status;   /* room finder state, shown before g_status */
 
 double now_s() {
     using namespace std::chrono;
@@ -123,12 +139,15 @@ Config load_config() {
         else if (k == "port") c.port = std::atoi(v.c_str());
         else if (k == "name") c.name = v;
         else if (k == "max_players") c.max_players = std::atoi(v.c_str());
+        else if (k == "room") c.room = v;
+        else if (k == "server") c.server = v;
     }
     if (const char* e = std::getenv("SPYRO_MP_MODE")) c.mode = e;
     if (const char* e = std::getenv("SPYRO_MP_ADDR")) c.address = e;
     if (const char* e = std::getenv("SPYRO_MP_PORT")) c.port = std::atoi(e);
     if (const char* e = std::getenv("SPYRO_MP_NAME")) c.name = e;
     if (const char* e = std::getenv("SPYRO_MP_MAX")) c.max_players = std::atoi(e);
+    if (const char* e = std::getenv("SPYRO_MP_ROOM")) c.room = e;
     if (c.max_players < 1) c.max_players = 1;
     if (c.max_players > SPYRO_MP_MAX_PLAYERS) c.max_players = SPYRO_MP_MAX_PLAYERS;
     if (c.port <= 0 || c.port > 65535) c.port = 27542;
@@ -176,6 +195,250 @@ bool same_addr(const sockaddr_storage& a, const sockaddr_storage& b) {
     return x.sin6_port == y.sin6_port && !std::memcmp(&x.sin6_addr, &y.sin6_addr, 16);
 }
 
+/* ---- room finder (HTTPS to the Worker) -------------------------------- */
+std::string json_escape(const std::string& v) {
+    std::string o;
+    for (char ch : v) {
+        if (ch == '"' || ch == '\\') o += '\\';
+        if ((unsigned char)ch >= 0x20) o += ch;
+    }
+    return o;
+}
+
+/* Value of "name" in a flat JSON object: a string or a number, as text. */
+std::string json_get(const std::string& j, const char* name) {
+    std::string k = std::string("\"") + name + "\":";
+    size_t i = j.find(k);
+    if (i == std::string::npos) return "";
+    i += k.size();
+    if (i < j.size() && j[i] == '"') {
+        size_t e = j.find('"', i + 1);
+        return e == std::string::npos ? "" : j.substr(i + 1, e - i - 1);
+    }
+    size_t e = j.find_first_of(",}]", i);
+    return j.substr(i, e == std::string::npos ? std::string::npos : e - i);
+}
+
+#ifdef _WIN32
+/* POST body (or GET when body is empty) to server + path; returns the
+ * response body, or "" on any failure. */
+std::string http(const std::string& path, const std::string& body) {
+    std::string url = g_cfg.server + path;
+    std::wstring wurl(url.begin(), url.end());
+    URL_COMPONENTS uc{}; uc.dwStructSize = sizeof(uc);
+    wchar_t host[256], upath[1024];
+    uc.lpszHostName = host; uc.dwHostNameLength = 256;
+    uc.lpszUrlPath = upath; uc.dwUrlPathLength = 1024;
+    wchar_t extra[1024]; uc.lpszExtraInfo = extra; uc.dwExtraInfoLength = 1024;
+    if (!WinHttpCrackUrl(wurl.c_str(), 0, 0, &uc)) return "";
+    std::wstring full = std::wstring(upath, uc.dwUrlPathLength) + std::wstring(extra, uc.dwExtraInfoLength);
+    std::string out;
+    HINTERNET ses = WinHttpOpen(L"spyro-mp/1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0);
+    HINTERNET con = ses ? WinHttpConnect(ses, std::wstring(host, uc.dwHostNameLength).c_str(), uc.nPort, 0) : nullptr;
+    HINTERNET req = con ? WinHttpOpenRequest(con, body.empty() ? L"GET" : L"POST", full.c_str(), nullptr,
+                                             WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                             uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
+                        : nullptr;
+    if (req) WinHttpSetTimeouts(req, 5000, 5000, 5000, 5000);
+    const wchar_t* hdr = L"Content-Type: application/json\r\n";
+    if (req && WinHttpSendRequest(req, body.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : hdr, body.empty() ? 0 : (DWORD)-1L,
+                                  (void*)body.data(), (DWORD)body.size(), (DWORD)body.size(), 0) &&
+        WinHttpReceiveResponse(req, nullptr)) {
+        DWORD n = 0;
+        while (WinHttpQueryDataAvailable(req, &n) && n) {
+            std::string chunk(n, '\0'); DWORD got = 0;
+            if (!WinHttpReadData(req, &chunk[0], n, &got) || !got) break;
+            out.append(chunk.data(), got);
+        }
+    }
+    if (req) WinHttpCloseHandle(req);
+    if (con) WinHttpCloseHandle(con);
+    if (ses) WinHttpCloseHandle(ses);
+    return out;
+}
+#else
+/* Rooms are Windows-only for now: Linux players run the Windows build under
+ * Wine/Proton. A native Linux build still plays by direct IP. */
+std::string http(const std::string&, const std::string&) { return ""; }
+#endif
+
+/* This machine's LAN IPv4 (the interface towards the internet), or "". */
+std::string lan_ip() {
+    sock_t t = socket(AF_INET, SOCK_DGRAM, 0);
+    if (t == SOCK_BAD) return "";
+    sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(53);
+    inet_pton(AF_INET, "8.8.8.8", &a.sin_addr);
+    std::string ip;
+    if (connect(t, (sockaddr*)&a, sizeof(a)) == 0) {
+        sockaddr_in me{}; socklen_t len = sizeof(me);
+        char buf[INET_ADDRSTRLEN] = {};
+        if (getsockname(t, (sockaddr*)&me, &len) == 0 && inet_ntop(AF_INET, &me.sin_addr, buf, sizeof(buf))) ip = buf;
+    }
+    sock_close(t);
+    return ip;
+}
+
+struct Punch { sockaddr_storage addr{}; socklen_t len = 0; double until = 0; };
+std::vector<Punch> g_punch;   /* host: joiners to open the NAT to (g_mu) */
+
+bool to_addr(const std::string& ip, int port, sockaddr_storage& out, socklen_t& len) {
+    sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons((uint16_t)port);
+    if (inet_pton(AF_INET, ip.c_str(), &a.sin_addr) != 1) return false;
+    std::memset(&out, 0, sizeof(out));
+    std::memcpy(&out, &a, sizeof(a));
+    len = sizeof(a);
+    return true;
+}
+
+
+/* Value-escaped joiner from a pushed or polled JSON object: start punching it. */
+void punch_joiner(const std::string& obj, double t) {
+    Punch pu;
+    if (!to_addr(json_get(obj, "ip"), std::atoi(json_get(obj, "port").c_str()), pu.addr, pu.len)) return;
+    pu.until = t + kPunchFor;
+    for (auto& q : g_punch) if (same_addr(q.addr, pu.addr)) { q.until = pu.until; return; }
+    g_punch.push_back(pu);
+}
+
+std::string url_escape(const std::string& v) {
+    static const char* hex = "0123456789ABCDEF";
+    std::string o;
+    for (unsigned char ch : v) {
+        if (std::isalnum(ch) || ch == '-' || ch == '_' || ch == '.' || ch == '~') o += (char)ch;
+        else { o += '%'; o += hex[ch >> 4]; o += hex[ch & 15]; }
+    }
+    return o;
+}
+
+#ifdef _WIN32
+/* Host: hold a WebSocket to the room; the Worker pushes each join at once and
+ * the open socket keeps the room alive, so there is no polling. Returns false
+ * if the socket could not be opened (then the caller polls instead). */
+bool ws_session(const std::string& token) {
+    std::string url = g_cfg.server + "/ws?key=" + url_escape(g_cfg.room) + "&token=" + token;
+    std::wstring wurl(url.begin(), url.end());
+    URL_COMPONENTS uc{}; uc.dwStructSize = sizeof(uc);
+    wchar_t host[256], upath[1024], extra[1024];
+    uc.lpszHostName = host; uc.dwHostNameLength = 256;
+    uc.lpszUrlPath = upath; uc.dwUrlPathLength = 1024;
+    uc.lpszExtraInfo = extra; uc.dwExtraInfoLength = 1024;
+    if (!WinHttpCrackUrl(wurl.c_str(), 0, 0, &uc)) return false;
+    std::wstring full = std::wstring(upath, uc.dwUrlPathLength) + std::wstring(extra, uc.dwExtraInfoLength);
+    HINTERNET ses = WinHttpOpen(L"spyro-mp/1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0);
+    HINTERNET con = ses ? WinHttpConnect(ses, std::wstring(host, uc.dwHostNameLength).c_str(), uc.nPort, 0) : nullptr;
+    HINTERNET req = con ? WinHttpOpenRequest(con, L"GET", full.c_str(), nullptr, WINHTTP_NO_REFERER,
+                                             WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                             uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
+                        : nullptr;
+    HINTERNET ws = nullptr;
+    if (req && WinHttpSetOption(req, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, nullptr, 0) &&
+        WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, nullptr, 0, 0, 0) &&
+        WinHttpReceiveResponse(req, nullptr)) {
+        DWORD code = 0, len = sizeof(code);
+        WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
+                            &code, &len, WINHTTP_NO_HEADER_INDEX);
+        if (code == 101) ws = WinHttpWebSocketCompleteUpgrade(req, 0);
+    }
+    if (req) WinHttpCloseHandle(req);
+    if (!ws) {
+        if (con) WinHttpCloseHandle(con);
+        if (ses) WinHttpCloseHandle(ses);
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        g_room_status = "room \"" + g_cfg.room + "\" open";
+    }
+    /* A ping a minute keeps NATs and proxies from closing the idle socket;
+     * the Worker answers it without waking up. */
+    std::atomic<bool> alive{true};
+    std::thread pinger([&] {
+        for (int i = 0; alive; ++i) {
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+            if (i % 50 == 49 && WinHttpWebSocketSend(ws, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE, (void*)"ping", 4))
+                break;
+        }
+    });
+    char buf[1024];
+    std::string msg;
+    for (;;) {
+        DWORD got = 0;
+        WINHTTP_WEB_SOCKET_BUFFER_TYPE type;
+        if (WinHttpWebSocketReceive(ws, buf, sizeof(buf), &got, &type) != NO_ERROR) break;
+        if (type == WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE) break;
+        msg.append(buf, got);
+        if (type == WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE || type == WINHTTP_WEB_SOCKET_BINARY_FRAGMENT_BUFFER_TYPE)
+            continue;
+        if (msg.find("\"joiner\"") != std::string::npos) {
+            std::lock_guard<std::mutex> lk(g_mu);
+            punch_joiner(msg, now_s());
+        }
+        msg.clear();
+    }
+    alive = false;
+    WinHttpWebSocketClose(ws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
+    pinger.join();
+    WinHttpCloseHandle(ws);
+    WinHttpCloseHandle(con);
+    WinHttpCloseHandle(ses);
+    return true;
+}
+#else
+bool ws_session(const std::string&) { return false; }
+#endif
+
+/* Host: register the room, then keep it alive and collect joiners to punch:
+ * over a WebSocket when it opens, else by polling. */
+void host_room_main() {
+    const std::string body = "{\"key\":\"" + json_escape(g_cfg.room) + "\",\"port\":" + std::to_string(g_cfg.port) +
+                             ",\"name\":\"" + json_escape(g_cfg.name) + "\",\"max\":" + std::to_string(g_cfg.max_players) +
+                             ",\"lan\":\"" + lan_ip() + "\"}";
+    std::string token;
+    for (;;) {
+        if (token.empty()) {
+            std::string r = http("/host", body);
+            token = json_get(r, "token");
+            std::lock_guard<std::mutex> lk(g_mu);
+            g_room_status = token.empty() ? "room server: " + (r.empty() ? std::string("unreachable") : json_get(r, "error"))
+                                          : "room \"" + g_cfg.room + "\" open";
+        } else if (ws_session(token)) {
+            /* Socket closed (network, Worker restart): reopen at once. A
+             * room that expired meanwhile fails to open and gets polled,
+             * which finds the bad token and registers again. */
+            std::this_thread::sleep_for(std::chrono::seconds(2));
+            continue;
+        } else {
+            std::string r = http("/poll", "{\"key\":\"" + json_escape(g_cfg.room) + "\",\"token\":\"" + token + "\"}");
+            if (json_get(r, "error").size() || r.empty()) { token.clear(); continue; }
+            /* {"joiners":[{"ip":"a","port":1,"name":"n"},...]} */
+            size_t i = 0;
+            const double t = now_s();
+            std::lock_guard<std::mutex> lk(g_mu);
+            while ((i = r.find('{', i + 1)) != std::string::npos) {
+                punch_joiner(r.substr(i, r.find('}', i) - i + 1), t);
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::duration<double>(token.empty() ? 5.0 : kPollInterval));
+    }
+}
+
+/* Joiner: ask the Worker for the host. Fills address/port; false if none. */
+bool join_room(int local_port) {
+    std::string r = http("/join", "{\"key\":\"" + json_escape(g_cfg.room) + "\",\"port\":" + std::to_string(local_port) +
+                                      ",\"name\":\"" + json_escape(g_cfg.name) + "\"}");
+    std::string ip = json_get(r, "lan").size() ? json_get(r, "lan") : json_get(r, "ip");
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (ip.empty()) {
+        g_room_status = r.empty() ? "room server unreachable" : "no room \"" + g_cfg.room + "\"";
+        return false;
+    }
+    g_cfg.address = ip;
+    g_cfg.port = std::atoi(json_get(r, "port").c_str());
+    if (int m = std::atoi(json_get(r, "max").c_str())) g_cfg.max_players = m;
+    g_room_status = "room \"" + g_cfg.room + "\"";
+    return true;
+}
+
 /* ---- the thread --------------------------------------------------------- */
 void send_to(sock_t s, const Buf& b, const sockaddr_storage& a, socklen_t len) {
     sendto(s, (const char*)b.d, (int)b.n, 0, (const sockaddr*)&a, len);
@@ -188,7 +451,7 @@ void host_loop(sock_t s) {
         std::snprintf(g_slots[0].peer.name, SPYRO_MP_NAME_LEN, "%s", g_cfg.name.c_str());
         g_my_slot = 0;
     }
-    double next_send = 0, next_names = 0;
+    double next_send = 0, next_names = 0, next_punch = 0;
     uint32_t seq = 0;
     for (;;) {
         fd_set rs; FD_ZERO(&rs); FD_SET(s, &rs);
@@ -239,6 +502,16 @@ void host_loop(sock_t s) {
             }
         }
         double t = now_s();
+        if (t >= next_punch) {
+            next_punch = t + 0.5;
+            std::lock_guard<std::mutex> lk(g_mu);
+            Buf b; b.head(PUNCH);
+            for (size_t i = 0; i < g_punch.size();) {
+                if (t > g_punch[i].until) { g_punch.erase(g_punch.begin() + (long)i); continue; }
+                send_to(s, b, g_punch[i].addr, g_punch[i].len);
+                ++i;
+            }
+        }
         if (t < next_send) continue;
         next_send = t + kSendInterval;
         std::lock_guard<std::mutex> lk(g_mu);
@@ -339,6 +612,7 @@ void client_loop(sock_t s, const sockaddr_storage& host, socklen_t hlen) {
             std::lock_guard<std::mutex> lk(g_mu);
             for (auto& sl : g_slots) sl.used = false;
             g_status = "lost the host, retrying";
+            g_my_slot = -1;
         }
         if (!joined && t >= next_hello) {
             next_hello = t + 1.0;
@@ -388,8 +662,24 @@ void net_main() {
     }
     if (host) {
         std::fprintf(stdout, "spyro-mp: hosting on UDP %d, max %d players\n", g_cfg.port, g_cfg.max_players);
+        if (!g_cfg.room.empty()) std::thread(host_room_main).detach();
         host_loop(s);
         return;
+    }
+    if (!g_cfg.room.empty()) {
+        sockaddr_in me{}; socklen_t mlen = sizeof(me);
+        getsockname(s, (sockaddr*)&me, &mlen);
+        const int local_port = ntohs(me.sin_port);
+        while (!join_room(local_port)) std::this_thread::sleep_for(std::chrono::seconds(5));
+        /* Until the host lets us in, keep telling the Worker so it keeps punching. */
+        std::thread([local_port] {
+            for (;;) {
+                std::this_thread::sleep_for(std::chrono::seconds(8));
+                bool in;
+                { std::lock_guard<std::mutex> lk(g_mu); in = g_my_slot >= 0; }
+                if (!in) join_room(local_port);
+            }
+        }).detach();
     }
     addrinfo hints{}, *res = nullptr;
     hints.ai_family = AF_INET;
@@ -438,5 +728,6 @@ extern "C" double spyro_mp_net_now(void) { return now_s(); }
 
 extern "C" void spyro_mp_net_status(char* out, int cap) {
     std::lock_guard<std::mutex> lk(g_mu);
-    std::snprintf(out, (size_t)cap, "%s", g_status.c_str());
+    if (g_room_status.empty()) std::snprintf(out, (size_t)cap, "%s", g_status.c_str());
+    else std::snprintf(out, (size_t)cap, "%s | %s", g_room_status.c_str(), g_status.c_str());
 }

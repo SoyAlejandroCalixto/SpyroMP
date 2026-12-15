@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-#define SPYRO_MP_MAX_PLAYERS 24
+#define SPYRO_MP_MAX_PLAYERS 16
 #define SPYRO_MP_BLOCK       0x40   /* bytes of Spyro state copied from RAM */
 #define SPYRO_MP_NAME_LEN    16
 

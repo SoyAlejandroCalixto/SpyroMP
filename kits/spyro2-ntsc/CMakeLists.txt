@@ -87,3 +87,8 @@ add_custom_command(TARGET psx-runtime POST_BUILD
         "$<TARGET_FILE_DIR:psx-runtime>/assets/spyro"
     COMMENT "Staging Spyro Recomp Trilogy assets"
     VERBATIM)
+
+# Multiplayer rooms talk HTTPS to the room finder Worker (spyro_mp_net.cpp).
+if(WIN32)
+    target_link_libraries(psx-runtime PRIVATE winhttp)
+endif()

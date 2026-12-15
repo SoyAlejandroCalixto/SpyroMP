@@ -53,7 +53,7 @@ static const uint32_t k_stub[] = {
     JAL(SPYRO_MP_GF_SWAP_OUT),   /* 30 jal   SWAP_OUT         */
     0x00000000u,                 /* 34 nop                    */
     0x26100001u,                 /* 38 addiu s0,s0,1          */
-    0x2A010000u | SPYRO_MP_MAX_PLAYERS, /* 3c slti at,s0,24   */
+    0x2A010000u | SPYRO_MP_MAX_PLAYERS, /* 3c slti at,s0,MAX  */
     0x1420FFF5u,                 /* 40 bne   at,zero,18       */
     0x00000000u,                 /* 44 nop                    */
     0x8FBF0010u,                 /* 48 lw    ra,16(sp)        */

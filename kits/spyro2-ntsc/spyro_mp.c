@@ -167,6 +167,7 @@ static void wr32(uint8_t* b, int off, int32_t v) { memcpy(b + off, &v, 4); }
 
 static void mp_vblank(void) {
     s_frames++;
+    spyro_mp_net_card_tick();
     install_code();   /* cheap when already in place; also covers save-state loads */
     const uint32_t state = psx_mod_read_word(SPYRO_MP_STATE_ADDR);
     const uint32_t level = psx_mod_read_word(SPYRO_MP_LEVEL_ADDR);

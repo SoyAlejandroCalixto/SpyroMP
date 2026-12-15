@@ -33,6 +33,7 @@
 
 void spyro_menu_open_page(const char* section);  /* spyro_menu_ui.cpp; NULL: Settings */
 void spyro_title_activate(void);     /* called from spyro_mp.c's activation */
+int spyro_mp_net_card_wait(void);    /* spyro_mp_net.cpp */
 
 #define T_GAME_STATE    0x800681C8u
 #define T_STATE_TITLE   0x0Bu
@@ -106,7 +107,9 @@ static int title_pad(const PSXModPadFrame* in, PSXModPadOutput* out) {
         s_cursor = T_ROW;
         held &= ~(uint32_t)(PAD_TRIANGLE | PAD_LEFT | PAD_RIGHT | PAD_CROSS);
         const uint32_t frames = psx_mod_read_word(T_FRAMES);
-        if (s_auto_card != 1) held |= raw & (PAD_CROSS | PAD_LEFT | PAD_RIGHT | PAD_TRIANGLE);
+        if (phase == 0 && sub == 2 && spyro_mp_net_card_wait()) {
+            /* Joining: the card is read only once the host's save is in. */
+        } else if (s_auto_card != 1) held |= raw & (PAD_CROSS | PAD_LEFT | PAD_RIGHT | PAD_TRIANGLE);
         else if (frames >= 2 && (frames & 2)) held |= PAD_CROSS;  /* press, release, press... */
     } else if (on_row(phase, sub)) {
         held &= ~(uint32_t)PAD_TRIANGLE;

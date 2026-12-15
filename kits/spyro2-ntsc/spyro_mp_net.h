@@ -55,6 +55,11 @@ int spyro_mp_net_peers(SpyroMpPeer* out, int max);
 #define SPYRO_MP_MSG_MAX 1200
 int spyro_mp_net_send_msg(const void* data, int len);
 int spyro_mp_net_recv_msg(void* out, int cap, int* from_slot);
+/* The joiner plays on the host's save (spyro_mp_net.cpp). card_tick: once a
+ * frame on the emulation thread, loads the host's card or puts ours back.
+ * card_wait: 1 while the title screen must wait for the host's card. */
+void spyro_mp_net_card_tick(void);
+int spyro_mp_net_card_wait(void);
 /* Our slot (0 = host), -1 when not in a session. */
 int spyro_mp_net_my_slot(void);
 /* Monotonic seconds (same clock as SpyroMpPeer times). */

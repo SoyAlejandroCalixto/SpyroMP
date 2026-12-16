@@ -74,6 +74,9 @@ The scripts copy this checkout's changes into that clone.
   file changed against HEAD under `core games scripts cmake CMakeLists.txt`
   into `~/openpete`, builds Windows and stages the result into
   `.ignore/openpete/`. Log: `.ignore/engine-build.log`.
+  After a merge, pull or checkout the clone does not have the new commits:
+  pass the commit to copy from, `SYNC_BASE=HEAD~1 bash scripts/dev/build-engine.sh`
+  (any commit the clone already matches).
 - Mod only (seconds, no WSL): `bash scripts/dev/build-mod.sh`. A mod-only
   change needs only this; a mod API change needs both.
 - First-time WSL setup: `scripts/dev/decomp-wsl.sh <disc .bin>` (run in WSL)
@@ -95,7 +98,7 @@ with `--no-config` (the user's `openpete.toml` is ignored), a virtual pad
 (`--pad-unfocused 1`) and `SPYRO_MP_DEBUG=1`. Log: `.ignore/run.log`.
 Screenshots: `.ignore/openpete/screenshots/`.
 
-- `scripts/dev/inject/new-game.inj` (run 75 s) gets from boot to playable
+- `scripts/dev/inject/new-game.inj` (run 100 s) gets from boot to playable
   Summer Forest; `settings.inj` opens the settings page.
 - Inject format, one action per line, `<ms>ms <verb> ...`, `#` comments:
   `pad south 1` / `pad south 0` (press, release; south = cross, east, west,

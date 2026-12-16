@@ -1,7 +1,7 @@
 # Press Start, then New Game, by pressing cross (pad south) every 1.5 s:
 # the inject clock's offset to the game varies by run, so exact timing is
 # unreliable. Cross is also what registers at the Press Start screen.
-# Run it for about 75 s (scripts/dev/run.sh 75 ...); playable by the last shot.
+# Run it for about 100 s (scripts/dev/run.sh 100 ...); playable by the last shot.
 14000ms pad south 1
 14200ms pad south 0
 15500ms pad south 1

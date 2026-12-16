@@ -4,7 +4,8 @@
 # Run from Git Bash on Windows. The build itself runs in WSL (distro
 # archlinux, override with WSL_DISTRO) inside the podman container, from a
 # clone of the engine at ~/openpete in WSL: the files this checkout changed
-# against HEAD (tracked and new, under core games scripts cmake
+# against HEAD, or against SYNC_BASE when set (say after a merge or a pull:
+# SYNC_BASE=HEAD~1), tracked and new ( under core games scripts cmake
 # CMakeLists.txt) are copied into that clone first, then the result is staged
 # into .ignore/openpete/ where it runs.
 #
@@ -15,7 +16,7 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -p "$ROOT/.ignore"
-{ git -C "$ROOT" diff --name-only HEAD -- core games scripts cmake CMakeLists.txt
+{ git -C "$ROOT" diff --name-only "${SYNC_BASE:-HEAD}" -- core games scripts cmake CMakeLists.txt
   git -C "$ROOT" ls-files --others --exclude-standard -- core games scripts cmake; } \
   | sort -u > "$ROOT/.ignore/changed.txt"
 echo "changed files: $(wc -l < "$ROOT/.ignore/changed.txt")"

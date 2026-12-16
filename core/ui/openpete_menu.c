@@ -629,23 +629,26 @@ static int64_t wheel_notches(int64_t total) {
  * reloads, which restarts its session. Text rows (name, room key, host
  * address) are typed: Enter or a click starts, Enter keeps, Escape drops.
  * Typed characters come from the event pump (openpete_menu_text_event). */
-enum { RR_MODE, RR_NAME, RR_KEY, RR_MAX, RR_ADDR, RR_APPLY, RR_BACK, RR_COUNT };
+enum { RR_MODE, RR_NAME, RR_KEY, RR_MAX, RR_ADDR, RR_INTERACTIONS, RR_APPLY, RR_BACK, RR_COUNT };
 static const char* const RR_LABEL[RR_COUNT] = {
-    "MODE", "NAME", "ROOM KEY", "MAX PLAYERS", "HOST ADDRESS", "APPLY", "BACK",
+    "MODE", "NAME", "ROOM KEY", "MAX PLAYERS", "HOST ADDRESS", "PLAYER HITS", "APPLY", "BACK",
 };
 static const char* const RR_HINT[RR_COUNT] = {
     "PLAY ALONE, HOST A ROOM OR JOIN ONE", "THE NAME OVER YOUR DRAGON",
     "PLAYERS WITH THE SAME KEY MEET", "HOW MANY CAN PLAY IN YOUR ROOM",
-    "ONLY FOR A DIRECT CONNECTION", "SAVE AND CONNECT", "BACK TO THE TITLE",
+    "ONLY FOR A DIRECT CONNECTION", "HOST ALLOWS PLAYER PUSHES",
+    "SAVE AND CONNECT", "BACK TO THE TITLE",
 };
 static const char* const RR_KEY_NAME[RR_COUNT] = {
-    "session.mode", "session.name", "session.room", "session.max_players", "direct.address", NULL, NULL,
+    "session.mode", "session.name", "session.room", "session.max_players", "direct.address",
+    "session.interactions", NULL, NULL,
 };
 #define ROOM_MOD_ID "spyro-mp"
 #define ROOM_TEXT_CAP 48
 
 static int  s_room_mode;                  /* 0 off, 1 host, 2 join */
 static int  s_room_max = 8;
+static int  s_room_interactions = 1;
 static char s_room_text[RR_COUNT][ROOM_TEXT_CAP];
 static int  s_room_found;                 /* the mod is loaded */
 static int  s_edit_row = -1;              /* text row being typed, -1 none */
@@ -682,6 +685,7 @@ static void room_load(void) {
         for (int k = 0; k < RR_COUNT; k++) {
             if (!RR_KEY_NAME[k] || strcmp(RR_KEY_NAME[k], row.key) != 0) continue;
             if (k == RR_MAX) s_room_max = (int)row.ival;
+            else if (k == RR_INTERACTIONS) s_room_interactions = row.ival != 0;
             else if (k == RR_MODE) {
                 s_room_mode = 0;
                 for (int m = 0; m < 3; m++)
@@ -698,14 +702,15 @@ static void room_apply(void) {
         openpete_osd_notify("host", "menu.room", 0, "ONLINE MOD NOT INSTALLED");
         return;
     }
-    openpete_mods_cfg_edit_t e[5];
+    openpete_mods_cfg_edit_t e[6];
     memset(e, 0, sizeof e);
     e[0].key = RR_KEY_NAME[RR_MODE]; e[0].type = 's'; e[0].sval = ROOM_MODES[s_room_mode];
     e[1].key = RR_KEY_NAME[RR_NAME]; e[1].type = 's'; e[1].sval = s_room_text[RR_NAME];
     e[2].key = RR_KEY_NAME[RR_KEY];  e[2].type = 's'; e[2].sval = s_room_text[RR_KEY];
     e[3].key = RR_KEY_NAME[RR_MAX];  e[3].type = 'i'; e[3].ival = s_room_max;
     e[4].key = RR_KEY_NAME[RR_ADDR]; e[4].type = 's'; e[4].sval = s_room_text[RR_ADDR];
-    const int rc = openpete_mods_cfg_apply(mi, 5, e);
+    e[5].key = RR_KEY_NAME[RR_INTERACTIONS]; e[5].type = 'b'; e[5].ival = s_room_interactions;
+    const int rc = openpete_mods_cfg_apply(mi, 6, e);
     OPL_INFO_F("menu", "room setup: apply mode=%s -> %d", ROOM_MODES[s_room_mode], rc);
     openpete_osd_notify("host", "menu.room", 0,
                         rc != 0 ? "COULD NOT SAVE" : s_room_mode == 0 ? "PLAYING ALONE"
@@ -764,6 +769,7 @@ static const char* room_value(int row, char* buf, int buflen) {
     switch (row) {
     case RR_MODE: return s_room_mode == 0 ? "OFF" : s_room_mode == 1 ? "HOST" : "JOIN";
     case RR_MAX:  snprintf(buf, (size_t)buflen, "%d", s_room_max); return buf;
+    case RR_INTERACTIONS: return s_room_interactions ? "ON" : "OFF";
     case RR_KEY:  return s_room_text[RR_KEY][0] ? "HIDDEN" : "NONE";
     case RR_NAME:
     case RR_ADDR:
@@ -777,6 +783,7 @@ static const char* room_value(int row, char* buf, int buflen) {
 static void room_adjust(int step) {
     switch (s_cursor) {
     case RR_MODE: s_room_mode = wrap_idx(s_room_mode + step, 3); break;
+    case RR_INTERACTIONS: s_room_interactions = !s_room_interactions; break;
     case RR_MAX:
         s_room_max += step;
         if (s_room_max < 2) s_room_max = 16;
@@ -811,8 +818,18 @@ static const struct { openpete_action_t a; const char* label; } CT_ROW[] = {
     { OPK_PAD_R2, "R2" }, { OPK_PAD_START, "START" }, { OPK_PAD_SELECT, "SELECT" },
     { OPK_PAD_DPAD_UP, "UP" }, { OPK_PAD_DPAD_DOWN, "DOWN" }, { OPK_PAD_DPAD_LEFT, "LEFT" },
     { OPK_PAD_DPAD_RIGHT, "RIGHT" },
+    { OPK_ROOM_CHAT, "ROOM CHAT" }, { OPK_ROOM_PLAYERS, "PLAYERS" },
 };
-enum { CT_BUTTONS = (int)(sizeof CT_ROW / sizeof CT_ROW[0]), CT_RESET = CT_BUTTONS, CT_BACK, CT_COUNT };
+
+static int ct_buttons(void) {
+    const int count = (int)(sizeof CT_ROW / sizeof CT_ROW[0]);
+    return openpete_mods_is_enabled("spyro-mp") ? count : count - 2;
+}
+
+#define CT_BUTTONS (ct_buttons())
+#define CT_RESET CT_BUTTONS
+#define CT_BACK (CT_BUTTONS + 1)
+#define CT_COUNT (CT_BUTTONS + 2)
 
 static int        s_ct_pending = -1;            /* row whose capture is running, -1 none */
 static int        s_ct_idle_ticks;              /* ticks the capture has been idle */
@@ -1173,7 +1190,7 @@ void openpete_menu_get_layout(openpete_menu_layout_t* out) {
     /* Styled after the game's pause menu: a compact block (title + rows) with
      * tight line spacing, TOP-ALIGNED in the panel (a small margin from the top).
      * The title is a bold header, noticeably larger than the rows. */
-    const float title_cap = 0.080f, row_cap = 0.0296f;   /* header > rows */
+    const float title_cap = 0.080f, row_cap = N > 16 ? 0.0270f : 0.0296f;
     /* row_cap is the ceiling the glyph builder shrinks from, to fit the widest
      * value ("FULLSCREEN") in the value column. It sits below the width the
      * column can take, so the clamp is a safety net for a future wider value
@@ -1181,7 +1198,7 @@ void openpete_menu_get_layout(openpete_menu_layout_t* out) {
      * row_cap exactly. Spacing is the same multiple of the cap the
      * pause-menu-tuned pitch was, so the list shortens with the glyphs instead
      * of thinning them. */
-    const float spacing   = 0.0442f;   /* row-to-row, 1.49 x row_cap */
+    const float spacing   = N > 16 ? 0.0395f : 0.0442f;
     const float top_pad   = 0.055f;   /* panel top -> title top, panel bottom -> EXIT bottom */
     const float title_gap = 0.070f;   /* title top -> first row (larger header needs more) */
     out->title_cap_h = title_cap;

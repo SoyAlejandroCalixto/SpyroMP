@@ -30,6 +30,7 @@
  */
 #include "mod_plugins.h"
 #include "spyro_mp_net.h"
+#include "spyro_mp_effects.h"
 #include <psx_runtime.h>
 
 #include <stdio.h>
@@ -69,10 +70,16 @@ void spyro_mp_world_anim_changed(uint32_t id, uint32_t and_mask, uint32_t or_bit
 int spyro_mp_world_refuse_dialog(uint32_t moby);
 int spyro_mp_menu_pad(uint32_t raw, uint32_t* block);   /* spyro_mp_menu.c */
 void spyro_mp_menu_tick(CPUState* cpu);
+void spyro_mp_room_input(openpete_mod_t* self, uint32_t* block);
+void spyro_mp_room_names(void);
+int spyro_mp_interaction_init(openpete_mod_t* self);
+int spyro_mp_interaction_roll(void);
+void spyro_mp_interaction_tick(openpete_mod_t* self, SpyroMpSnapshot* me);
 
 typedef struct {
     uint8_t block[SPYRO_MP_BLOCK], shadow[SPYRO_MP_SHADOW], sparx[SPYRO_MP_SPARX], flame[SPYRO_MP_FLAME];
     int has_sparx;
+    uint8_t effect;
     char name[SPYRO_MP_NAME_LEN];
 } Ghost;
 
@@ -141,21 +148,30 @@ int spyro_mp_card_bind(const char* path, const uint8_t* image) {
 typedef struct { float u, v, depth; char name[SPYRO_MP_NAME_LEN]; } Tag;
 static Tag s_tags[SPYRO_MP_MAX_PLAYERS];
 static int s_tag_count;
+static uint8_t s_local_effect;
 
 /* Notes where a ghost landed: right after DrawSpyro the GTE still holds its
  * model transform, whose translation (TRX, TRY, TRZ) is its origin in camera
  * space; the projection (OFX, OFY, H) turns that into a screen point. */
-static void mark_tag(CPUState* cpu, const char* name) {
+static int project_spyro(CPUState* cpu, SpyroMpEffect* point) {
     const int32_t trz = (int32_t)cpu->gte_ctrl[7];
-    if (trz <= 0 || !name[0] || s_tag_count >= SPYRO_MP_MAX_PLAYERS) return;
+    if (trz <= 0) return 0;
     const float h = (float)(uint16_t)cpu->gte_ctrl[26];
     const float ofx = (float)(int32_t)cpu->gte_ctrl[24] / 65536.0f;
     const float ofy = (float)(int32_t)cpu->gte_ctrl[25] / 65536.0f;
-    if (ofx <= 0 || ofy <= 0) return;
+    if (ofx <= 0 || ofy <= 0) return 0;
+    point->u = (ofx + h * (float)(int32_t)cpu->gte_ctrl[5] / (float)trz) / (2.0f * ofx);
+    point->v = (ofy + h * (float)(int32_t)cpu->gte_ctrl[6] / (float)trz) / (2.0f * ofy);
+    point->depth = (float)trz;
+    return 1;
+}
+
+static void mark_tag(const SpyroMpEffect* point, const char* name) {
+    if (!name[0] || s_tag_count >= SPYRO_MP_MAX_PLAYERS) return;
     Tag* t = &s_tags[s_tag_count++];
-    t->u = (ofx + h * (float)(int32_t)cpu->gte_ctrl[5] / (float)trz) / (2.0f * ofx);
-    t->v = (ofy + h * (float)(int32_t)cpu->gte_ctrl[6] / (float)trz) / (2.0f * ofy);
-    t->depth = (float)trz;
+    t->u = point->u;
+    t->v = point->v;
+    t->depth = point->depth;
     memcpy(t->name, name, SPYRO_MP_NAME_LEN);
 }
 
@@ -211,10 +227,22 @@ static void draw_sparx(CPUState* cpu) {
 
 static void on_draw_spyro(CPUState* cpu) {
     const uint32_t ra = cpu->ra;
+    const int roll = !s_inside && ra == SPYRO_MP_DRAW_RA ? spyro_mp_interaction_roll() : 0;
+    const uint32_t roll_addr = SPYRO_MP_BLOCK_ADDR + 0x10;
+    const uint8_t original = roll ? psx_mod_read_byte(roll_addr) : 0;
+    if (roll) psx_mod_write_byte(roll_addr, (uint8_t)(original + roll));
     g_mp_api->base(cpu);
+    if (roll) psx_mod_write_byte(roll_addr, original);
     if (s_inside || ra != SPYRO_MP_DRAW_RA) return;
     s_tag_count = 0;
-    if (s_draw_count == 0) return;
+    SpyroMpEffect effects[SPYRO_MP_MAX_PLAYERS + 1];
+    int n_effects = 0;
+    if (s_local_effect && project_spyro(cpu, &effects[n_effects]))
+        effects[n_effects++].effect = s_local_effect;
+    if (s_draw_count == 0) {
+        spyro_mp_effects_publish(effects, n_effects);
+        return;
+    }
     s_inside = 1;
     uint8_t saved[SPYRO_MP_BLOCK], saved_shadow[SPYRO_MP_SHADOW], saved_flame[SPYRO_MP_FLAME];
     read_ram(SPYRO_MP_BLOCK_ADDR, saved, SPYRO_MP_BLOCK);
@@ -227,7 +255,10 @@ static void on_draw_spyro(CPUState* cpu) {
         write_flame(s_draw[i].flame);
         write_flame_active(s_draw[i].flame);
         g_mp_api->call(cpu, SPYRO_MP_DRAW_SPYRO);
-        mark_tag(cpu, s_draw[i].name);
+        if (project_spyro(cpu, &effects[n_effects])) {
+            mark_tag(&effects[n_effects], s_draw[i].name);
+            if (s_draw[i].effect) effects[n_effects++].effect = s_draw[i].effect;
+        }
         g_mp_api->call(cpu, SPYRO_MP_DRAW_SHADOW);
         g_mp_api->call(cpu, SPYRO_MP_DRAW_FLAME);
     }
@@ -236,6 +267,7 @@ static void on_draw_spyro(CPUState* cpu) {
     write_flame(saved_flame);
     psx_mod_write_word(SPYRO_MP_FLAME_ADDR + FLAME_ACTIVE_OFF, saved_active);
     draw_sparx(cpu);
+    spyro_mp_effects_publish(effects, n_effects);
     s_inside = 0;
 }
 
@@ -311,7 +343,12 @@ static void on_read_pad(CPUState* cpu) {
         s_title_loading = 0;
         /* the pause menu overlay (spyro_mp_menu.c) */
         uint32_t block = 0;
-        spyro_mp_menu_pad(~g_mp_api->pad_unfiltered(g_self) & 0xFFFFu, &block);
+        spyro_mp_room_input(g_self, &block);
+        if (block != 0xFFFFu) {
+            uint32_t menu_block = 0;
+            spyro_mp_menu_pad(~g_mp_api->pad_unfiltered(g_self) & 0xFFFFu, &menu_block);
+            block |= menu_block;
+        }
         if (block) { g_mp_api->pad_filter(g_self, 0, block, 2); filtering = 1; }
         else if (filtering) { g_mp_api->pad_filter(g_self, 0, 0, 0); filtering = 0; }
         return;
@@ -434,6 +471,7 @@ static void collect_ghosts(const SpyroMpSnapshot* me, uint32_t state, uint32_t l
         memcpy(g->shadow, p->cur.shadow, SPYRO_MP_SHADOW);
         memcpy(g->sparx, p->cur.sparx, SPYRO_MP_SPARX);
         memcpy(g->flame, p->cur.flame, SPYRO_MP_FLAME);
+        g->effect = now - p->cur_time < 0.18 ? p->cur.effect : 0;
         g->has_sparx = (p->cur.sparx[0x37] << 8 | p->cur.sparx[0x36]) == 0x78;
         memcpy(g->name, p->name, SPYRO_MP_NAME_LEN);
         g->name[SPYRO_MP_NAME_LEN - 1] = 0;
@@ -493,10 +531,15 @@ static void on_update(CPUState* cpu) {
     if (state == 0 && sparx >= 0x80000000u && sparx < 0x80200000u && (psx_mod_read_word(sparx + 0x34) >> 16) == 0x78
         && (int8_t)psx_mod_read_byte(sparx + 0x48) >= 0)
         read_ram(sparx, me.sparx, SPYRO_MP_SPARX);
+    spyro_mp_interaction_tick(g_self, &me);
+    s_local_effect = me.effect;
+    if (state != 0) spyro_mp_effects_publish(NULL, 0);
+    me.block[0x10] += spyro_mp_interaction_roll();
     spyro_mp_net_publish(&me);
     collect_ghosts(&me, state, level);
     spyro_mp_world_tick(cpu);
     spyro_mp_menu_tick(cpu);
+    spyro_mp_room_names();
     if (getenv("SPYRO_MP_PAUSE_LOG")) {   /* tests: game state, level and the game's pause variables on each change */
         static uint32_t last[5];
         const uint32_t v[5] = { state, psx_mod_read_word(0x800698F0u), psx_mod_read_word(0x800698F4u), psx_mod_read_word(0x800698F8u), level };
@@ -605,6 +648,7 @@ int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
     s_fake_dx = e && *e ? atoi(e) : 0;
     if (api->override_addr(self, SPYRO_MP_UPDATE, on_update) != 0) return 2;
     if (api->override_addr(self, SPYRO_MP_DRAW_SPYRO, on_draw_spyro) != 0) return 3;
+    if (spyro_mp_interaction_init(self) != 0) return 9;
     if (api->override_addr(self, SPYRO_MP_READ_PAD, on_read_pad) != 0) return 4;
     if (api->override_addr(self, SPYRO_MP_ADD_GEM, on_add_gem) != 0) return 7;
     if (api->override_addr(self, SPYRO_MP_TERRAIN_ANIM, on_terrain_anim) != 0) return 8;

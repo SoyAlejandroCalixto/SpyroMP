@@ -941,6 +941,10 @@ static int km_ctx_overlap(int a, int b) {
  * @return 1 when deliberate, 0 otherwise. */
 static int km_overlap_is_intentional(int a, int b, const char** why) {
     int lo = a < b ? a : b, hi = a < b ? b : a;
+    if (lo == OPK_ROOM_PLAYERS && hi == OPK_PAD_SELECT) {
+        *why = "the multiplayer player list shares Select during room play";
+        return 1;
+    }
     if (lo == OPK_FREECAM && hi == OPK_PAD_L3) {
         *why = "Spyro 1 never reads L3, so the stick click is free for the "
                "debug camera";

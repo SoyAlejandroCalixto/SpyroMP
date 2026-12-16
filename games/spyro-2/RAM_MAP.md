@@ -53,6 +53,9 @@ Tools: `tools/dis.py <exe> <addr> [n]`, `tools/xref.py <exe> <seeds> <lo> <hi>`
 | 0x80061ADC + 4 * health | Sparx colour table | Sparx's AI writes moby +0x54 = this every frame (0x80073830), so the moby carries its colour. |
 | 0x80072F00..0x80073900 | Sparx's AI (overlay code in RAM, Glimmer) | s4 = Sparx moby; writes +0x4C, +0x54, position. Disassemble from a RAM dump (see Tools). |
 | 0x8006712C | lives | Cheat. |
+| Spyro +0x50, +0x54, +0x58, +0x5C | Action, action substate, broad movement mode, ticks in action (u32). | Decomp `func_800351D8` sets the action, its mode and its initial substate; `func_800350D0` advances the counter. Actions 0x0C and 0x15 are grounded and airborne charge (square enters 0x0C, seen in Glimmer). Action 0x2E is headbash, gated by 0x8006468A in `func_80035D38`, and substate 1 calls the landing hit query (`func_80032AB4`). |
+| Spyro +0x7C..+0x87 | Accumulated movement vector for the current tick (s32 per axis, 1/64 position units). | Decomp and asm: `func_8002A07C` clears it, `func_80033300` adds movement (+0x94), and `func_800347A4` dispatches collision and movement before state changes. `func_8002D9C4` also adds movement of the current platform, in units shifted left six bits. Adding an impulse before the dispatch moved the receiving Spyro in a running two-instance Glimmer test. |
+| Spyro +0x58 = 0x0B or 0x0C; +0x50 = 0x2A for swim charge | Water locomotion, including surface swimming. +0xFC holds the water plane height used for the transition checks. | Aquaria Towers overlay asm: `func_level_22_8006F0D0` maps actions 0x28 and 0x29 to group 0x0B and 0x2A to group 0x0C and enables the charge collision flag. The transition at 0x8006FF0C in `func_level_22_8006F9A0` enters 0x2A from a square hold. `func_level_22_8006EC1C` delegates to the same collision functions as land. Reading of the overlay, pending in-game verification. |
 
 ## Level objects (mobys)
 

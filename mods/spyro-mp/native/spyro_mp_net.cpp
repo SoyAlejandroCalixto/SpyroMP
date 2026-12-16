@@ -41,6 +41,7 @@ int spyro_mp_card_copy(uint8_t* dst);                      /* 0 = ok */
 int spyro_mp_card_bind(const char* path, const uint8_t* image);
 }
 
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -80,10 +81,10 @@ typedef int sock_t;
 namespace {
 
 constexpr uint32_t kMagic = 0x504D3253u;   /* "S2MP" */
-constexpr uint8_t kVersion = 6;  /* 2: snapshots carry the shadow state; 3: MSG; 4: CARD; 5: Sparx; 6: flame */
+constexpr uint8_t kVersion = 7;  /* snapshots carry interaction state; room chat over MSG */
 constexpr double kTimeout = 5.0;
 constexpr double kSendInterval = 1.0 / 30.0;
-constexpr int kWorldPerPacket = 5;         /* 5 x 250 B: keeps a WORLD datagram under ~1.3 KB */
+constexpr int kWorldPerPacket = 4;         /* 4 entries fit in one 1043-byte WORLD datagram. */
 
 enum : uint8_t { HELLO = 1, WELCOME, REJECT, STATE, WORLD, NAMES, BYE, PUNCH, MSG, CARDREQ, CARD };
 
@@ -103,6 +104,7 @@ struct Slot {
     double last_heard = 0;
     SpyroMpPeer peer{};
     bool has_state = false;
+    uint32_t seq = 0;
 };
 
 std::mutex g_mu;
@@ -119,6 +121,65 @@ std::string g_room_status;   /* room finder state, shown before g_status */
 struct Msg { int from; std::vector<uint8_t> data; };
 std::deque<Msg> g_out, g_in;
 constexpr size_t kMsgQueue = 256;
+constexpr uint8_t kChat = 0xfe, kChatAck = 0xff;
+struct ChatPending {
+    std::vector<uint8_t> data;
+    uint16_t waiting;
+    double retry, expiry;
+};
+std::deque<ChatPending> g_chat_pending;
+std::deque<SpyroMpChatLine> g_chat;
+std::deque<uint32_t> g_chat_seen[SPYRO_MP_MAX_PLAYERS];
+double g_chat_last[SPYRO_MP_MAX_PLAYERS]{};
+uint32_t g_chat_id;
+
+double now_s();
+
+bool valid_chat(const char* body, size_t n) {
+    if (!n || n >= SPYRO_MP_CHAT_CAP) return false;
+    int chars = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const unsigned char c = body[i];
+        if (c < 32 || c == 127) return false;
+        if ((c & 0xc0) != 0x80) ++chars;
+    }
+#ifdef _WIN32
+    return chars <= 200 && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, body, (int)n, nullptr, 0) > 0;
+#else
+    return chars <= 200;
+#endif
+}
+
+void add_chat(const char* name, const char* text, size_t n, double t) {
+    SpyroMpChatLine line{};
+    std::snprintf(line.name, sizeof line.name, "%s", *name ? name : "Spyro");
+    std::memcpy(line.text, text, n);
+    line.time = t;
+    if (g_chat.size() == SPYRO_MP_CHAT_LINES) g_chat.pop_front();
+    g_chat.push_back(line);
+}
+
+void reset_chat() {
+    g_chat.clear();
+    g_chat_pending.clear();
+    for (int i = 0; i < SPYRO_MP_MAX_PLAYERS; ++i) {
+        g_chat_seen[i].clear();
+        g_chat_last[i] = -1;
+    }
+}
+
+void pump_chat(double t) {
+    for (auto it = g_chat_pending.begin(); it != g_chat_pending.end();) {
+        if (!it->waiting || t >= it->expiry) it = g_chat_pending.erase(it);
+        else {
+            if (t >= it->retry && g_out.size() < kMsgQueue) {
+                g_out.push_back(Msg{g_my_slot, it->data});
+                it->retry = t + 0.30;
+            }
+            ++it;
+        }
+    }
+}
 
 /* Card transfer (see the header comment). Under g_mu. */
 constexpr int kCardSize = 128 * 1024;
@@ -133,6 +194,36 @@ std::atomic<bool> g_card_wanted{false};             /* host: a joiner asked for 
 std::atomic<bool> g_card_restore{false};       /* bind the player's card back */
 
 void push_in(int from, const uint8_t* d, size_t n) {
+    if (n && (d[0] == kChat || d[0] == kChatAck)) {
+        if (n < 5 || from < 0 || from >= SPYRO_MP_MAX_PLAYERS || from == g_my_slot) return;
+        uint32_t id;
+        std::memcpy(&id, d + 1, sizeof id);
+        if (d[0] == kChatAck) {
+            if (n != 6 || d[5] != g_my_slot) return;
+            for (auto& pending : g_chat_pending)
+                if (!std::memcmp(pending.data.data() + 1, d + 1, sizeof id))
+                    pending.waiting &= ~(1u << from);
+            return;
+        }
+        const char* body = reinterpret_cast<const char*>(d + 5);
+        if (!valid_chat(body, n - 5)) return;
+        auto& seen = g_chat_seen[from];
+        if (std::find(seen.begin(), seen.end(), id) == seen.end()) {
+            const double t = now_s();
+            if (t - g_chat_last[from] < 0.65) return;
+            g_chat_last[from] = t;
+            if (seen.size() == 64) seen.pop_front();
+            seen.push_back(id);
+            add_chat(g_slots[from].peer.name, body, n - 5, t);
+        }
+        if (g_out.size() < kMsgQueue) {
+            std::vector<uint8_t> ack(d, d + 5);
+            ack[0] = kChatAck;
+            ack.push_back((uint8_t)from);
+            g_out.push_back(Msg{g_my_slot, std::move(ack)});
+        }
+        return;
+    }
     if (g_in.size() >= kMsgQueue) g_in.pop_front();
     g_in.push_back(Msg{from, std::vector<uint8_t>(d, d + n)});
 }
@@ -229,9 +320,13 @@ struct Buf {
     void u32(uint32_t v) { std::memcpy(d + n, &v, 4); n += 4; }
     void raw(const void* p, size_t k) { std::memcpy(d + n, p, k); n += k; }
     void head(uint8_t type) { u32(kMagic); u8(type); u8(kVersion); }
-    void snap(const SpyroMpSnapshot& s) { u16(s.level); u16(s.game_state); raw(s.block, SPYRO_MP_BLOCK); raw(s.shadow, SPYRO_MP_SHADOW); raw(s.sparx, SPYRO_MP_SPARX); raw(s.flame, SPYRO_MP_FLAME); }
+    void snap(const SpyroMpSnapshot& s) {
+        u16(s.level); u16(s.game_state); raw(s.block, SPYRO_MP_BLOCK); raw(s.shadow, SPYRO_MP_SHADOW);
+        raw(s.sparx, SPYRO_MP_SPARX); raw(s.flame, SPYRO_MP_FLAME); u32(s.frame); u32(s.attack_id);
+        u8(s.attack); u8(s.in_water); u8(s.can_hit); u8(s.interactions); u8(s.effect);
+    }
 };
-constexpr size_t kSnapBytes = 4 + SPYRO_MP_BLOCK + SPYRO_MP_SHADOW + SPYRO_MP_SPARX + SPYRO_MP_FLAME;
+constexpr size_t kSnapBytes = 17 + SPYRO_MP_BLOCK + SPYRO_MP_SHADOW + SPYRO_MP_SPARX + SPYRO_MP_FLAME;
 
 struct Reader {
     const uint8_t* d;
@@ -241,7 +336,11 @@ struct Reader {
     uint16_t u16() { uint16_t v; std::memcpy(&v, d + i, 2); i += 2; return v; }
     uint32_t u32() { uint32_t v; std::memcpy(&v, d + i, 4); i += 4; return v; }
     void raw(void* p, size_t k) { std::memcpy(p, d + i, k); i += k; }
-    void snap(SpyroMpSnapshot& s) { s.level = u16(); s.game_state = u16(); raw(s.block, SPYRO_MP_BLOCK); raw(s.shadow, SPYRO_MP_SHADOW); raw(s.sparx, SPYRO_MP_SPARX); raw(s.flame, SPYRO_MP_FLAME); }
+    void snap(SpyroMpSnapshot& s) {
+        s.level = u16(); s.game_state = u16(); raw(s.block, SPYRO_MP_BLOCK); raw(s.shadow, SPYRO_MP_SHADOW);
+        raw(s.sparx, SPYRO_MP_SPARX); raw(s.flame, SPYRO_MP_FLAME); s.frame = u32(); s.attack_id = u32();
+        s.attack = u8(); s.in_water = u8(); s.can_hit = u8(); s.interactions = u8(); s.effect = u8();
+    }
 };
 
 void push_snapshot(SpyroMpPeer& p, const SpyroMpSnapshot& s, double t, bool first) {
@@ -547,6 +646,7 @@ void host_loop(sock_t s, int gen) {
             Reader r{pkt, n > 0 ? (size_t)n : 0};
             if (r.ok(6) && r.u32() == kMagic) {
                 uint8_t type = r.u8(), ver = r.u8();
+                if (ver != kVersion && type != HELLO) continue;
                 double t = now_s();
                 std::lock_guard<std::mutex> lk(g_mu);
                 int idx = -1;
@@ -559,6 +659,8 @@ void host_loop(sock_t s, int gen) {
                         for (int i = 1; i < g_cfg.max_players; ++i) if (!g_slots[i].used) { idx = i; break; }
                         if (idx < 0) { b.head(REJECT); b.u8(1); send_to(s, b, from, flen); continue; }
                         g_slots[idx] = Slot{};
+                        g_chat_last[idx] = -1;
+                        g_chat_seen[idx].clear();
                         g_slots[idx].used = true;
                         g_slots[idx].addr = from;
                         g_slots[idx].addr_len = flen;
@@ -574,7 +676,9 @@ void host_loop(sock_t s, int gen) {
                     send_to(s, b, from, flen);
                     next_names = 0;
                 } else if (idx >= 0 && type == STATE && r.ok(4 + kSnapBytes)) {
-                    r.u32();
+                    const uint32_t incoming = r.u32();
+                    if (g_slots[idx].has_state && (int32_t)(incoming - g_slots[idx].seq) <= 0) continue;
+                    g_slots[idx].seq = incoming;
                     SpyroMpSnapshot snap; r.snap(snap);
                     push_snapshot(g_slots[idx].peer, snap, t, !g_slots[idx].has_state);
                     g_slots[idx].has_state = true;
@@ -611,6 +715,7 @@ void host_loop(sock_t s, int gen) {
         double t = now_s();
         {   /* our own game messages, to every client */
             std::lock_guard<std::mutex> lk(g_mu);
+            pump_chat(t);
             while (!g_out.empty()) {
                 const Msg& m = g_out.front();
                 Buf b; b.head(MSG); b.u8(0); b.u16((uint16_t)m.data.size()); b.raw(m.data.data(), m.data.size());
@@ -688,20 +793,24 @@ void client_loop(sock_t s, const sockaddr_storage& host, socklen_t hlen, int gen
             int n = recvfrom(s, (char*)pkt, sizeof(pkt), 0, (sockaddr*)&from, &flen);
             Reader r{pkt, n > 0 ? (size_t)n : 0};
             if (r.ok(6) && r.u32() == kMagic && same_addr(from, host)) {
-                uint8_t type = r.u8(); r.u8();
+                const uint8_t type = r.u8(), ver = r.u8();
+                if (ver != kVersion && type != REJECT) continue;
                 double t = now_s();
                 last_heard = t;
                 std::lock_guard<std::mutex> lk(g_mu);
                 if (type == WELCOME && r.ok(2)) {
-                    g_my_slot = r.u8();
+                    const int slot = r.u8();
                     int maxp = r.u8();
+                    if (slot < 1 || slot >= SPYRO_MP_MAX_PLAYERS) continue;
+                    g_my_slot = slot;
+                    g_slots[0].used = true;
                     if (!joined) std::fprintf(stdout, "spyro-mp: joined as slot %d of %d\n", g_my_slot, maxp);
                     joined = true;
                 } else if (type == REJECT && r.ok(1)) {
                     g_status = r.u8() == 1 ? "room is full" : "version mismatch";
                     joined = false;
                 } else if (type == WORLD && r.ok(5)) {
-                    r.u32();
+                    const uint32_t incoming = r.u32();
                     int k = r.u8();
                     for (int j = 0; j < k && r.ok(1 + kSnapBytes); ++j) {
                         int slot = r.u8();
@@ -709,7 +818,10 @@ void client_loop(sock_t s, const sockaddr_storage& host, socklen_t hlen, int gen
                         if (slot >= SPYRO_MP_MAX_PLAYERS || slot == g_my_slot) continue;
                         Slot& sl = g_slots[slot];
                         if (!sl.used) { sl = Slot{}; sl.used = true; sl.peer.slot = (uint8_t)slot; }
-                        push_snapshot(sl.peer, snap, t, !sl.has_state);
+                        if (sl.has_state && (int32_t)(incoming - sl.seq) <= 0) continue;
+                        sl.seq = incoming;
+                        if (!sl.has_state || sl.peer.cur.frame != snap.frame)
+                            push_snapshot(sl.peer, snap, t, !sl.has_state);
                         sl.has_state = true;
                         sl.last_heard = t;
                     }
@@ -730,11 +842,20 @@ void client_loop(sock_t s, const sockaddr_storage& host, socklen_t hlen, int gen
                     if (len <= SPYRO_MP_MSG_MAX && r.ok(len)) push_in(from, r.d + r.i, len);
                 } else if (type == NAMES && r.ok(1)) {
                     int k = r.u8();
+                    if (k > SPYRO_MP_MAX_PLAYERS || !r.ok(k * (1 + SPYRO_MP_NAME_LEN))) continue;
+                    uint16_t roster = 0;
                     for (int j = 0; j < k && r.ok(1 + SPYRO_MP_NAME_LEN); ++j) {
                         int slot = r.u8();
                         char nm[SPYRO_MP_NAME_LEN]; r.raw(nm, SPYRO_MP_NAME_LEN); nm[SPYRO_MP_NAME_LEN - 1] = 0;
-                        if (slot < SPYRO_MP_MAX_PLAYERS) std::memcpy(g_slots[slot].peer.name, nm, SPYRO_MP_NAME_LEN);
+                        if (slot >= SPYRO_MP_MAX_PLAYERS) continue;
+                        roster |= 1u << slot;
+                        Slot& sl = g_slots[slot];
+                        sl.used = true;
+                        sl.peer.slot = (uint8_t)slot;
+                        std::memcpy(sl.peer.name, nm, SPYRO_MP_NAME_LEN);
                     }
+                    for (int i = 0; i < SPYRO_MP_MAX_PLAYERS; ++i)
+                        if (!(roster & (1u << i))) g_slots[i] = Slot{};
                 }
             }
         }
@@ -745,6 +866,8 @@ void client_loop(sock_t s, const sockaddr_storage& host, socklen_t hlen, int gen
             for (auto& sl : g_slots) sl.used = false;
             g_status = "lost the host, retrying";
             g_my_slot = -1;
+            reset_chat();
+            g_out.clear();
         }
         if (!joined && t >= next_hello) {
             next_hello = t + 1.0;
@@ -765,6 +888,7 @@ void client_loop(sock_t s, const sockaddr_storage& host, socklen_t hlen, int gen
         }
         if (joined) {   /* our game messages, through the host */
             std::lock_guard<std::mutex> lk(g_mu);
+            pump_chat(t);
             while (!g_out.empty()) {
                 const Msg& m = g_out.front();
                 Buf b; b.head(MSG); b.u8((uint8_t)g_my_slot); b.u16((uint16_t)m.data.size()); b.raw(m.data.data(), m.data.size());
@@ -870,6 +994,8 @@ extern "C" void spyro_mp_net_start(void) {
     if (g_started.exchange(true)) return;
     g_cfg = load_config();
     if (g_cfg.mode != "host" && g_cfg.mode != "join") {
+        reset_chat();
+        g_out.clear();
         g_status = "off";
         return;
     }
@@ -927,6 +1053,8 @@ extern "C" void spyro_mp_net_restart(void) {
         if (g_card_state.exchange(0) != 0) g_card_restore = true;   /* leaving: own card back */
         g_punch.clear();
         g_room_status.clear();
+        reset_chat();
+        g_out.clear();
         g_status = "restarting";
     }
     std::thread([gen] {
@@ -953,6 +1081,49 @@ extern "C" int spyro_mp_net_peers(SpyroMpPeer* out, int max) {
     int n = 0;
     for (int i = 0; i < SPYRO_MP_MAX_PLAYERS && n < max; ++i)
         if (i != g_my_slot && g_slots[i].used && g_slots[i].has_state) out[n++] = g_slots[i].peer;
+    return n;
+}
+
+extern "C" int spyro_mp_net_roster(SpyroMpPeer* out, int max) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (g_my_slot < 0) return 0;
+    int n = 0;
+    for (int i = 0; i < SPYRO_MP_MAX_PLAYERS && n < max; ++i) {
+        if (i == g_my_slot) {
+            out[n] = SpyroMpPeer{};
+            out[n].slot = (uint8_t)i;
+            out[n].cur = g_local;
+            std::snprintf(out[n++].name, SPYRO_MP_NAME_LEN, "%s", g_cfg.name.c_str());
+        } else if (g_slots[i].used) {
+            out[n++] = g_slots[i].peer;
+        }
+    }
+    return n;
+}
+
+extern "C" int spyro_mp_net_chat_send(const char* line) {
+    const size_t len = std::strlen(line);
+    if (!valid_chat(line, len)) return 0;
+    std::lock_guard<std::mutex> lk(g_mu);
+    const double t = now_s();
+    if (g_my_slot < 0 || t - g_chat_last[g_my_slot] < 0.75) return 0;
+    g_chat_last[g_my_slot] = t;
+    if (!g_chat_id) g_chat_id = (uint32_t)std::chrono::system_clock::now().time_since_epoch().count();
+    const uint32_t id = ++g_chat_id;
+    ChatPending pending{{kChat, 0, 0, 0, 0}, 0, t, t + 5.0};
+    std::memcpy(pending.data.data() + 1, &id, sizeof id);
+    pending.data.insert(pending.data.end(), line, line + len);
+    for (int i = 0; i < SPYRO_MP_MAX_PLAYERS; ++i)
+        if (i != g_my_slot && g_slots[i].used) pending.waiting |= 1u << i;
+    if (pending.waiting) g_chat_pending.push_back(std::move(pending));
+    add_chat(g_cfg.name.c_str(), line, len, t);
+    return 1;
+}
+
+extern "C" int spyro_mp_net_chat_lines(SpyroMpChatLine* out, int max) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    const int n = std::min(max, (int)g_chat.size());
+    std::copy(g_chat.end() - n, g_chat.end(), out);
     return n;
 }
 

@@ -280,6 +280,8 @@ void openpete_devui_note_end(void);
 /** @brief Report whether the note prompt is requested or shown.
  * @return 1 while it owns the keyboard. */
 int  openpete_devui_note_active(void);
+/** @brief True while a mod's gameplay UI holds the keyboard. */
+int openpete_devui_mod_keyboard_active(void);
 
 /** @brief Report whether imgui captured the mouse on the last drawn present.
  *

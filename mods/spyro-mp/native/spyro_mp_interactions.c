@@ -1,0 +1,215 @@
+#include "mod_plugins.h"
+#include "spyro_mp_effects.h"
+#include "spyro_mp_net.h"
+#include <psx_runtime.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define SPYRO       0x80069FF0u
+#define GAME_STATE  0x800681C8u
+#define LEVEL       0x80066F90u
+#define HEADBASH    0x8006468Au
+#define MOVE        0x800347A4u
+
+extern const openpete_mod_api_t* g_mp_api;
+
+typedef struct { double x, y, z; } Vec;
+
+static Vec s_impulse;
+static uint32_t s_frame, s_attack_id;
+static int s_cooldown, s_reaction, s_reaction_fx, s_hit_started, s_last_action, s_bash_window;
+static uint16_t s_level;
+static int s_slot = -1;
+static uint32_t s_contact_id[SPYRO_MP_MAX_PLAYERS];
+static double s_separated[SPYRO_MP_MAX_PLAYERS];
+
+static uint32_t player(unsigned offset) { return psx_mod_read_word(SPYRO + offset); }
+static int in_water(void) {
+    const uint32_t mode = player(0x58);
+    return mode == 0x0b || mode == 0x0c;
+}
+
+static int can_interact(void) {
+    const uint32_t group = player(0x58);
+    return (group <= 6 || group == 9 || group == 15 || in_water()) && !(player(0x20c) & 0x8000);
+}
+
+static void on_move(CPUState* cpu) {
+    if (s_reaction > 0 && psx_mod_read_word(GAME_STATE) == 0 &&
+        psx_mod_read_word(LEVEL) == s_level && can_interact()) {
+        const double scale = s_reaction / 10.0;
+        psx_mod_write_word(SPYRO + 0x7c, player(0x7c) + (uint32_t)(int32_t)(s_impulse.x * scale));
+        psx_mod_write_word(SPYRO + 0x80, player(0x80) + (uint32_t)(int32_t)(s_impulse.y * scale));
+        const int32_t surface = (int32_t)player(0xfc);
+        if (in_water() && (!surface || (int32_t)player(8) < surface - 0x140))
+            psx_mod_write_word(SPYRO + 0x84, player(0x84) + (uint32_t)(int32_t)(s_impulse.z * scale));
+    }
+    g_mp_api->base(cpu);
+}
+
+int spyro_mp_interaction_init(openpete_mod_t* self) {
+    return g_mp_api->override_addr(self, MOVE, on_move);
+}
+
+static int32_t coord(const uint8_t* b) {
+    return (int32_t)((uint32_t)b[0] | (uint32_t)b[1] << 8 |
+                     (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24);
+}
+static Vec position(const uint8_t* b) { return (Vec){coord(b), coord(b + 4), coord(b + 8)}; }
+static Vec sub(Vec a, Vec b) { return (Vec){a.x-b.x, a.y-b.y, a.z-b.z}; }
+static double dot(Vec a, Vec b) { return a.x*b.x + a.y*b.y + a.z*b.z; }
+static Vec facing(const SpyroMpSnapshot* s) {
+    const double yaw = s->block[0x0e] * (6.283185307179586 / 256);
+    const double pitch = s->in_water ? (int8_t)s->block[0x0d] * (6.283185307179586 / 256) : 0;
+    return (Vec){cos(yaw)*cos(pitch), sin(yaw)*cos(pitch), -sin(pitch)};
+}
+
+static int flame_active(const SpyroMpSnapshot* s) {
+    for (int i = 0x20; i < 0x28; ++i)
+        if (s->flame[i]) return 1;
+    return 0;
+}
+
+static int attack(const SpyroMpSnapshot* s) {
+    const unsigned state = player(0x50), group = player(0x58);
+    if (s->in_water) return state == 0x2a ? MP_ATTACK_SWIM : MP_ATTACK_NONE;
+    const int landed = state == 0x2e && player(0x54) == 1;
+    if (landed && !s_hit_started && psx_mod_read_byte(HEADBASH))
+        s_bash_window = 10;
+    s_hit_started = landed;
+    if (s_bash_window > 0) {
+        --s_bash_window;
+        return MP_ATTACK_HEADBASH;
+    }
+    if (state == 0x3d || (group == 9 && state == 0x15)) return MP_ATTACK_SUPERCHARGE;
+    if (state == 0x0c || state == 0x15) return MP_ATTACK_CHARGE;
+    return flame_active(s) ? MP_ATTACK_FLAME : MP_ATTACK_NONE;
+}
+
+static int contact(const SpyroMpPeer* peer, Vec target, Vec* force) {
+    const SpyroMpSnapshot* s = &peer->cur;
+    const Vec forward = facing(s);
+    const Vec origin = position(s->block);
+    Vec delta = sub(target, origin);
+    *force = delta;
+    if (s->attack == MP_ATTACK_HEADBASH)
+        return fabs(delta.z) < 510 && delta.x*delta.x + delta.y*delta.y < 1150*1150;
+    if (s->attack == MP_ATTACK_FLAME) {
+        target.z += 320;  /* the position in the snapshot is at the feet */
+        delta = sub(target, position(s->flame));
+        const double along = dot(delta, forward);
+        return fabs(delta.z) < 520 && along > -80 && along < 1600 &&
+               dot(delta, delta) - along*along - delta.z*delta.z < 475*475;
+    }
+    if (s->attack != MP_ATTACK_CHARGE && s->attack != MP_ATTACK_SUPERCHARGE &&
+        s->attack != MP_ATTACK_SWIM) return 0;
+
+    const Vec old = position(peer->prev.block);
+    const Vec travel = sub(origin, old);
+    const double length = dot(travel, travel);
+    if (peer->prev.attack == s->attack && peer->prev.level == s->level &&
+        peer->prev.attack_id == s->attack_id && length > 16 && length < 2048*2048) {
+        const double t = fmax(0, fmin(1, dot(sub(target, old), travel) / length));
+        delta = sub(target, (Vec){old.x + t*travel.x, old.y + t*travel.y, old.z + t*travel.z});
+    }
+    *force = forward;
+    const double along = dot(delta, forward);
+    return fabs(delta.z) < 390 && along >= -220 && dot(delta, delta) <= 460*460;
+}
+
+int spyro_mp_interaction_roll(void) {
+    return s_reaction * (s_impulse.x < 0 ? -1 : 1);
+}
+
+void spyro_mp_interaction_tick(openpete_mod_t* self, SpyroMpSnapshot* me) {
+    me->frame = ++s_frame;
+    const int slot = spyro_mp_net_my_slot();
+    me->interactions = slot == 0 && g_mp_api->config_bool(self, "session.interactions", 1) != 0;
+    const uint16_t level = me->game_state == 0 ? me->level : 0;
+    if (slot != s_slot || level != s_level) {
+        s_cooldown = s_reaction = s_bash_window = s_last_action = s_hit_started = 0;
+        memset(s_contact_id, 0, sizeof s_contact_id);
+        memset(s_separated, 0, sizeof s_separated);
+        s_level = level;
+        s_slot = slot;
+    }
+    if (slot < 0 || !level) return;
+    if (s_cooldown) --s_cooldown;
+    if (s_reaction) --s_reaction;
+
+    me->in_water = in_water();
+    me->can_hit = can_interact();
+    if (!me->can_hit) {
+        s_reaction = s_bash_window = s_hit_started = s_last_action = 0;
+        return;
+    }
+    me->attack = attack(me);
+    if (me->attack && me->attack != s_last_action) ++s_attack_id;
+    me->attack_id = s_attack_id;
+    s_last_action = me->attack;
+    const int debug = getenv("SPYRO_MP_HIT_LOG") != NULL;
+    if (debug) {
+        static int prev_state = -1, prev_sub = -1, prev_attack = -1;
+        const int state = (int)player(0x50), substate = (int)player(0x54);
+        if (state != prev_state || substate != prev_sub || me->attack != prev_attack) {
+            fprintf(stdout, "mp action level=%u state=%02x,%d group=%u speed=%x attack=%u pos=%d,%d,%d\n",
+                    level, state, substate, player(0x58), player(0xb8), me->attack,
+                    coord(me->block), coord(me->block+4), coord(me->block+8));
+            if (me->attack == MP_ATTACK_FLAME && me->attack != prev_attack)
+                fprintf(stdout, "mp flame origin=%d,%d,%d yaw=%u\n", coord(me->flame),
+                        coord(me->flame+4), coord(me->flame+8), me->block[0x0e]);
+            prev_state = state;
+            prev_sub = substate;
+            prev_attack = me->attack;
+            fflush(stdout);
+        }
+    }
+    SpyroMpPeer peers[SPYRO_MP_MAX_PLAYERS];
+    const int n = spyro_mp_net_peers(peers, SPYRO_MP_MAX_PLAYERS);
+    const double now = spyro_mp_net_now();
+    for (int i = 0; i < n; ++i)
+        if (peers[i].slot == 0 && now - peers[i].cur_time < 0.25)
+            me->interactions = peers[i].cur.interactions;
+    if (!me->interactions) {
+        s_reaction = 0;
+        return;
+    }
+    const Vec target = position(me->block);
+    for (int i = 0; i < n; ++i) {
+        const SpyroMpPeer* p = &peers[i];
+        const SpyroMpSnapshot* s = &p->cur;
+        if (p->slot >= SPYRO_MP_MAX_PLAYERS || !s->can_hit || s->game_state || s->level != level ||
+            s->in_water != me->in_water || now - p->cur_time >= 0.25) continue;
+        Vec impulse;
+        if (!contact(p, target, &impulse)) {
+            if (!s_separated[p->slot]) s_separated[p->slot] = now;
+            continue;
+        }
+        const double separated = s_separated[p->slot];
+        s_separated[p->slot] = 0;
+        const int charge = s->attack == MP_ATTACK_CHARGE || s->attack == MP_ATTACK_SUPERCHARGE ||
+                           s->attack == MP_ATTACK_SWIM;
+        if (s_cooldown || (s_contact_id[p->slot] == s->attack_id &&
+            !(charge && separated && now - separated >= 0.08))) continue;
+        if (!me->in_water) impulse.z = 0;
+        else impulse.z *= 0.70;
+        if (dot(impulse, impulse) < 1) impulse = facing(s);
+        const double strength[] = {0, 0x1400, 0x2500, 0x3200, 0x2200, 0x1600};
+        const double scale = strength[s->attack] / sqrt(dot(impulse, impulse));
+        s_impulse = (Vec){impulse.x*scale, impulse.y*scale, impulse.z*scale};
+        s_contact_id[p->slot] = s->attack_id;
+        s_cooldown = 24;
+        s_reaction = 10;
+        s_reaction_fx = s->attack == MP_ATTACK_SWIM ? MP_FX_BUBBLES : MP_FX_SPARK;
+        if (debug) {
+            fprintf(stdout, "mp hit slot=%u attack=%u sparx=%u lives=%u\n",
+                    p->slot, s->attack, player(0x258), psx_mod_read_word(0x8006712Cu));
+            fflush(stdout);
+        }
+        break;
+    }
+    if (s_bash_window > 0) me->effect = MP_FX_WAVE << 4 | (9 - s_bash_window);
+    else if (s_reaction > 0) me->effect = s_reaction_fx << 4 | (10 - s_reaction);
+}

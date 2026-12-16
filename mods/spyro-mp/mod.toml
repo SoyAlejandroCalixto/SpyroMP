@@ -10,6 +10,13 @@ sim_mutative = true
 # is loaded.
 
 [[config]]
+key = "session.interactions"
+type = "bool"
+default = true
+label = "Player interactions (host)"
+group = "Room Setup"
+
+[[config]]
 key     = "session.mode"
 type    = "string"
 default = "off"

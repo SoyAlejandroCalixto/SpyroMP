@@ -3259,6 +3259,12 @@ static int api_binding_down(openpete_mod_t* self, const char* name) {
     if (!self || !name) return 0;
     if (!site_untimed()) openpete_bugrec_taint(BUGREC_TAINT_MOD_INPUT);
 
+    /* The in-game Controls page owns the configurable room actions. */
+    if (strcmp(self->id, "spyro-mp") == 0) {
+        if (strcmp(name, "chat") == 0) return openpete_key_down(OPK_ROOM_CHAT);
+        if (strcmp(name, "players") == 0) return openpete_key_down(OPK_ROOM_PLAYERS);
+    }
+
     /* Every declared [[binding]] is registered with the keymap at load
      * (the mod's own key at rank 0, a [keys.mod.<id>] row above it), so
      * the read is a keymap source read: it honours the keyboard suspend

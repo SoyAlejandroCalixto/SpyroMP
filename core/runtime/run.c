@@ -589,6 +589,8 @@ static bool openpete_handle_event(SDL_Event* ev) {
      * it (see km_sdl_key_down in keymap_sdl.c). The window-close path above
      * quits regardless of any binding. */
     if (capture_owns_key_event(ev)) return false;
+    if (ev->type == SDL_EVENT_KEY_DOWN && openpete_devui_mod_keyboard_active())
+        return false;
     /* The settings menu's Room Setup page is typing: its keys go to it and
      * nowhere else (no hotkey, no game key, no Escape dismiss). */
     if (openpete_menu_text_editing()) {

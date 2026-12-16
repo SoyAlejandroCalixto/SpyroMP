@@ -25,6 +25,13 @@ extern "C" {
 #define SPYRO_MP_SPARX       0x58   /* Sparx's moby (all zero: no Sparx) */
 #define SPYRO_MP_FLAME       0x44   /* flame state: 0x8006AA1C +0..+0x2F, +0xB0..+0xC3 */
 #define SPYRO_MP_NAME_LEN    16
+#define SPYRO_MP_CHAT_CAP    801
+#define SPYRO_MP_CHAT_LINES  50
+
+enum SpyroMpAttack {
+    MP_ATTACK_NONE, MP_ATTACK_FLAME, MP_ATTACK_CHARGE, MP_ATTACK_SUPERCHARGE,
+    MP_ATTACK_HEADBASH, MP_ATTACK_SWIM
+};
 
 typedef struct SpyroMpSnapshot {
     uint16_t level;                  /* level id, 0 = not in a level */
@@ -33,7 +40,15 @@ typedef struct SpyroMpSnapshot {
     uint8_t  shadow[SPYRO_MP_SHADOW];/* raw shadow state (ground point under Spyro) */
     uint8_t  sparx[SPYRO_MP_SPARX];  /* raw Sparx moby */
     uint8_t  flame[SPYRO_MP_FLAME];  /* raw flame breath state */
+    uint32_t frame;
+    uint32_t attack_id;
+    uint8_t attack, in_water, can_hit, interactions, effect;
 } SpyroMpSnapshot;
+
+typedef struct SpyroMpChatLine {
+    char name[SPYRO_MP_NAME_LEN], text[SPYRO_MP_CHAT_CAP];
+    double time;
+} SpyroMpChatLine;
 
 typedef struct SpyroMpPeer {
     uint8_t  slot;                   /* 0 = host */
@@ -57,6 +72,9 @@ void spyro_mp_net_restart(void);
 void spyro_mp_net_publish(const SpyroMpSnapshot* snap);
 /* Copy the other players into out[]; returns how many. */
 int spyro_mp_net_peers(SpyroMpPeer* out, int max);
+int spyro_mp_net_roster(SpyroMpPeer* out, int max);
+int spyro_mp_net_chat_send(const char* line);
+int spyro_mp_net_chat_lines(SpyroMpChatLine* out, int max);
 /* Opaque game messages (world sync), at most SPYRO_MP_MSG_MAX bytes, sent to
  * every other player through the host. Unreliable, like the snapshots.
  * send: queued, returns 0 when the queue is full or the session is off.

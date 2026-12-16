@@ -580,9 +580,21 @@ static bool note_active(void)
 
 /** @brief Report whether the overlay or the note prompt owns the keyboard and text input.
  * @return true while either is up. */
+static SDL_AtomicInt s_mod_keyboard;
+static int s_mod_keyboard_owner = -1;
+static int s_mod_keyboard_request = -1;
+static int s_always_mod = -1;
+
+static int mui_keyboard_focus(void)
+{
+    if (s_always_mod < 0 || s_open || note_active()) return 0;
+    if (s_mod_keyboard_request < 0) s_mod_keyboard_request = s_always_mod;
+    return s_mod_keyboard_owner == s_always_mod;
+}
+
 static bool input_owner(void)
 {
-    return s_open || note_active();
+    return s_open || note_active() || SDL_GetAtomicInt(&s_mod_keyboard);
 }
 
 int openpete_devui_note_begin(void)
@@ -612,6 +624,11 @@ void openpete_devui_note_end(void)
 int openpete_devui_note_active(void)
 {
     return note_active() ? 1 : 0;
+}
+
+int openpete_devui_mod_keyboard_active(void)
+{
+    return SDL_GetAtomicInt(&s_mod_keyboard);
 }
 
 /** @brief Draw the note prompt on the frame thread and move its state on Enter, Escape or a pad answer.
@@ -1753,7 +1770,7 @@ static const openpete_mod_ui_t s_mod_ui = {
     mui_text,       mui_text_disabled, mui_button,    mui_checkbox,
     mui_slider_int, mui_slider_float,  mui_combo,     mui_input_text,
     mui_separator,  mui_same_line,     mui_tooltip,   mui_overlay_open,
-    {},
+    mui_keyboard_focus, {},
 };
 
 /* The state notes a mod row's tooltip can show, indexed by mod_note_t. The
@@ -3732,7 +3749,9 @@ static void draw_always_sections(void)
         if (!openpete_mods_menu_info(i, &mi)) continue;
         if (!mi.enabled || !mi.ui_always) continue;
         ImGui::PushID(mi.id);
-        draw_mod_section_bracketed(i, mi.id, true, !s_open);
+        s_always_mod = i;
+        draw_mod_section_bracketed(i, mi.id, true, !s_open && s_mod_keyboard_owner != i);
+        s_always_mod = -1;
         ImGui::PopID();
     }
 }
@@ -3962,7 +3981,10 @@ void openpete_devui_render(struct rhi_device *dev)
     devui_count_padnav();
     if (s_open) draw_panel();
     else        openpete_keymap_capture_set_rect(0, 0, 0, 0);   /* no prompt drawn */
+    s_mod_keyboard_request = -1;
     if (always_n > 0) draw_always_sections();
+    s_mod_keyboard_owner = s_mod_keyboard_request;
+    SDL_SetAtomicInt(&s_mod_keyboard, s_mod_keyboard_owner >= 0);
     if (fillpick) { draw_fillpick_crosshair(); draw_fillpick_panel(); }
     if (note) draw_note_prompt();
     ImGui::Render();

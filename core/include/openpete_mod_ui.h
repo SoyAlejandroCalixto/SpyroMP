@@ -69,7 +69,11 @@ typedef struct openpete_mod_ui {
     int  (*overlay_open)(void);  /**< 1 while the dev overlay is open. An
                                   *   always body branches on it: windows
                                   *   are display-only while it reports 0. */
-    void* _reserved[7];
+    /** Request keyboard and text input for this always section. Renew each
+     * frame while editing. Returns 1 once the section owns input. Optional
+     * on older hosts. */
+    int (*keyboard_focus)(void);
+    void* _reserved[6];
 } openpete_mod_ui_t;
 
 /**

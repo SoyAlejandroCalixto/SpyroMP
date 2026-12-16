@@ -21,6 +21,8 @@ script writes the DLL and `mod.toml` into `<game dir>/mods/spyro-mp/`. Add
 entries (`card_image_copy`, `card_bind`), the menu pages (`menu_open`), the
 pad filter (`pad_filter`, `pad_unfiltered`) and `moby_cull_append`, which
 lets the remote Sparx join the frame's moby list.
+Use the matching engine build for room controls and text input. All players
+in a room need protocol v7.
 
 ## Title screen
 
@@ -36,17 +38,29 @@ direct connection. Text rows are typed after Enter or cross. Apply saves them;
 within a second the mod sees the change, closes the session and starts the new one. The Mods tab
 of the overlay (M) shows the same settings and the UDP port. Environment variables override the settings for one run:
 `SPYRO_MP_MODE`, `SPYRO_MP_NAME`, `SPYRO_MP_ROOM`, `SPYRO_MP_ADDR`,
-`SPYRO_MP_PORT`, `SPYRO_MP_MAX`.
+`SPYRO_MP_PORT`, `SPYRO_MP_MAX`. The host can turn **Player Hits** off
+for the room.
+
+## In a room
+
+- Hold **Select** to see who's connected and which level each player is in.
+- Press **T** to open chat, **Enter** to send, or **Escape** to cancel.
+- Rebind **Room Chat** and **Players** in **Settings > Controls**.
+- Flame, charge, supercharge, unlocked headbash and underwater charge can
+  push another Spyro. The hit itself leaves Sparx and lives intact. Hazards
+  and falls still work as usual.
 
 Tests: `SPYRO_MP_FAKE=<dx>` draws a ghost of your own Spyro dx units away;
 `SPYRO_MP_DEBUG=1` logs the session state every few seconds.
+`SPYRO_MP_HIT_LOG=1` logs native actions and received player hits.
 
 ## Files
 
 - `native/spyro_mp.c` - entry point, per-tick publishing, ghost drawing.
 - `native/spyro_mp_world.c` - world sync (gems, collected objects).
 - `native/spyro_mp_net.cpp` - UDP host/client, room server, card transfer.
+- `native/spyro_mp_interactions.c` - player contacts and knockback.
 - `native/mod_plugins.h` - guest memory helpers over the mod API.
 
-The game's addresses and how they were found are in the Spyro 2 RAM map of
-the original kit (`kits/spyro2-ntsc/RAM_MAP.md` in Spyro-Recomp-Trilogy).
+The game's addresses and how they were found are in the
+[Spyro 2 RAM map](../../games/spyro-2/RAM_MAP.md).

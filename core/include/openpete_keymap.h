@@ -173,6 +173,10 @@ typedef enum {
         "Escape,hold:pad:start", "open/close the settings menu")                    \
   X(DEVUI, "devui", KM_DIGITAL, KM_CTX_ALWAYS, KM_LEVEL, NULL, KM_OP_UI_NAV,   \
         "M", "open/close the dev config overlay (closes on release)") \
+  X(ROOM_CHAT, "room_chat", KM_DIGITAL, KM_CTX_GAMEPLAY, KM_LEVEL, NULL, KM_OP_UI_NAV, \
+        "T", "open multiplayer room chat") \
+  X(ROOM_PLAYERS, "room_players", KM_DIGITAL, KM_CTX_GAMEPLAY, KM_LEVEL, NULL, KM_OP_UI_NAV, \
+        "Space,pad:back", "show connected players and their levels") \
   /* Dev overlay pad navigation, read while the overlay is open and fed to
    * imgui as its gamepad keys. Pad sources only: the keyboard drives the
    * overlay through imgui's own keyboard navigation. */                       \

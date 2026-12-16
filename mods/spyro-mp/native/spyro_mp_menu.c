@@ -43,12 +43,14 @@
  * last finished snapshot.
  */
 #include "mod_plugins.h"
+#include "spyro_mp_effects.h"
 #include "spyro_mp_net.h"
 #include <psx_runtime.h>
 #include <openpete_mod_ui.h>
 #include <openpete_imgui.h>
 
 #include <stdio.h>
+#include <stdatomic.h>
 #include <string.h>
 
 OPENPETE_MOD_IMGUI()
@@ -297,6 +299,177 @@ void spyro_mp_menu_tick(CPUState* cpu) {
 #define WHITE IM_COL32(255, 255, 255, 255)
 #define DIM   IM_COL32(170, 150, 110, 255)
 
+static atomic_int s_chat_open, s_roster_open;
+static atomic_flag s_level_names_lock = ATOMIC_FLAG_INIT;
+static char s_level_names[256][32];
+static atomic_flag s_effect_lock = ATOMIC_FLAG_INIT;
+static SpyroMpEffect s_effects[SPYRO_MP_MAX_PLAYERS + 1];
+static int s_n_effects;
+
+void spyro_mp_effects_publish(const SpyroMpEffect* effects, int n) {
+    if (atomic_flag_test_and_set(&s_effect_lock)) return;
+    if (n) memcpy(s_effects, effects, (size_t)n * sizeof *effects);
+    s_n_effects = n;
+    atomic_flag_clear(&s_effect_lock);
+}
+
+static void draw_effects(float width, float height) {
+    SpyroMpEffect effects[SPYRO_MP_MAX_PLAYERS + 1];
+    if (atomic_flag_test_and_set(&s_effect_lock)) return;
+    const int n = s_n_effects;
+    memcpy(effects, s_effects, (size_t)n * sizeof *effects);
+    atomic_flag_clear(&s_effect_lock);
+    ImDrawList* dl = ImGui_GetBackgroundDrawList();
+    for (int i = 0; i < n; ++i) {
+        const SpyroMpEffect e = effects[i];
+        const int age = e.effect & 15, kind = e.effect >> 4;
+        if (age >= 10 || e.depth < 250) continue;
+        const int alpha = 220 - 22 * age;
+        const float unit = height * 85.0f / e.depth;
+        const ImVec2 p = {width * 0.5f + (e.u - 0.5f) * height * 4.0f / 3.0f, e.v * height};
+        if (kind == MP_FX_WAVE) {
+            const float radius = unit * (0.8f + 0.23f * age);
+            ImDrawList_AddEllipseEx(dl, p, (ImVec2){radius, radius * 0.38f},
+                                    IM_COL32(255, 220, 125, alpha), 0, 24, 2.0f);
+        } else if (kind == MP_FX_BUBBLES) {
+            for (int k = 0; k < 4; ++k)
+                ImDrawList_AddCircleEx(dl, (ImVec2){p.x + unit * (0.45f * k - 0.65f),
+                                       p.y - unit * (0.12f * age + 0.18f * k)},
+                                       unit * (0.10f + 0.045f * k), IM_COL32(150, 229, 255, alpha), 8, 1.4f);
+        } else if (kind == MP_FX_SPARK) {
+            static const float d[4][2] = {{-.85f,-.35f},{-.45f,-.85f},{.70f,-.70f},{.90f,-.20f}};
+            for (int k = 0; k < 4; ++k) {
+                const float start = unit * (0.43f + 0.12f * age), end = start + unit * 0.25f;
+                ImDrawList_AddLineEx(dl, (ImVec2){p.x + start*d[k][0], p.y + start*d[k][1]},
+                    (ImVec2){p.x + end*d[k][0], p.y + end*d[k][1]}, IM_COL32(255, 220, 110, alpha), 2.0f);
+            }
+        }
+    }
+}
+
+void spyro_mp_room_input(openpete_mod_t* self, uint32_t* block) {
+    static int chat_was_down;
+    const int chat_down = g_mp_api->binding_down(self, "chat");
+    const int active = in_gameplay() && spyro_mp_net_my_slot() >= 0;
+    if (!active) atomic_store(&s_chat_open, 0);
+    if (active && s_view == V_CLOSED && chat_down && !chat_was_down)
+        atomic_store(&s_chat_open, 1);
+    chat_was_down = chat_down;
+    atomic_store(&s_roster_open, active && s_view == V_CLOSED &&
+                 !atomic_load(&s_chat_open) && g_mp_api->binding_down(self, "players"));
+    if (atomic_load(&s_chat_open)) *block |= P_ALL;
+    else if (atomic_load(&s_roster_open)) *block |= 1u; /* Select */
+}
+
+void spyro_mp_room_names(void) {
+    static uint32_t prev_lang = UINT32_MAX;
+    if (!in_gameplay()) return;
+    const uint32_t lang = psx_mod_read_word(G_LANGUAGE) & 7u;
+    if (lang == prev_lang) return;
+    char names[256][32] = {{0}};
+    for (uint32_t i = 0; i < 29; ++i) {
+        const uint8_t level = psx_mod_read_byte(G_LEVEL_IDS + i);
+        read_string(psx_mod_read_word(G_NAMES + 4u * (32u * lang + i)), names[level], sizeof names[level]);
+    }
+    if (atomic_flag_test_and_set(&s_level_names_lock)) return;
+    memcpy(s_level_names, names, sizeof s_level_names);
+    atomic_flag_clear(&s_level_names_lock);
+    prev_lang = lang;
+}
+
+static void draw_roster(float width, float height, float unit) {
+    if (!atomic_load(&s_roster_open)) return;
+    SpyroMpPeer peers[SPYRO_MP_MAX_PLAYERS];
+    const int count = spyro_mp_net_roster(peers, SPYRO_MP_MAX_PLAYERS);
+    if (!count) return;
+    ImGui_SetNextWindowPosEx((ImVec2){ width * 0.5f, height * 0.16f }, ImGuiCond_Always,
+                             (ImVec2){ 0.5f, 0 });
+    ImGui_SetNextWindowSize((ImVec2){ unit * 10, 0 }, ImGuiCond_Always);
+    ImGui_SetNextWindowBgAlpha(0.90f);
+    if (ImGui_Begin("##spyro-mp-players", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+                    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui_PushFontFloat(NULL, unit * 0.56f);
+        if (ImGui_BeginTable("players", 2, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_RowBg)) {
+            for (int i = 0; i < count; ++i) {
+                const SpyroMpPeer* peer = &peers[i];
+                char level[32] = "";
+                if (peer->cur.level < 256 && !atomic_flag_test_and_set(&s_level_names_lock)) {
+                    memcpy(level, s_level_names[peer->cur.level], sizeof level);
+                    atomic_flag_clear(&s_level_names_lock);
+                }
+                ImGui_TableNextRow();
+                ImGui_TableNextColumn();
+                ImGui_TextUnformatted(peer->name[0] ? peer->name : "Spyro");
+                ImGui_TableNextColumn();
+                ImGui_TextUnformatted(peer->cur.game_state == 0x0B ? "Title screen" :
+                                      level[0] ? level : "Loading");
+            }
+            ImGui_EndTable();
+        }
+        ImGui_PopFont();
+    }
+    ImGui_End();
+}
+
+static void draw_chat(const openpete_mod_ui_t* ui, float width, float height, float unit) {
+    static char draft[SPYRO_MP_CHAT_CAP];
+    static int focused, send_failed;
+    int editing = atomic_load(&s_chat_open);
+    if (editing && (ui->overlay_open() || !ui->keyboard_focus)) {
+        atomic_store(&s_chat_open, 0);
+        editing = 0;
+    }
+    if (!editing) {
+        draft[0] = 0;
+        focused = send_failed = 0;
+    }
+    const int has_input = editing && ui->keyboard_focus();
+    static SpyroMpChatLine lines[SPYRO_MP_CHAT_LINES];
+    const int count = spyro_mp_net_chat_lines(lines, editing ? SPYRO_MP_CHAT_LINES : 5);
+    const double now = spyro_mp_net_now();
+    if (!editing && (!count || now - lines[count - 1].time >= 9.0)) return;
+
+    ImGui_SetNextWindowPosEx((ImVec2){ unit * 0.35f, height - unit * 0.45f }, ImGuiCond_Always,
+                             (ImVec2){ 0, 1 });
+    ImGui_SetNextWindowSize((ImVec2){ width * 0.44f, 0 }, ImGuiCond_Always);
+    ImGui_SetNextWindowBgAlpha(editing ? 0.90f : 0.0f);
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize;
+    if (ImGui_Begin("##spyro-mp-chat", NULL, flags | (editing ? 0 : ImGuiWindowFlags_NoInputs))) {
+        ImGui_PushFontFloat(NULL, unit * 0.55f);
+        if (editing) ImGui_BeginChild("history", (ImVec2){ 0, unit * 4.5f }, 0, 0);
+        for (int i = 0; i < count; ++i) {
+            const double age = now - lines[i].time;
+            if (!editing && age >= 9.0) continue;
+            const float alpha = editing || age < 7.0 ? 1.0f : (float)((9.0 - age) / 2.0);
+            ImGui_PushStyleVar(ImGuiStyleVar_Alpha, alpha);
+            ImGui_TextWrapped("%s  %s", lines[i].name, lines[i].text);
+            ImGui_PopStyleVar();
+        }
+        if (editing) {
+            if (!focused) ImGui_SetScrollHereY(1.0f);
+            ImGui_EndChild();
+            if (has_input && !focused) {
+                ImGui_SetKeyboardFocusHere();
+                focused = 1;
+            }
+            ImGui_SetNextItemWidth(-1);
+            const int sent = ImGui_InputTextWithHint("##message", "Room chat", draft, sizeof draft,
+                                                       ImGuiInputTextFlags_EnterReturnsTrue);
+            if ((has_input && ImGui_IsKeyPressed(ImGuiKey_Escape)) ||
+                (sent && (!draft[0] || spyro_mp_net_chat_send(draft))))
+                atomic_store(&s_chat_open, 0);
+            else if (sent) {
+                send_failed = 1;
+                focused = 0;
+            }
+            if (send_failed) ImGui_TextUnformatted("Check the 200-character limit or wait before sending again.");
+        }
+        ImGui_PopFont();
+    }
+    ImGui_End();
+}
+
 static void centered(const char* s, ImU32 col) {
     const float w = ImGui_CalcTextSize(s).x;
     const float avail = ImGui_GetContentRegionAvail().x;
@@ -364,13 +537,15 @@ static void draw_guide(const Ui* u, float unit) {
 }
 
 static void ui_draw(const openpete_mod_ui_t* ui) {
-    (void)ui;
+    ImGuiIO* io = ImGui_GetIO();
+    const float unit = io->DisplaySize.y / 18.0f;   /* one text line */
+    draw_effects(io->DisplaySize.x, io->DisplaySize.y);
+    draw_roster(io->DisplaySize.x, io->DisplaySize.y, unit);
+    draw_chat(ui, io->DisplaySize.x, io->DisplaySize.y, unit);
     const int r = s_ui_ready;
     if (r < 0) return;
     const Ui* u = &s_ui[r];
     if (u->view == V_CLOSED) return;
-    ImGuiIO* io = ImGui_GetIO();
-    const float unit = io->DisplaySize.y / 18.0f;   /* one text line */
     ImGui_SetNextWindowPosEx((ImVec2){ io->DisplaySize.x * 0.5f, io->DisplaySize.y * 0.5f }, ImGuiCond_Always,
                              (ImVec2){ 0.5f, 0.5f });
     ImGui_SetNextWindowBgAlpha(0.78f);

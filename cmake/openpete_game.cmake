@@ -249,7 +249,7 @@ function(_openpete_game_shared_link_pe IMPLIB_TARGET EXE MODULE_DEF)
     set(_implib ${CMAKE_CURRENT_BINARY_DIR}/gen/libopenpete-exe-exports.a)
     add_custom_command(
         OUTPUT  ${_implib}
-        COMMAND ${CMAKE_DLLTOOL} -d ${MODULE_DEF} -l ${_implib} -D ${EXE}.exe
+        COMMAND ${CMAKE_DLLTOOL} -d ${MODULE_DEF} -l ${_implib} -D $<TARGET_FILE_NAME:${EXE}>
         DEPENDS ${MODULE_DEF}
         COMMENT "dlltool: ${EXE} export implib for the recomp modules")
     add_custom_target(${IMPLIB_TARGET} DEPENDS ${_implib})
@@ -268,7 +268,7 @@ function(_openpete_merge_module_defs OUT_DEF DEFS DEF_TARGETS)
         OUTPUT  ${OUT_DEF}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/gen
         COMMAND python3 ${CMAKE_SOURCE_DIR}/tools/merge_module_defs.py
-                --image openpete.exe --out ${OUT_DEF} ${DEFS}
+                --image SpyroMP2.exe --out ${OUT_DEF} ${DEFS}
         DEPENDS ${DEFS} ${CMAKE_SOURCE_DIR}/tools/merge_module_defs.py
         COMMENT "Merging the recomp-module export surfaces into openpete.exe's .def"
         VERBATIM)
@@ -548,7 +548,7 @@ function(openpete_add_game GAME_ID)
     if(G_MODULE_LINKAGE STREQUAL "shared")
         # The PE image the module imports from.
         if(OPENPETE_ONE_EXECUTABLE)
-            set(_import_image openpete.exe)
+            set(_import_image SpyroMP2.exe)
         else()
             set(_import_image ${_exe}.exe)
         endif()
@@ -1017,6 +1017,7 @@ function(openpete_link_games)
     endforeach()
     add_executable(openpete ${_list_c} ${_objects})
     target_include_directories(openpete PRIVATE ${CMAKE_SOURCE_DIR}/games/common)
+    set_target_properties(openpete PROPERTIES OUTPUT_NAME SpyroMP2)   # the name players see
     _openpete_game_exe_link(openpete)
     target_link_libraries(openpete PRIVATE ${CMAKE_DL_LIBS})
     add_dependencies(openpete ${_modules})

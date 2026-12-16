@@ -45,6 +45,18 @@ extern "C" {
  * @param yields The window's length in yields of openpete_frame. */
 void openpete_pad_inject(uint16_t pressed, unsigned yields);
 
+/** @brief Hold the blocked buttons released on player 1's pad at the latches of the next yields of openpete_frame.
+ * The same window as openpete_pad_inject, kept apart from it: a button in
+ * both is pressed. A new request replaces the previous one; yields 0 or
+ * blocked 0 cancels it. Runs on the sim thread.
+ * @param blocked Button bits to hold released, active high (PSX pad word positions).
+ * @param yields The window's length in yields of openpete_frame. */
+void openpete_pad_block(uint16_t blocked, unsigned yields);
+
+/** @brief Player 1's pad word as its writer stamped it at the last latch, before any press or block was merged (active low).
+ * Sim thread. */
+uint16_t openpete_pad_inject_unfiltered(void) OP_REQUIRES(sim);
+
 /** @brief Merge the pending request into the override channel at a latch.
  *
  * Called by the host after the channel's writer for this latch has

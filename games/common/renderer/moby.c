@@ -373,6 +373,40 @@ static void moby_rec_snapshot(CPUState* cpu) OP_REQUIRES(sim) {
     s_rec_snap_ended  = ended;
 }
 
+/** @brief Add the records of a second cull in the same epoch after the ones already copied.
+ *
+ * For a mod that draws extra mobys with a cull and draw pass of its own
+ * (openpete_mods_moby_cull_append set around the call): without it, the
+ * second cull's copy would replace the first and the level's mobys would
+ * not be drawn that frame. Records that do not fit are dropped.
+ * @param cpu The guest CPU state, read only. */
+static void moby_rec_snapshot_append(CPUState* cpu) OP_REQUIRES(sim) {
+    const uint32_t stride = game_layout.moby.rec_stride;
+    if (!stride || (stride & 3u)) return;
+    const uint32_t base = moby_rec_base(cpu);
+    if (base < 0x80000000u) return;
+    const uint32_t sw = stride / 4u;
+    const uint32_t mo = game_layout.moby.rec_moby_off / 4u;
+    /* The regular pass drops appended records before it walks the list
+     * (moby_rec_append_reset, for the widescreen reveal), so the drop is
+     * undone below: these records join the cull's own list. */
+    moby_rec_append_reset();
+    for (uint32_t n = 0; n < REC_SNAP_RECS; n++) {
+        const uint32_t rec = base + n * stride;
+        if (cpu->read_word(rec) == 0u) break;
+        const uint32_t moby = mo ? cpu->read_word(rec + mo * 4u) : 0u;
+        int dup = 0;   /* a second pass over the same mobys in one tick */
+        for (uint32_t r = 0; mo && r < s_rec_snap_queued && !dup; r++)
+            dup = s_rec_snap[r * sw + mo] == moby;
+        if (dup) continue;
+        uint32_t* w = moby_rec_append(NULL);
+        if (!w) break;
+        for (uint32_t k = 0; k < sw; k++) w[k] = cpu->read_word(rec + k * 4u);
+        s_rec_snap_queued++;
+        s_rec_snap_appended = 0;
+    }
+}
+
 /** @brief Drop every appended record, leaving the copy exactly as the cull hook took it.
  *
  * The appends belong to one tick's reveal and are rebuilt on the next. Also
@@ -15088,9 +15122,14 @@ static int on_cull(CPUState* cpu, uint32_t addr) {
     OP_ROLE_ASSERT(sim);
     if (!moby_verify_enabled() && !openpete_native_scene_enabled() && !render_paths_active()) return 0;
     static int s_in = 0; if (s_in) return 0; s_in = 1;
-    moby_precull_snapshot(cpu);
+    const int append = openpete_mods_moby_cull_append && s_rec_snap_words &&
+                       s_rec_snap_epoch == spyro_native_canon_epoch_stamp();
+    if (!append) moby_precull_snapshot(cpu);   /* the level's verdicts stay the snapshot */
     moby_run_draw(cpu, addr);
-    moby_rec_snapshot(cpu);
+    if (append)
+        moby_rec_snapshot_append(cpu);
+    else
+        moby_rec_snapshot(cpu);
     s_in = 0;
     return 1;
 }

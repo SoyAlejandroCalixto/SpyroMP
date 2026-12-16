@@ -45,6 +45,8 @@
 #include "mod_vec.h"
 #include "mod_bus.h"          /* bus table, snapshot, key table */
 #include "openpete_memcard.h"   /* card_image_copy, card_bind */
+#include "openpete_menu.h"      /* menu_open */
+#include "openpete_pad_inject.h" /* pad_filter */
 #include "mod_host_control.h"  /* host-control entries, host hooks, restore */
 #include "mod_prepare.h"       /* the off-thread prepare of a live enable */
 #include "mod_link_prefetch.h"  /* the link-cache prefetch started at load */
@@ -3792,6 +3794,39 @@ static int api_card_bind(openpete_mod_t* self, int slot, const char* path, const
     return image ? openpete_memcard_image_restore(slot, image, 131072u) : 0;
 }
 
+/* Documented at openpete_mod_api::pad_filter. */
+static int api_pad_filter(openpete_mod_t* self, uint32_t press, uint32_t block, uint32_t ticks) {
+    (void)self;
+    openpete_pad_inject((uint16_t)press, ticks);
+    openpete_pad_block((uint16_t)block, ticks);
+    return 0;
+}
+
+/* Documented at openpete_mod_api::pad_unfiltered. */
+static uint32_t api_pad_unfiltered(openpete_mod_t* self) {
+    (void)self;
+    return openpete_pad_inject_unfiltered();
+}
+
+int openpete_mods_moby_cull_append;
+
+/* Documented at openpete_mod_api::moby_cull_append. */
+static int api_moby_cull_append(openpete_mod_t* self, int on) {
+    (void)self;
+    openpete_mods_moby_cull_append = on != 0;
+    return 0;
+}
+
+/* Documented at openpete_mod_api::menu_open. */
+static int api_menu_open(openpete_mod_t* self, const char* page) {
+    (void)self;
+    if (!page) return -1;
+    if (strcmp(page, "room") == 0) openpete_menu_request_page(MENU_PAGE_ROOM);
+    else if (strcmp(page, "settings") == 0) openpete_menu_request_page(MENU_PAGE_SETTINGS);
+    else return -1;
+    return 0;
+}
+
 #define MOD_API_GATED_ENTRIES(X) \
     X(int, override_addr, api_override_addr, -1, (openpete_mod_t* self, uint32_t addr, openpete_mod_override_fn fn), (self, addr, fn)) \
     X(int, override_name, api_override_name, -1, (openpete_mod_t* self, const char* name, openpete_mod_override_fn fn), (self, name, fn)) \
@@ -3857,7 +3892,11 @@ static int api_card_bind(openpete_mod_t* self, int slot, const char* path, const
     X(int, freecam_pose_set, openpete_mods_hc_freecam_pose_set, -1, (openpete_mod_t* self, const openpete_mod_cam_pose_t* p), (self, p)) \
     X(int, register_host_hook, openpete_mods_hc_register_host_hook, -1, (openpete_mod_t* self, openpete_mod_host_fn fn), (self, fn)) \
     X(int, card_image_copy, api_card_image_copy, -1, (openpete_mod_t* self, int slot, uint8_t* dst, uint32_t cap), (self, slot, dst, cap)) \
-    X(int, card_bind, api_card_bind, -1, (openpete_mod_t* self, int slot, const char* path, const uint8_t* image), (self, slot, path, image))
+    X(int, card_bind, api_card_bind, -1, (openpete_mod_t* self, int slot, const char* path, const uint8_t* image), (self, slot, path, image)) \
+    X(int, menu_open, api_menu_open, -1, (openpete_mod_t* self, const char* page), (self, page)) \
+    X(int, pad_filter, api_pad_filter, -1, (openpete_mod_t* self, uint32_t press, uint32_t block, uint32_t ticks), (self, press, block, ticks)) \
+    X(uint32_t, pad_unfiltered, api_pad_unfiltered, 0xFFFFu, (openpete_mod_t* self), (self)) \
+    X(int, moby_cull_append, api_moby_cull_append, -1, (openpete_mod_t* self, int on), (self, on))
 
 /* One gate_<member> per MOD_API_GATED_ENTRIES row. */
 #define MOD_API_GATED(ret, name, impl, refused, params, args)             \

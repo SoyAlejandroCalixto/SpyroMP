@@ -121,7 +121,7 @@ static void si_decode_frame0(const uint8_t* hdr, uint8_t* rgba) {
 int openpete_save_icon_decode(const char* disc_path, uint8_t* rgba) {
     const openpete_save_icon_loc_t* loc = s_loc;
     if (!loc) {
-        OPL_INFO_F("icon", "%s", "the game records no save-header location; the window keeps the OpenPete mark");
+        OPL_INFO_F("icon", "%s", "the game records no save-header location; the window keeps the SpyroMP 2 mark");
         return -1;
     }
     char src[64];
@@ -130,14 +130,14 @@ int openpete_save_icon_decode(const char* disc_path, uint8_t* rgba) {
     disc_image_t* img = disc_path ? disc_image_open(disc_path, DISC_READ_CACHED, OPENPETE_DISC_TAG_ICON)
                                   : NULL;
     if (!img) {
-        OPL_WARN_F("icon", "%s", "save-header icon not read (no disc); the window keeps the OpenPete mark");
+        OPL_WARN_F("icon", "%s", "save-header icon not read (no disc); the window keeps the SpyroMP 2 mark");
         return -1;
     }
     uint8_t hdr[OPENPETE_SAVE_ICON_HEADER_BYTES];
     const char* why = si_read_header(img, loc, hdr);
     disc_image_close(img);
     if (why) {
-        OPL_WARN_F("icon", "save-header icon not read from %s +0x%X (%s); the window keeps the OpenPete mark",
+        OPL_WARN_F("icon", "save-header icon not read from %s +0x%X (%s); the window keeps the SpyroMP 2 mark",
                    src, loc->offset, why);
         return -1;
     }

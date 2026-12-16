@@ -221,16 +221,16 @@ static void supported_list(char* out, size_t cap) {
 static void runs_instead(const openpete_disc_build_t* b, char* out, size_t cap) {
     const openpete_disc_build_row_t* sup = release_row(b->game);
     if (sup && sup->bin_sha1)
-        snprintf(out, cap, "OpenPete supports only version %s of the %s release of %s (%s), "
+        snprintf(out, cap, "SpyroMP 2 supports only version %s of the %s release of %s (%s), "
                  "whose .bin file has the SHA-1 %s.", sup->revision, openpete_disc_region_name(sup->region),
                  sup->title, sup->serial, sup->bin_sha1);
     else if (sup)
-        snprintf(out, cap, "OpenPete supports only version %s of the %s release of %s (%s).",
+        snprintf(out, cap, "SpyroMP 2 supports only version %s of the %s release of %s (%s).",
                  sup->revision, openpete_disc_region_name(sup->region), sup->title, sup->serial);
     else {
         char list[320];
         supported_list(list, sizeof list);
-        snprintf(out, cap, "OpenPete supports only %s.", list[0] ? list : "the builds its games name");
+        snprintf(out, cap, "SpyroMP 2 supports only %s.", list[0] ? list : "the builds its games name");
     }
 }
 
@@ -248,13 +248,13 @@ void openpete_disc_build_message(const openpete_disc_build_t* b, int refused, ch
         if (b->title)
             snprintf(what, sizeof what, "This disc is the %s release of %s (%s).", region, b->title, serial);
         else
-            snprintf(what, sizeof what, "This disc is a %s release (%s), not a build OpenPete runs.",
+            snprintf(what, sizeof what, "This disc is a %s release (%s), not a build SpyroMP 2 runs.",
                      region, serial);
         break;
     }
     case OPENPETE_DISC_WARN_RENAMED:
         snprintf(what, sizeof what, "This disc holds the game program of %s (%s) under the name %s, whose "
-                 "serial %s names no game OpenPete runs: it is a renamed or rebuilt image.",
+                 "serial %s names no game SpyroMP 2 runs: it is a renamed or rebuilt image.",
                  b->title, release_row(b->game) ? release_row(b->game)->serial : "supported", b->boot_path,
                  serial);
         break;
@@ -265,7 +265,7 @@ void openpete_disc_build_message(const openpete_disc_build_t* b, int refused, ch
         break;
     case OPENPETE_DISC_WARN_MODIFIED:
         snprintf(what, sizeof what, "This disc has the serial of %s (%s), but its game program %s is not "
-                 "the one OpenPete runs: it is another version of the release, or a modified image.",
+                 "the one SpyroMP 2 runs: it is another version of the release, or a modified image.",
                  b->title, serial, b->boot_path);
         break;
     case OPENPETE_DISC_WARN_UNREADABLE:
@@ -273,11 +273,11 @@ void openpete_disc_build_message(const openpete_disc_build_t* b, int refused, ch
                  "so its build cannot be identified.");
         break;
     default:
-        snprintf(what, sizeof what, "This disc (%s) is not a build OpenPete runs.", serial);
+        snprintf(what, sizeof what, "This disc (%s) is not a build SpyroMP 2 runs.", serial);
         break;
     }
     runs_instead(b, instead, sizeof instead);
     snprintf(out, cap, "%s %s %s", what, instead,
-             refused ? "OpenPete cannot start it."
+             refused ? "SpyroMP 2 cannot start it."
                      : "The game is expected to crash or misbehave with this disc.");
 }

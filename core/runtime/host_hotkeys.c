@@ -274,6 +274,8 @@ static void mouse_probe_owner_log(void)
 /** @brief Apply the menu key's toggle and a target state requested from another thread; opening the menu closes the dev overlay. */
 static void menu_toggle_poll(void)
 {
+    /* A page a mod asked for (the title screen's Room Setup / Settings). */
+    if (openpete_menu_take_page_request()) openpete_devui_close();
     if (openpete_key_pressed(OPK_MENU)) {
         openpete_menu_toggle();
         if (openpete_menu_is_open()) openpete_devui_close();

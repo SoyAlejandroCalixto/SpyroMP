@@ -91,3 +91,7 @@ tests/golden/*/soak/
 # (scripts/presentation-blessed.py). The identity baselines stay committed.
 # scripts/fences/golden-png-guard.py refuses a staged image here.
 tests/golden/**/*.png
+
+# Local build and test area, and working notes
+.ignore/
+PLAN.md

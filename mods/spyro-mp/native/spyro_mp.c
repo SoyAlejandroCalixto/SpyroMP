@@ -47,11 +47,14 @@
 #define SPYRO_MP_SHADOW_ADDR 0x800698D0u  /* shadow state: ground point x,y,z at +4,+8,+0xC */
 #define SPYRO_MP_DRAW_FLAME  0x80048F04u  /* draws the flame breath */
 #define SPYRO_MP_FLAME_ADDR  0x8006AA1Cu  /* flame state; +0x30..+0xAF unused by DrawFlame */
-#define SPYRO_MP_SPARX_ARRAY 0x8000F000u  /* (MAX + 1) * 0x58 bytes of unused kernel RAM */
 #define SPYRO_MP_MOBYS_PTR   0x80066F14u  /* the level's moby array */
 #define SPYRO_MP_SPARX_PTR   0x80067028u  /* our Sparx moby (type 0x78) */
 #define SPYRO_MP_LIST_MOBYS  0x80043858u  /* moby pass: lists the visible mobys */
 #define SPYRO_MP_DRAW_MOBYS  0x80044504u  /* draws the listed mobys */
+#define SPYRO_MP_READ_PAD    0x8001271Cu  /* fills g_Pad from the controller, first thing in the update */
+#define SPYRO_MP_PAD_STATE   0x800683A0u  /* g_Pad.state: held, pressed, released (u32 each) */
+#define SPYRO_MP_TITLE_PHASE 0x80067E08u  /* title phase; substate at +4 */
+#define SPYRO_MP_STATE_TITLE 0x0Bu
 
 const openpete_mod_api_t* g_mp_api;
 static openpete_mod_t* g_self;
@@ -90,6 +93,17 @@ static void write_flame(const uint8_t* in) {
     write_ram(SPYRO_MP_FLAME_ADDR + 0xB0, in + 0x30, 0x14);
 }
 
+/* m_IsFlameActive, flame state +0x98. DrawFlame itself ignores it, but
+ * OpenPete's native renderer redraws each flame record at present only when
+ * it is set. A ghost's flame is active while any of its 8 parts has a frame
+ * (+0x20..+0x27), so it is not sent over the network. */
+#define FLAME_ACTIVE_OFF 0x98u
+static void write_flame_active(const uint8_t* in) {
+    uint32_t on = 0;
+    for (int k = 0; k < 8; ++k) on |= in[0x20 + k];
+    psx_mod_write_word(SPYRO_MP_FLAME_ADDR + FLAME_ACTIVE_OFF, on ? 1u : 0u);
+}
+
 static int32_t rd32(const uint8_t* b, int off) { int32_t v; memcpy(&v, b + off, 4); return v; }
 static void wr32(uint8_t* b, int off, int32_t v) { memcpy(b + off, &v, 4); }
 
@@ -105,29 +119,58 @@ int spyro_mp_card_bind(const char* path, const uint8_t* image) {
 
 /* ---- drawing ------------------------------------------------------------- */
 
-/* Shows a ghost's name above it: the GTE holds the ghost's model transform
- * right after DrawSpyro. Overlay space is window heights, x in [0, aspect];
- * the PS1 screen (2 * OFX by 2 * OFY) fills the height at 4:3, centred. */
-static void draw_tag(CPUState* cpu, const char* name) {
+/* Name tags: where each ghost was drawn in the last tick, as a fraction of
+ * the PS1 screen, and its camera depth. Written in tick context, drawn by
+ * the present hook, which knows the window's aspect; both run on the sim
+ * thread, so no lock is needed. */
+typedef struct { float u, v, depth; char name[SPYRO_MP_NAME_LEN]; } Tag;
+static Tag s_tags[SPYRO_MP_MAX_PLAYERS];
+static int s_tag_count;
+
+/* Notes where a ghost landed: right after DrawSpyro the GTE still holds its
+ * model transform, whose translation (TRX, TRY, TRZ) is its origin in camera
+ * space; the projection (OFX, OFY, H) turns that into a screen point. */
+static void mark_tag(CPUState* cpu, const char* name) {
     const int32_t trz = (int32_t)cpu->gte_ctrl[7];
-    if (trz <= 0 || !name[0]) return;
+    if (trz <= 0 || !name[0] || s_tag_count >= SPYRO_MP_MAX_PLAYERS) return;
     const float h = (float)(uint16_t)cpu->gte_ctrl[26];
     const float ofx = (float)(int32_t)cpu->gte_ctrl[24] / 65536.0f;
     const float ofy = (float)(int32_t)cpu->gte_ctrl[25] / 65536.0f;
     if (ofx <= 0 || ofy <= 0) return;
-    const float sx = ofx + h * (float)(int32_t)cpu->gte_ctrl[5] / (float)trz;
-    const float sy = ofy + h * (float)(int32_t)cpu->gte_ctrl[6] / (float)trz;
-    const float aspect = 4.0f / 3.0f;   /* TODO: the window's aspect under Hor+ widescreen */
-    float cap = 0.03f * 2500.0f / (float)trz;
-    if (cap > 0.035f) cap = 0.035f;
-    if (cap < 0.015f) cap = 0.015f;
-    const float y = sy / (2.0f * ofy) - 0.09f * 2500.0f / (float)trz;
-    const float x = aspect * 0.5f + (sx - ofx) * aspect / (2.0f * ofx) - 0.3f * cap * (float)strlen(name);
-    g_mp_api->draw_text(x, y, cap, 0xFFFFFFu, name);
+    Tag* t = &s_tags[s_tag_count++];
+    t->u = (ofx + h * (float)(int32_t)cpu->gte_ctrl[5] / (float)trz) / (2.0f * ofx);
+    t->v = (ofy + h * (float)(int32_t)cpu->gte_ctrl[6] / (float)trz) / (2.0f * ofy);
+    t->depth = (float)trz;
+    memcpy(t->name, name, SPYRO_MP_NAME_LEN);
 }
 
+/* Overlay space is window heights, x in [0, aspect]. The game's 4:3 picture
+ * fills the height, centred; a wider window shows more to the sides (Hor+),
+ * so a point keeps its 4:3 offset from the centre. */
+static void draw_title_entries(const openpete_present_ctx_t* ctx);
+static void poll_settings(void);
+
+static void on_present(const openpete_present_ctx_t* ctx) {
+    draw_title_entries(ctx);
+    for (int i = 0; i < s_tag_count; ++i) {
+        const Tag* t = &s_tags[i];
+        float cap = 0.03f * 2500.0f / t->depth;
+        if (cap > 0.035f) cap = 0.035f;
+        if (cap < 0.015f) cap = 0.015f;
+        const float y = t->v - 0.09f * 2500.0f / t->depth;
+        const float x = ctx->aspect * 0.5f + (t->u - 0.5f) * (4.0f / 3.0f) - 0.3f * cap * (float)strlen(t->name);
+        g_mp_api->draw_text(x, y, cap, 0xFFFFFFu, t->name);
+    }
+}
+
+/* The remote Sparx array the moby pass walks: (MAX + 1) mobys of 0x58
+ * bytes, from guest_alloc at entry (the engine refuses mod data in the
+ * kernel area below 0x10000, where the recomp port kept it). */
+static uint32_t s_sparx_array;
+
 static void draw_sparx(CPUState* cpu) {
-    uint32_t at = SPYRO_MP_SPARX_ARRAY;
+    if (!s_sparx_array) return;
+    uint32_t at = s_sparx_array;
     for (int i = 0; i < s_draw_count; ++i) {
         if (!s_draw[i].has_sparx) continue;
         write_ram(at, s_draw[i].sparx, SPYRO_MP_SPARX);
@@ -135,48 +178,231 @@ static void draw_sparx(CPUState* cpu) {
     }
     static unsigned dbg;
     if ((++dbg % 300u) == 1u && getenv("SPYRO_MP_DEBUG"))
-        g_mp_api->log(g_self, OP_MOD_LOG_INFO, "sparx pass: %u mobys, first type %04x", (at - SPYRO_MP_SPARX_ARRAY) / SPYRO_MP_SPARX,
+        g_mp_api->log(g_self, OP_MOD_LOG_INFO, "sparx pass: %u mobys, first type %04x", (at - s_sparx_array) / SPYRO_MP_SPARX,
                       s_draw_count ? (unsigned)(s_draw[0].sparx[0x37] << 8 | s_draw[0].sparx[0x36]) : 0u);
-    if (at == SPYRO_MP_SPARX_ARRAY) return;
+    if (at == s_sparx_array) return;
     static const uint8_t end[SPYRO_MP_SPARX] = { [0x48] = 0xFF };
     write_ram(at, end, SPYRO_MP_SPARX);
     const uint32_t saved = psx_mod_read_word(SPYRO_MP_MOBYS_PTR);
-    psx_mod_write_word(SPYRO_MP_MOBYS_PTR, SPYRO_MP_SPARX_ARRAY);
+    psx_mod_write_word(SPYRO_MP_MOBYS_PTR, s_sparx_array);
+    /* The cull adds the remote Sparx to the frame's draw list rather than
+     * replacing the level's mobys (engine, api 15). */
+    g_mp_api->moby_cull_append(g_self, 1);
     g_mp_api->call(cpu, SPYRO_MP_LIST_MOBYS);
     g_mp_api->call(cpu, SPYRO_MP_DRAW_MOBYS);
+    g_mp_api->moby_cull_append(g_self, 0);
     psx_mod_write_word(SPYRO_MP_MOBYS_PTR, saved);
 }
 
 static void on_draw_spyro(CPUState* cpu) {
     const uint32_t ra = cpu->ra;
     g_mp_api->base(cpu);
-    if (s_inside || ra != SPYRO_MP_DRAW_RA || s_draw_count == 0) return;
+    if (s_inside || ra != SPYRO_MP_DRAW_RA) return;
+    s_tag_count = 0;
+    if (s_draw_count == 0) return;
     s_inside = 1;
     uint8_t saved[SPYRO_MP_BLOCK], saved_shadow[SPYRO_MP_SHADOW], saved_flame[SPYRO_MP_FLAME];
     read_ram(SPYRO_MP_BLOCK_ADDR, saved, SPYRO_MP_BLOCK);
     read_ram(SPYRO_MP_SHADOW_ADDR, saved_shadow, SPYRO_MP_SHADOW);
     read_flame(saved_flame);
+    const uint32_t saved_active = psx_mod_read_word(SPYRO_MP_FLAME_ADDR + FLAME_ACTIVE_OFF);
     for (int i = 0; i < s_draw_count; ++i) {
         write_ram(SPYRO_MP_BLOCK_ADDR, s_draw[i].block, SPYRO_MP_BLOCK);
         write_ram(SPYRO_MP_SHADOW_ADDR, s_draw[i].shadow, SPYRO_MP_SHADOW);
         write_flame(s_draw[i].flame);
+        write_flame_active(s_draw[i].flame);
         g_mp_api->call(cpu, SPYRO_MP_DRAW_SPYRO);
-        draw_tag(cpu, s_draw[i].name);
+        mark_tag(cpu, s_draw[i].name);
         g_mp_api->call(cpu, SPYRO_MP_DRAW_SHADOW);
         g_mp_api->call(cpu, SPYRO_MP_DRAW_FLAME);
     }
     write_ram(SPYRO_MP_BLOCK_ADDR, saved, SPYRO_MP_BLOCK);
     write_ram(SPYRO_MP_SHADOW_ADDR, saved_shadow, SPYRO_MP_SHADOW);
     write_flame(saved_flame);
+    psx_mod_write_word(SPYRO_MP_FLAME_ADDR + FLAME_ACTIVE_OFF, saved_active);
     draw_sparx(cpu);
     s_inside = 0;
+}
+
+/* ---- title screen -------------------------------------------------------- */
+
+int spyro_mp_net_card_wait(void);   /* spyro_mp_net.cpp */
+
+/* A joiner plays on the host's save: at the title's memory card choice
+ * (phase 0, substate 2) the game is kept from reading the card until the
+ * host's card is in, by reading no buttons. */
+/* ---- title: no memory card choice ----------------------------------------
+ * After Press Start the game asks which card to use, then reads it. The
+ * player never sees that: card 1 is taken by tapping cross through those
+ * steps, their messages are not drawn, and neither is the "Memory Card 1,
+ * triangle to Return" line; triangle on the New Game / Load Game row (back
+ * to the card choice) is ignored. A joiner waits at the choice until the
+ * host's card is in (spyro_mp_net_card_wait). Buttons: the PSX pad word (see on_read_pad). */
+#define TITLE_OVERLAY      34u           /* titlescreen_and_loading */
+#define TITLE_CARD_LINE    0x80077E3Cu   /* draws "Memory Card 1  (tri) to Return" */
+#define TITLE_SPRITE       0x80079878u   /* draws a menu sprite (x, y, id, highlight) */
+#define SPR_ACCESSING 0x20u              /* "Accessing MEMORY CARDS..." */
+#define SPR_SELECT    0x29u              /* "Select MEMORY CARD:" */
+#define SPR_SLOT1     0x42u
+#define SPR_SLOT2     0x43u
+#define TITLE_RA_NEW_GAME  0x8007C9C0u   /* return addresses of the row's two sprites */
+#define TITLE_RA_LOAD_GAME 0x8007CB60u
+
+/* Entries under the New Game / Load Game row: down moves onto them, cross
+ * or start opens the settings menu on that page. */
+enum { TITLE_ROW = 0, TITLE_ROOM = 1, TITLE_SETTINGS = 2, TITLE_ENTRIES = 3 };
+static volatile int s_title_cursor;
+static volatile int s_title_row_shown;   /* the row is on screen (last tick) */
+static volatile int s_title_blink_lit;   /* the game's highlight blink: lit 11 of 16 frames */
+static volatile int s_title_loading;     /* Start taken: the card steps run behind LOADING */
+
+static int on_title(void) { return psx_mod_read_word(SPYRO_MP_STATE_ADDR) == SPYRO_MP_STATE_TITLE; }
+
+/* (phase, substate) after Press Start: (0,2) card choice, (0,3), (2,4) card
+ * read waiting for cross, then (1,1) the New Game / Load Game row. */
+static int card_steps(uint32_t ph, uint32_t sub) {
+    return (ph == 0 && (sub == 2 || sub == 3)) || (ph == 2 && sub == 4);
+}
+
+/* Input on the title goes through the engine's pad filter (api->pad_filter):
+ * buttons pressed or held up there reach the game as real input from the
+ * next tick on, edges included. Writing the game's own pad state does not
+ * do: the card read step waits on more than g_Pad.state. The player's own
+ * buttons come from api->pad_unfiltered, in the PSX pad word's bit
+ * positions. */
+#define RAW_START    0x0008u
+#define RAW_UP       0x0010u
+#define RAW_RIGHT    0x0020u
+#define RAW_DOWN     0x0040u
+#define RAW_LEFT     0x0080u
+#define RAW_TRIANGLE 0x1000u
+#define RAW_CROSS    0x4000u
+
+/* LOADING waits until the box has slid down into place. After Start the
+ * phases run (0,3) ~0.9 s, (1,0) 41 frames, (2,0) ~1.3 s, (2,4) ~0.3 s;
+ * the box slides down during (1,0), so LOADING shows from its frame 10
+ * and through phase 2. Tuned by eye in a running game. */
+static int loading_shown(uint32_t ph, uint32_t sub) {
+    if (ph == 2) return 1;
+    return ph == 1 && sub == 0 && psx_mod_read_word(SPYRO_MP_TITLE_PHASE + 8) >= 10u;
+}
+
+static void on_read_pad(CPUState* cpu) {
+    g_mp_api->base(cpu);
+    static int filtering;
+    if (!on_title()) {
+        s_title_cursor = TITLE_ROW;
+        s_title_row_shown = 0;
+        s_title_loading = 0;
+        if (filtering) { g_mp_api->pad_filter(g_self, 0, 0, 0); filtering = 0; }
+        return;
+    }
+    const uint32_t raw = ~g_mp_api->pad_unfiltered(g_self) & 0xFFFFu;
+    static uint32_t prev;
+    const uint32_t edge = raw & ~prev;
+    prev = raw;
+    const uint32_t ph = psx_mod_read_word(SPYRO_MP_TITLE_PHASE);
+    const uint32_t sub = psx_mod_read_word(SPYRO_MP_TITLE_PHASE + 4);
+    uint32_t press = 0, block = 0;
+    {
+        static uint32_t lph = 99, lsub = 99, lfr;
+        if ((ph != lph || sub != lsub) && getenv("SPYRO_MP_DEBUG"))
+            g_mp_api->log(g_self, OP_MOD_LOG_INFO, "title phase %u,%u (previous ended at frame %u)", ph, sub, lfr);
+        lph = ph; lsub = sub;
+        lfr = psx_mod_read_word(SPYRO_MP_TITLE_PHASE + 8);
+    }
+    static int started;   /* the player pressed Start (or cross) on Press Start */
+    if (card_steps(ph, sub)) {
+        /* (0,2) is the Press Start screen: it waits for the player's Start
+         * (cross also works, as in the game). Left alone for ~19 s it moves
+         * to (0,3) by itself and on to the attract demo; that is not a
+         * Start, so nothing is pressed then. After the player's Start the
+         * card choice and read run on their own: card 1 is kept and cross
+         * is pressed through them, with LOADING drawn in the empty box. */
+        s_title_cursor = TITLE_ROW;
+        s_title_row_shown = 0;
+        block = RAW_TRIANGLE | RAW_CROSS | RAW_LEFT | RAW_RIGHT;
+        if (ph == 0 && sub == 2 && !started && (edge & (RAW_START | RAW_CROSS))) started = 1;
+        const uint32_t frames = psx_mod_read_word(SPYRO_MP_TITLE_PHASE + 8);
+        const int wait = ph == 0 && sub == 2 && spyro_mp_net_card_wait();
+        s_title_loading = started && loading_shown(ph, sub);
+        if (started && !wait && (frames & 2)) press = RAW_CROSS;   /* press, release, press... */
+    } else if (ph == 1 && sub == 1) {
+        started = 0;
+        s_title_loading = 0;
+        s_title_row_shown = 1;
+        s_title_blink_lit = (psx_mod_read_word(SPYRO_MP_TITLE_PHASE + 8) & 0xFu) < 11u;
+        if (edge & RAW_DOWN) s_title_cursor = (s_title_cursor + 1) % TITLE_ENTRIES;
+        if (edge & RAW_UP) s_title_cursor = (s_title_cursor + TITLE_ENTRIES - 1) % TITLE_ENTRIES;
+        block = RAW_TRIANGLE | RAW_UP | RAW_DOWN;
+        if (s_title_cursor != TITLE_ROW) {
+            if (edge & (RAW_CROSS | RAW_START))
+                g_mp_api->menu_open(g_self, s_title_cursor == TITLE_ROOM ? "room" : "settings");
+            block |= RAW_CROSS | RAW_START | RAW_LEFT | RAW_RIGHT;
+        }
+    } else {
+        /* Between the card steps ((0,0), (1,0), (2,0)) the box is still
+         * empty: LOADING stays while a Start is being followed. */
+        s_title_loading = started && loading_shown(ph, sub);
+        s_title_cursor = TITLE_ROW;
+        s_title_row_shown = 0;
+    }
+    if (press || block) { g_mp_api->pad_filter(g_self, press, block, 2); filtering = 1; }
+    else if (filtering) { g_mp_api->pad_filter(g_self, 0, 0, 0); filtering = 0; }
+    if (getenv("SPYRO_MP_DEBUG") && edge)
+        g_mp_api->log(g_self, OP_MOD_LOG_INFO, "title ph=%u sub=%u edge=%04x cursor=%d", ph, sub, edge, s_title_cursor);
+}
+
+static void on_card_line(CPUState* cpu) {
+    if (!on_title()) { g_mp_api->base(cpu); return; }
+    cpu->v0 = 0;
+}
+
+static void on_title_sprite(CPUState* cpu) {
+    if (on_title()) {
+        const uint32_t id = cpu->a2 & 0xFFu;
+        const int choice = psx_mod_read_word(SPYRO_MP_TITLE_PHASE) == 2 &&
+                           psx_mod_read_word(SPYRO_MP_TITLE_PHASE + 4) == 4;
+        if (id == SPR_ACCESSING || (choice && (id == SPR_SELECT || id == SPR_SLOT1 || id == SPR_SLOT2))) {
+            cpu->v0 = 0;
+            return;
+        }
+        /* While an entry has the cursor, neither New Game nor Load Game is lit. */
+        if (s_title_cursor != TITLE_ROW && (cpu->ra == TITLE_RA_NEW_GAME || cpu->ra == TITLE_RA_LOAD_GAME))
+            cpu->a3 = 0;
+    }
+    g_mp_api->base(cpu);
+}
+
+/* The entries' labels, centred at the bottom of the screen under Spyro, in
+ * the game's gold letters; the one with the cursor blinks like the game's
+ * own highlight (lit 11 of 16 frames). While the card steps run after
+ * Press Start, LOADING fills the empty box instead. */
+static void draw_title_entries(const openpete_present_ctx_t* ctx) {
+    /* Present context: no guest reads; the tick left what is needed. */
+    if (s_title_loading) {
+        /* Centred in the box: the game's letters run ~0.74 cap wide. */
+        const float cap = 0.050f, w = 0.74f * cap * 7.0f;
+        g_mp_api->draw_text(ctx->aspect * 0.5f - w * 0.5f, 0.153f, cap, 0xA09020u, "LOADING");
+        return;
+    }
+    if (!s_title_row_shown) return;
+    static const char* const label[2] = { "ROOM SETUP", "SETTINGS" };
+    const float cap = 0.040f;
+    const int lit = s_title_blink_lit;
+    for (int i = 0; i < 2; ++i) {
+        const int on = s_title_cursor == i + 1;
+        const float w = 0.62f * cap * (float)strlen(label[i]);
+        g_mp_api->draw_text(ctx->aspect * 0.5f - w * 0.5f, 0.880f + 0.058f * (float)i, cap,
+                            on && lit ? 0xA09020u : 0x605010u, label[i]);
+    }
 }
 
 /* ---- once a tick --------------------------------------------------------- */
 
 static void collect_ghosts(const SpyroMpSnapshot* me, uint32_t state, uint32_t level) {
     s_draw_count = 0;
-    if (state != 0 || level == 0) return;
+    if (state != 0 || level == 0) { s_tag_count = 0; return; }
 
     static SpyroMpPeer peers[SPYRO_MP_MAX_PLAYERS];
     const int n = spyro_mp_net_peers(peers, SPYRO_MP_MAX_PLAYERS);
@@ -251,6 +477,24 @@ static void on_update(CPUState* cpu) {
     spyro_mp_net_publish(&me);
     collect_ghosts(&me, state, level);
     spyro_mp_world_tick();
+    poll_settings();
+    {   /* Room Setup's status line, twice a second */
+        static unsigned n;
+        if ((n++ % 15u) == 0u) {
+            char st[128];
+            spyro_mp_net_status(st, sizeof st);
+            g_mp_api->ui_status(g_self, "Session: %s", st);
+            /* Each change of the session state (room open, key in use,
+             * joined, a player in or out, the host lost) is shown on
+             * screen and logged: the player has no other way to see it. */
+            static char last[128];
+            if (strcmp(st, last) != 0 && strcmp(st, "starting") != 0 && strcmp(st, "restarting") != 0) {
+                snprintf(last, sizeof last, "%s", st);
+                g_mp_api->log(g_self, OP_MOD_LOG_INFO, "session: %s", st);
+                if (strcmp(st, "off") != 0) g_mp_api->notify(g_self, "session", 6000u, "ONLINE: %s", st);
+            }
+        }
+    }
 }
 
 /* The game is quitting, or the mod reloads after its settings were applied:
@@ -260,31 +504,60 @@ static void on_shutdown(void) {
     spyro_mp_net_card_tick();
 }
 
-/* Room Setup: the [[config]] rows of mod.toml, edited in the Mods tab. */
-static void read_settings(void) {
+/* Room Setup: the [[config]] rows of mod.toml, written by the in-game
+ * Room Setup page. Returns 1 when they differ from the last read. */
+static int read_settings(int polling) {
     char mode[16], name[SPYRO_MP_NAME_LEN], room[64], address[128];
-    g_mp_api->config_str(g_self, "session.mode", "off", mode, sizeof mode);
+    /* A poll needs the mode key present: a missing file or a refused read
+     * gives defaults, which must not restart a running session. */
+    if (!g_mp_api->config_str(g_self, "session.mode", "off", mode, sizeof mode) && polling) return 0;
     g_mp_api->config_str(g_self, "session.name", "Spyro", name, sizeof name);
     g_mp_api->config_str(g_self, "session.room", "", room, sizeof room);
     g_mp_api->config_str(g_self, "direct.address", "127.0.0.1", address, sizeof address);
     const int port = (int)g_mp_api->config_int(g_self, "direct.port", 27542);
     const int max_players = (int)g_mp_api->config_int(g_self, "session.max_players", 8);
+    static char last[320];
+    char sig[320];
+    snprintf(sig, sizeof sig, "%s|%s|%s|%s|%d|%d", mode, name, room, address, port, max_players);
+    if (strcmp(sig, last) == 0) return 0;
+    snprintf(last, sizeof last, "%s", sig);
     spyro_mp_net_configure(mode, name, room, address, port, max_players);
+    return 1;
+}
+
+/* Apply on the Room Setup page rewrites config.toml and the engine re-reads
+ * it, but it reloads only mods built from source: this prebuilt mod is not
+ * entered again. So the settings are polled here and a change restarts the
+ * session on them. */
+static void poll_settings(void) {
+    static unsigned n;
+    if ((n++ % 30u) != 0u) return;
+    if (read_settings(1)) {
+        g_mp_api->log(g_self, OP_MOD_LOG_INFO, "room settings changed: restarting the session");
+        spyro_mp_net_restart();
+    }
 }
 
 int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
     g_mp_api = api;
     g_self = self;
-    if (api->api_version < 14u) {
-        api->log(self, OP_MOD_LOG_ERROR, "needs mod api 14 (memory cards); this engine has %u", api->api_version);
+    if (api->api_version < 15u) {
+        api->log(self, OP_MOD_LOG_ERROR, "needs mod api 15 (memory cards, menu pages); this engine has %u", api->api_version);
         return 1;
     }
     const char* e = getenv("SPYRO_MP_FAKE");
     s_fake_dx = e && *e ? atoi(e) : 0;
     if (api->override_addr(self, SPYRO_MP_UPDATE, on_update) != 0) return 2;
     if (api->override_addr(self, SPYRO_MP_DRAW_SPYRO, on_draw_spyro) != 0) return 3;
+    if (api->override_addr(self, SPYRO_MP_READ_PAD, on_read_pad) != 0) return 4;
+    if (api->override_ovl(self, TITLE_OVERLAY, TITLE_CARD_LINE, on_card_line) != 0) return 5;
+    if (api->override_ovl(self, TITLE_OVERLAY, TITLE_SPRITE, on_title_sprite) != 0) return 6;
     api->register_shutdown_hook(self, on_shutdown);
-    read_settings();
+    api->register_present_hook(self, on_present);
+    void* view = NULL;
+    s_sparx_array = api->guest_alloc(self, (SPYRO_MP_MAX_PLAYERS + 1u) * SPYRO_MP_SPARX, 8u, 0u, &view);
+    if (!s_sparx_array) api->log(self, OP_MOD_LOG_WARN, "no guest memory for the remote Sparx; they are not drawn");
+    read_settings(0);
     spyro_mp_net_start();
     return 0;
 }

@@ -32,7 +32,7 @@
 
 namespace {
 
-constexpr const char* kText = "OPENPETE";
+constexpr const char* kText = "SPYROMP 2";
 constexpr int kMaxVerts = 8192;
 constexpr int kMaxGlyphs = 16;
 

@@ -275,7 +275,7 @@ const openpete_game_build_t* openpete_game_pick(int argc, char** argv, int* exit
         /* A launch with no arguments (a double-click) fails only on the
          * config file or the environment; only it shows the box. */
         openpete_fatal_set_interactive(!neutral.headless && argc <= 1);
-        openpete_fatal_message(OP_E_CONFIG, "OpenPete could not start",
+        openpete_fatal_message(OP_E_CONFIG, "SpyroMP 2 could not start",
                                "A setting in openpete.toml (or an OPENPETE_ "
                                "environment variable) was not accepted.");
         *exit_code = rc;
@@ -299,9 +299,9 @@ const openpete_game_build_t* openpete_game_pick(int argc, char** argv, int* exit
     openpete_launcher_begin(neutral_desc(), &neutral, !neutral.headless);
     if (const int lock = openpete_launcher_lock(); lock != 0) {
         if (lock == -1) {
-            OPL_ERROR_F("launcher", "%s", "another OpenPete is preparing a game: the library is "
+            OPL_ERROR_F("launcher", "%s", "another SpyroMP 2 is preparing a game: the library is "
                         "locked by another process; nothing was done");
-            std::fprintf(stderr, "openpete: another OpenPete is preparing a game; try again "
+            std::fprintf(stderr, "openpete: another SpyroMP 2 is preparing a game; try again "
                                  "when it has started\n");
         } else {
             OPL_ERROR_F("launcher", "%s", "the library lock file cannot be taken (the reason is logged "
@@ -309,7 +309,7 @@ const openpete_game_build_t* openpete_game_pick(int argc, char** argv, int* exit
             std::fprintf(stderr, "openpete: the library folder cannot be locked; see the log\n");
         }
         /* Windowed, the refusal shows on the game page until the next command. */
-        (void)openpete_launcher_refuse(lock == -1 ? "Another OpenPete is preparing a game.\nTry again when it has "
+        (void)openpete_launcher_refuse(lock == -1 ? "Another SpyroMP 2 is preparing a game.\nTry again when it has "
                                                     "started."
                                                   : "The library folder cannot be locked.\nThe log file names "
                                                     "the reason.");

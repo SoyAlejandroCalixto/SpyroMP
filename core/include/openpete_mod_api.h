@@ -781,7 +781,7 @@ typedef struct openpete_mod_cam_pose {
 typedef void (*openpete_mod_host_fn)(openpete_mod_t* self);
 
 /** @brief The api version this header describes. */
-#define OPENPETE_MOD_API_VERSION 14u
+#define OPENPETE_MOD_API_VERSION 15u
 
 /**
  * @brief Return value of an api entry whose surface the running game does not serve.
@@ -2332,6 +2332,45 @@ typedef struct openpete_mod_api {
      * @since api 14
      */
     int (*card_bind)(openpete_mod_t* self, int slot, const char* path, const uint8_t* image);
+    /**
+     * @brief Open the settings menu on a page: "settings" or "room" (Room Setup).
+     *
+     * The menu opens at the host loop's next poll. Legal from any context.
+     * @return 0, or -1 for an unknown page.
+     * @since api 15
+     */
+    int (*menu_open)(openpete_mod_t* self, const char* page);
+    /**
+     * @brief Press and hold released buttons of player 1's pad for the next ticks.
+     *
+     * Bits are the PSX pad word's positions (pad_read's `buttons`), active
+     * high: `press` is held down and `block` held up on top of the real
+     * pad, at the latches of the next `ticks` ticks (the first is the next
+     * tick's), so the game reads them as real input, edges included. A
+     * button in both is pressed. A call replaces the previous one; 0 masks
+     * or 0 ticks cancel. pad_read reports the pad as the game reads it,
+     * filter included; pad_unfiltered the player's own buttons. Sim
+     * thread (tick context).
+     * @return 0.
+     * @since api 15
+     */
+    int (*pad_filter)(openpete_mod_t* self, uint32_t press, uint32_t block, uint32_t ticks);
+    /**
+     * @brief Player 1's buttons this tick before pad_filter: the PSX pad word, 1 = released.
+     * Sim thread (tick context).
+     * @since api 15
+     */
+    uint32_t (*pad_unfiltered)(openpete_mod_t* self);
+    /**
+     * @brief Make the game's moby cull add to this frame's draw list instead of replacing it.
+     *
+     * Set it to 1 around a cull and draw pass the mod runs itself (extra
+     * mobys of its own), then back to 0: the native renderer then draws
+     * them together with the level's. Tick context.
+     * @return 0.
+     * @since api 15
+     */
+    int (*moby_cull_append)(openpete_mod_t* self, int on);
     /** @} */
 } openpete_mod_api_t;
 

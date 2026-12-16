@@ -387,7 +387,7 @@ float fb_origin_step(float density) {
  * (launcher_sky_title_at).
  * @param f The frame mapping. */
 void draw_title(const Frame& f) {
-    static const char kTitle[] = "OPENPETE";
+    static const char kTitle[] = "SPYROMP 2";
     float r[4];
     const ImVec2 disp = ImGui::GetIO().DisplaySize;
     if (launcher_title_drawn(r)) {
@@ -914,7 +914,7 @@ int launcher_open(const openpete_options_t* opts, int continues) {
         if (design) launcher_design_scale(&w, &h);
         launcher_window_fit(opts, &w, &h, &open);
     }
-    if (openpete_native_launcher_open(opts, w, h, open, "OpenPete") != 0) {
+    if (openpete_native_launcher_open(opts, w, h, open, "SpyroMP 2") != 0) {
         open_failed(openpete_native_launcher_error(), continues);
         return -1;
     }
@@ -2108,17 +2108,17 @@ int openpete_launcher_resolve(openpete_options_t* opts, char* module_path,
         return OPENPETE_EXIT_OK;
     }
     if (rc == LAUNCHER_LIB_REFUSED) {
-        openpete_fatal_message(OP_E_INGEST, "OpenPete could not start",
+        openpete_fatal_message(OP_E_INGEST, "SpyroMP 2 could not start",
                                "The disc image was not added to the game library.");
         return OPENPETE_EXIT_SETUP_ERROR;
     }
     if (rc == LAUNCHER_LIB_BUILD_FAILED) {
-        openpete_fatal_message(OP_E_MODULE, "OpenPete could not start",
+        openpete_fatal_message(OP_E_MODULE, "SpyroMP 2 could not start",
                                "The game code could not be built from the disc.");
         return OPENPETE_EXIT_SETUP_ERROR;
     }
     if (rc != 0) {
-        openpete_fatal_message(OP_E_LIBRARY, "OpenPete could not start",
+        openpete_fatal_message(OP_E_LIBRARY, "SpyroMP 2 could not start",
                                "The game library could not be read.");
         return 1;
     }
@@ -2152,7 +2152,7 @@ int openpete_launcher_resolve(openpete_options_t* opts, char* module_path,
     }
     opts->ingest_path = dropped;
     if (library_resolve(opts, module_path, module_cap) != 0) {
-        openpete_fatal_message(OP_E_INGEST, "OpenPete could not start",
+        openpete_fatal_message(OP_E_INGEST, "SpyroMP 2 could not start",
                                "The disc image could not be added to the game library.");
         return 1;
     }
@@ -2283,7 +2283,7 @@ void openpete_launcher_close(void) {
 void openpete_launcher_vk_failure(const char* why, int continues) {
     const char* next = continues
         ? "The game starts on the OpenGL fallback display instead."
-        : "Install the latest driver for your graphics card. OpenPete will now close.";
+        : "Install the latest driver for your graphics card. SpyroMP 2 will now close.";
     OPL_ERROR_F("launcher", "no Vulkan device: %s; %s %s", why ? why : "",
                 continues ? "continuing on PsyCross's GL window" : "exiting",
                 openpete_error_ref(OP_E_VULKAN));
@@ -2303,10 +2303,10 @@ void openpete_launcher_vk_failure(const char* why, int continues) {
     }
     char text[1024];
     snprintf(text, sizeof text,
-             "OpenPete could not start Vulkan graphics.\n\n%s\n\n%s\n\nError %s, explained at:\n%s",
+             "SpyroMP 2 could not start Vulkan graphics.\n\n%s\n\n%s\n\nError %s, explained at:\n%s",
              why ? why : "", next, openpete_error_id(OP_E_VULKAN), openpete_error_url(OP_E_VULKAN));
     const bool shown = SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,
-                                                "OpenPete could not start graphics", text, nullptr);
+                                                "SpyroMP 2 could not start graphics", text, nullptr);
     OPL_INFO_F("launcher", "message box %s", shown ? "shown and dismissed" : "could not be shown");
 }
 

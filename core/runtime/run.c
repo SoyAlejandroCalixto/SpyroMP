@@ -589,6 +589,23 @@ static bool openpete_handle_event(SDL_Event* ev) {
      * it (see km_sdl_key_down in keymap_sdl.c). The window-close path above
      * quits regardless of any binding. */
     if (capture_owns_key_event(ev)) return false;
+    /* The settings menu's Room Setup page is typing: its keys go to it and
+     * nowhere else (no hotkey, no game key, no Escape dismiss). */
+    if (openpete_menu_text_editing()) {
+        if (ev->type == SDL_EVENT_TEXT_INPUT) {
+            for (const char* t = ev->text.text; t && *t; t++) (void)openpete_menu_text_event((unsigned char)*t);
+            return false;
+        }
+        if (ev->type == SDL_EVENT_KEY_DOWN && !ev->key.repeat) {
+            const SDL_Scancode sc = ev->key.scancode;
+            if (sc == SDL_SCANCODE_BACKSPACE) (void)openpete_menu_text_event('\b');   // host-control: direct text typing
+            else if (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER) (void)openpete_menu_text_event('\r');
+            else if (sc == SDL_SCANCODE_ESCAPE) (void)openpete_menu_text_event(27);
+            openpete_keymap_consume_key(sc);
+            return false;
+        }
+        if (ev->type == SDL_EVENT_KEY_DOWN) return false;   /* a held key's repeats */
+    }
     if (ev->type == SDL_EVENT_KEY_DOWN) {
         const bool esc = (ev->key.scancode == SDL_SCANCODE_ESCAPE);
 
@@ -1939,7 +1956,7 @@ static int run_host_init(const openpete_options_t* opts) {
     if (try_load_exe(opts, &bytes, &len) != 0) {
         OPL_ERROR_F("boot", "could not load PSX EXE (need --exe-path or --disc) %s",
                     openpete_error_ref(OP_E_DISC_READ));
-        openpete_fatal_message(OP_E_DISC_READ, "OpenPete could not start",
+        openpete_fatal_message(OP_E_DISC_READ, "SpyroMP 2 could not start",
                                "The game's program could not be read from the disc image.");
         return OPENPETE_EXIT_SETUP_ERROR;
     }
@@ -2088,7 +2105,7 @@ static int run_host_init(const openpete_options_t* opts) {
      * no explanation. */
     if (!psyx_ok) {
         log_psyx_init_failure(opts);
-        openpete_fatal_message(OP_E_DISPLAY, "OpenPete could not start graphics",
+        openpete_fatal_message(OP_E_DISPLAY, "SpyroMP 2 could not start graphics",
                                "No display could be opened.");
         return OPENPETE_EXIT_PANIC;
     }
@@ -2193,7 +2210,7 @@ static int run_host_init(const openpete_options_t* opts) {
     if (g_psyx_null_gpu && !openpete_native_render_enabled()) {
         OPL_ERROR_F("boot", "%s", "native renderer unavailable and PsyCross is "
                     "in null-GPU mode: no display path, stopping");
-        openpete_fatal_message(OP_E_VULKAN, "OpenPete could not start graphics",
+        openpete_fatal_message(OP_E_VULKAN, "SpyroMP 2 could not start graphics",
             "No usable Vulkan graphics device was found.\n\n"
             "Install the latest driver for your graphics card.\n"
             "To run without Vulkan, add renderer = \"psycross\" to openpete.toml.");
@@ -2605,7 +2622,7 @@ static int run_split_threaded(const openpete_options_t* opts) OP_REQUIRES(sim)
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
         OPL_ERROR_F("boot", "SDL_Init(video) failed: %s %s", SDL_GetError(),
                     openpete_error_ref(OP_E_DISPLAY));
-        openpete_fatal_message(OP_E_DISPLAY, "OpenPete could not start graphics",
+        openpete_fatal_message(OP_E_DISPLAY, "SpyroMP 2 could not start graphics",
                                "No display could be opened.");
         return OPENPETE_EXIT_SETUP_ERROR;
     }
@@ -2886,7 +2903,7 @@ static int run_on_sim(const openpete_options_t* opts) OP_REQUIRES(sim) {
     openpete_psx_install_crash_handler();
 
     if (!headless_video_setup(opts)) {
-        openpete_fatal_message(OP_E_DISPLAY, "OpenPete could not start graphics",
+        openpete_fatal_message(OP_E_DISPLAY, "SpyroMP 2 could not start graphics",
                                "No OpenGL context could be opened.");
         return OPENPETE_EXIT_PANIC;
     }

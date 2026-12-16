@@ -124,7 +124,7 @@ int openpete_disc_build_identify(const char* disc_path, openpete_disc_build_t* o
  *
  * Empty for a supported build under its own serial.
  * @param b The classification.
- * @param refused Nonzero ends the message with "OpenPete cannot start it."; zero with the expected crash.
+ * @param refused Nonzero ends the message with "SpyroMP 2 cannot start it."; zero with the expected crash.
  * @param out Receives the text, cut to fit.
  * @param cap Capacity of @p out. */
 void openpete_disc_build_message(const openpete_disc_build_t* b, int refused, char* out, size_t cap);

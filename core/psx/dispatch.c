@@ -599,7 +599,7 @@ static void openpete_hang_dump_and_exit(uint32_t trip_addr, uint32_t quanta,
     char msg[2600];
     snprintf(msg, sizeof msg, "The game stopped responding and was closed. "
              "Diagnostic files were written to %s and %s.", path, rampath);
-    openpete_fatal_message(OP_E_HANG, "OpenPete stopped responding", msg);
+    openpete_fatal_message(OP_E_HANG, "SpyroMP 2 stopped responding", msg);
     /* The registered flushes write what the exit would lose (the movie
      * being recorded, the bug-report bundle); their log lines precede the
      * sync below. */

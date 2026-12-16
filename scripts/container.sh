@@ -352,7 +352,7 @@ form_windows() {
     in_image "$MINGW_IMAGE" none "
         cmake --preset windows-mingw -B '$BUILD/windows-mingw' -DOPENPETE_GAMES=$game
         cmake --build '$BUILD/windows-mingw' -j $JOBS"
-    local exe="$BUILD/windows-mingw/openpete.exe"
+    local exe="$BUILD/windows-mingw/SpyroMP2.exe"
     [[ -f "$exe" ]] || fail "no $exe"
     local dlls bad=() d ok pat
     dlls="$(in_image "$MINGW_IMAGE" none "x86_64-w64-mingw32-objdump -p '$exe' | sed -n 's/^[[:space:]]*DLL Name: //p'")"

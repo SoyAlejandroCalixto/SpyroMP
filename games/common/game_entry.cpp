@@ -194,6 +194,9 @@ int main(int argc, char** argv) {
     if (const int rrc = openpete_bugreport_replay_prepare(&argc, &argv)) return rrc;
     if (const int src = openpete_paths_sandbox_guard(argc, argv)) return src;
     const openpete_game_build_t* b = openpete_game_build_named(argc, argv);
+    /* SpyroMP 2 links one game and has no launcher yet: run it, and let the
+     * entry find the disc (game_main.cpp, find_disc_beside_exe). */
+    if (!b && openpete_game_build_count == 1) b = openpete_game_builds[0];
     if (!b) {
         int rc = 0;
         b = openpete_game_pick(argc, argv, &rc);

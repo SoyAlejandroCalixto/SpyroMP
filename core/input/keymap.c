@@ -2795,7 +2795,19 @@ static void km_cap_commit(void) {
     e.action = s_cap_action;
     km_source_t cand = s_cap_cand;
     if (s_cap_hold) cand.hold = 1;
-    (void)km_commit(s_cap_action, s_cap_slot, cand, &e);
+    int slot = s_cap_slot;
+    /* An add to a pad action that takes one key and one controller input
+     * replaces the source of the same kind, if it has one: the settings
+     * menu's Controls page rebinds a button by pressing any key or pad
+     * button, without saying first which of the two it changes. */
+    if (slot < 0 && openpete_keymap_pad_shape(s_cap_action) == KM_PADSHAPE_KEY_AND_PAD) {
+        const int pad = cand.kind == KM_SRC_PADBTN || cand.kind == KM_SRC_PADAXIS;
+        for (int i = 0; i < g_bind[s_cap_action].n; i++) {
+            const int k = g_bind[s_cap_action].src[i].kind;
+            if (pad ? (k == KM_SRC_PADBTN || k == KM_SRC_PADAXIS) : k == cand.kind) { slot = i; break; }
+        }
+    }
+    (void)km_commit(s_cap_action, slot, cand, &e);
     km_cap_end(&e);
 }
 

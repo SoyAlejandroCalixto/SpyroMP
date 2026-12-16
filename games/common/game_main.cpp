@@ -30,6 +30,7 @@
 #include "recomp_attach.h"
 #include "renderer/orchestrator.h"   /* game_interp_register, game_reextract_init */
 
+#include <SDL3/SDL.h>   /* SDL_GlobDirectory: the disc beside the executable */
 #include <cstdio>
 #include <string>
 
@@ -40,7 +41,7 @@
  * @param why What failed, as a sentence for the player.
  * @return rc. */
 static int fatal_start(int rc, openpete_error_t err, const char* why) {
-    openpete_fatal_message(err, "OpenPete could not start", why);
+    openpete_fatal_message(err, "SpyroMP 2 could not start", why);
     return rc;
 }
 
@@ -196,10 +197,41 @@ static int batch_disc_mode(int argc, char** argv, openpete_options_t* neutral) {
  * @param id Receives the identification.
  * @param exit_now Set to 1 when the run ends in the launcher (the player quit).
  * @return OPENPETE_EXIT_OK, or the exit code after the player was told. */
+/** @brief SpyroMP 2 has no launcher yet: name the disc image found beside the executable, if any.
+ *
+ * Looks for a .cue in the executable's directory, then in its disc/ folder.
+ * @param neutral The game-neutral options; receives the disc when none was named.
+ * @return 1 when a disc was found or already named. */
+static int find_disc_beside_exe(openpete_options_t* neutral) {
+    if (neutral->disc_path || neutral->exe_path || neutral->ingest_path) return 1;
+    static std::string found;
+    char dir[4096];
+    if (openpete_exe_dir(dir, sizeof dir) != 0) return 0;
+    const std::string dirs[2] = { std::string(dir), std::string(dir) + "/disc" };
+    for (const std::string& d : dirs) {
+        int count = 0;
+        char** names = SDL_GlobDirectory(d.c_str(), "*.cue", SDL_GLOB_CASEINSENSITIVE, &count);
+        if (names && count > 0) found = d + "/" + names[0];
+        SDL_free(names);
+        if (!found.empty()) {
+            neutral->disc_path = found.c_str();
+            OPL_INFO_F("launcher", "disc beside the executable: %s", found.c_str());
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int launcher_identify(openpete_options_t* neutral, char* module_path,
                              size_t module_cap, openpete_ident_t* id, int* exit_now) {
-    openpete_launcher_begin(launcher_game_desc(), neutral, !neutral->headless);
+    /* No launcher screens: the disc beside the executable, else the library's. */
+    const int beside = find_disc_beside_exe(neutral);
+    openpete_launcher_begin(launcher_game_desc(), neutral, 0);
     int rc = openpete_launcher_resolve(neutral, module_path, module_cap, exit_now);
+    if (!beside && (rc != OPENPETE_EXIT_OK || !neutral->disc_path) && !*exit_now)
+        return fatal_start(rc != OPENPETE_EXIT_OK ? rc : 1, OP_E_INGEST,
+                           "No game disc found.\n\nPut your own copy of Spyro 2: Ripto's Rage! (NTSC-U, SCUS-94425) "
+                           "as a .cue and .bin next to SpyroMP2.exe, or in a folder named disc beside it.");
     if (rc != OPENPETE_EXIT_OK || *exit_now) return rc;
     rc = identify(neutral, openpete_launcher_selected_game(), id);
     if (rc == OPENPETE_EXIT_OK) rc = openpete_identify_require_linked(id, game_get_id());

@@ -655,7 +655,8 @@ void openpete_devui_pump_text_input(void)
     SDL_SetAtomicInt(&s_have_kb, SDL_HasKeyboard() ? 1 : 0);
     SDL_SetAtomicInt(&s_have_osk, SDL_HasScreenKeyboardSupport() ? 1 : 0);
     SDL_SetAtomicInt(&s_osk_shown, SDL_ScreenKeyboardShown(s_win) ? 1 : 0);
-    const bool want = openpete_devui_wants_text_input() != 0;
+    /* The settings menu's Room Setup page types text too (openpete_menu.h). */
+    const bool want = openpete_devui_wants_text_input() != 0 || openpete_menu_text_editing() != 0;
     if (want == s_text_active) return;
     if (want) SDL_StartTextInput(s_win);
     else      SDL_StopTextInput(s_win);
@@ -3561,7 +3562,7 @@ static void draw_panel(void)
      * whole would undo a close the host loop or the pump applied while
      * this frame was being recorded. */
     bool open = true;
-    if (!ImGui::Begin("openpete config", &open)) {
+    if (!ImGui::Begin("SpyroMP 2 config", &open)) {
         ImGui::End();
         draw_capture_prompt();
         if (!open) s_open = false;

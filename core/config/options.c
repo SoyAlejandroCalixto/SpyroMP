@@ -909,7 +909,7 @@ static void print_help(const char* display_name, const char* argv0,
                          : default_renderer == OPENPETE_RENDERER_PSYCROSS ? "psycross"
                          : "";
     fprintf(stderr,
-        "OpenPete %s\n"
+        "SpyroMP 2 %s\n"
         "Usage: %s [options] [DISC-IMAGE]\n"
         "  A bare path to a disc image means --ingest, so opening a disc image from a\n"
         "  file manager or dragging it onto the program just works. The image is a .cue,\n"
@@ -946,7 +946,7 @@ static void print_help(const char* display_name, const char* argv0,
 
 void openpete_options_init(openpete_options_t* opts) {
     memset(opts, 0, sizeof(*opts));
-    opts->display_name        = "OpenPete";
+    opts->display_name        = "SpyroMP 2";
     opts->screenshot_frame_count = 0;
     opts->screenshot_ticks_keyed = false;
     opts->screenshot_output      = "./screenshot.png";

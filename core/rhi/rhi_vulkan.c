@@ -1358,7 +1358,7 @@ static bool want_validation_layer(void)
  * @param dev Device whose headless flag is read and whose instance and
  *            debug messenger are written.
  * @param app_name Application name for VkApplicationInfo; NULL selects
- *                 "openpete".
+ *                 "SpyroMP 2".
  * @return true on success; false when SDL cannot report its extensions,
  *         the extension name list cannot be allocated or vkCreateInstance
  *         fails. */
@@ -1394,7 +1394,7 @@ static bool create_instance(rhi_device *dev, const char *app_name)
 
     VkApplicationInfo app = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = app_name ? app_name : "openpete",
+        .pApplicationName = app_name ? app_name : "SpyroMP 2",
         .applicationVersion = VK_MAKE_VERSION(0, 1, 0),
         .pEngineName = "openpete-rhi",
         .engineVersion = VK_MAKE_VERSION(0, 1, 0),

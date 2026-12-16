@@ -2,6 +2,7 @@
 // final yields, the active quick-save slot, the --state-stress harnesses and
 // the rewind driver.
 
+#include "openpete_state_keys.h"
 #include "host_state_ops.h"
 #include "openpete_env_rows.h"
 #include "host_control.h"
@@ -287,6 +288,15 @@ int state_ops_drain(void) OP_REQUIRES(sim) {
     return 1;
 }
 
+static SDL_AtomicInt s_state_keys_on;   /* openpete_state_keys.h; 0 = off */
+
+int openpete_dev_state_keys_enabled(void) { return SDL_GetAtomicInt(&s_state_keys_on); }
+
+void openpete_dev_state_keys_set(int on) {
+    SDL_SetAtomicInt(&s_state_keys_on, on != 0);
+    OPL_INFO_F("savestate", "save-state keys %s", on ? "on" : "off");
+}
+
 void state_ops_collect(const openpete_options_t* opts) OP_REQUIRES(sim) {
     static bool sched_saved = false, sched_loaded = false;
     s_bug_opts = opts;
@@ -296,9 +306,10 @@ void state_ops_collect(const openpete_options_t* opts) OP_REQUIRES(sim) {
     const int req = SDL_SetAtomicInt(&s_state_slot_req, 0);
     /* The save and load keys default to the number row. The slot is the one
      * the dev overlay shares. */
-    if (hc_edge(OPK_STATE_SAVE, HC_GATE_MENU) || (req & STATE_REQ_SAVE))
+    const int keys = openpete_dev_state_keys_enabled();
+    if ((hc_edge(OPK_STATE_SAVE, HC_GATE_MENU) && keys) || (req & STATE_REQ_SAVE))
         state_op_push(STATE_OP_SAVE_SLOT, slot, NULL);
-    if (hc_edge(OPK_STATE_LOAD, HC_GATE_MENU) || (req & STATE_REQ_LOAD))
+    if ((hc_edge(OPK_STATE_LOAD, HC_GATE_MENU) && keys) || (req & STATE_REQ_LOAD))
         state_op_push(STATE_OP_LOAD_SLOT, slot, NULL);
     const int key = (int)openpete_feed_key_now();
     if (!sched_saved && opts->state_save_on_frame >= 0 && key >= opts->state_save_on_frame) {
@@ -312,7 +323,7 @@ void state_ops_collect(const openpete_options_t* opts) OP_REQUIRES(sim) {
         else
             state_op_push(STATE_OP_LOAD_FILE, 0, opts->state_load_input);
     }
-    if (hc_edge(OPK_STATE_CYCLE, HC_GATE_MENU))
+    if (hc_edge(OPK_STATE_CYCLE, HC_GATE_MENU) && keys)
         openpete_state_set_active_slot((slot + 1u) % OPENPETE_STATE_NUM_SLOTS);
     static bool announced_once = false;
     if (SDL_SetAtomicInt(&s_state_slot_announce, 0)) {
@@ -576,6 +587,7 @@ static bool rewind_mods_allow(void) {
     static bool hinted = false;
     const char* offender = NULL;
     if (openpete_mods_state_safe(&offender)) return true;
+    if (openpete_dev_state_keys_enabled()) return true;   /* the tester turned save states on */
     if (!hinted) {
         hinted = true;
         OPL_WARN_F("rewind", "refused: mod \"%s\" declares no state posture (add state = \"none\" "

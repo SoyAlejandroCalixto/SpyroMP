@@ -242,6 +242,29 @@ void openpete_menu_activate(void);
  * image. */
 void openpete_menu_tick(void);
 
+/* Pages of the menu: the settings list, Room Setup (the online mod's
+ * session settings, opened from the title screen), Controls (the PSX
+ * buttons' keys) and Advanced (free camera, save states, dev overlay). */
+enum { MENU_PAGE_SETTINGS = 0, MENU_PAGE_ROOM = 1, MENU_PAGE_CONTROLS = 2, MENU_PAGE_ADVANCED = 3,
+       MENU_PAGE_VISUAL = 4, MENU_PAGE_PREFS = 5 };
+
+/** @brief Open the menu on a page (MENU_PAGE_SETTINGS or MENU_PAGE_ROOM), closing it first if open. Host loop. */
+void openpete_menu_open_page(int page);
+
+/** @brief Ask the host loop to open the menu on a page; any thread (a mod's tick). */
+void openpete_menu_request_page(int page);
+
+/** @brief Open the page a request named, if any; host loop (host_hotkeys.c).
+ * @return 1 when a page was opened. */
+int  openpete_menu_take_page_request(void);
+
+/** @brief Report whether a text row of the Room Setup page is being typed (the pump then starts text input). */
+int  openpete_menu_text_editing(void);
+
+/** @brief Pass one typed character to the text row being typed: a letter, digit, '.', '-', '\b' (erase), '\r' (keep) or 27 (drop). Pump thread.
+ * @return 1 when the menu took it, 0 when no text row is being typed. */
+int  openpete_menu_text_event(int ch);
+
 /** @brief Do nothing; an empty entry point with no caller.
  *
  * The native renderer draws the panel (draw_menu_overlay) and the glyph

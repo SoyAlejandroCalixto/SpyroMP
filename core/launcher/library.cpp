@@ -433,7 +433,7 @@ bool identify(const char* given, const fs::path& bin) {
         disc_image_close(img);
     } else {
         refuse(given, OP_E_DISC_READ, true, "the image cannot be read as a raw disc image of 2352-byte sectors",
-               file + " is not a disc image OpenPete can read.\nMake a raw .bin and .cue of the disc and open the .cue.");
+               file + " is not a disc image SpyroMP 2 can read.\nMake a raw .bin and .cue of the disc and open the .cue.");
         return false;
     }
     char serial[32] = {};
@@ -457,7 +457,7 @@ bool identify(const char* given, const fs::path& bin) {
         refuse(given, OP_E_WRONG_DISC, true,
                std::string("serial ") + serial + " is " + game +
                    (g ? ", whose first-boot inputs this package does not stage" : ", which this executable does not run"),
-               file + " (serial " + serial + ") is " + name + ",\nwhich this OpenPete package does not include.");
+               file + " (serial " + serial + ") is " + name + ",\nwhich this SpyroMP 2 package does not include.");
         return false;
     }
     if (const fs::path held = held_entry_of(game); !held.empty()) {
@@ -569,7 +569,7 @@ bool ingest(const char* given, fs::path& entry, bool& added) {
 void note_original_redundant(const Meta& m) {
     std::fprintf(stderr,
         "[library] your original %s is no longer needed - the copy "
-        "in your library is what OpenPete uses from now on\n",
+        "in your library is what SpyroMP 2 uses from now on\n",
         m.source.c_str());
 }
 

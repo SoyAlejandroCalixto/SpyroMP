@@ -15,17 +15,26 @@ it is). With llvm-mingw on `PATH`:
 mods/spyro-mp/build.sh <build>/sdk <game dir>/mods
 ```
 
-`<build>/sdk` is the SDK the engine build stages beside `openpete.exe`; the
+`<build>/sdk` is the SDK the engine build stages beside `SpyroMP2.exe`; the
 script writes the DLL and `mod.toml` into `<game dir>/mods/spyro-mp/`. Add
-`spyro-mp` to `mods/enabled.txt`. The mod needs mod API 14 (the memory card
-entries `card_image_copy` and `card_bind`).
+`spyro-mp` to `mods/enabled.txt`. The mod needs mod API 15: the memory card
+entries (`card_image_copy`, `card_bind`), the menu pages (`menu_open`), the
+pad filter (`pad_filter`, `pad_unfiltered`) and `moby_cull_append`, which
+lets the remote Sparx join the frame's moby list.
+
+## Title screen
+
+After Start, the memory card choice is skipped: card 1 is used without a
+press. Under New Game and Load Game the title shows ROOM SETUP and SETTINGS;
+down and cross open the settings menu on that page.
 
 ## Room Setup
 
-The Mods tab of the overlay (M) shows the mod's settings: mode (off, host,
-join), player name, room key, max players, and the host address and UDP port
-for a direct connection. Apply reloads the mod, which closes the session and
-starts the new one. Environment variables override the settings for one run:
+The ROOM SETUP page of the settings menu shows the mod's settings: mode (off,
+host, join), player name, room key, max players and the host address for a
+direct connection. Text rows are typed after Enter or cross. Apply saves them;
+the mod reloads, which closes the session and starts the new one. The Mods tab
+of the overlay (M) shows the same settings and the UDP port. Environment variables override the settings for one run:
 `SPYRO_MP_MODE`, `SPYRO_MP_NAME`, `SPYRO_MP_ROOM`, `SPYRO_MP_ADDR`,
 `SPYRO_MP_PORT`, `SPYRO_MP_MAX`.
 

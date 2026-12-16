@@ -24,8 +24,12 @@
 #include "no_lod.h"         /* openpete_no_lod_wanted, openpete_fog_mode_pinned */
 #include "openpete_host_input.h"     /* the published mouse snapshot */
 #include "openpete_host_mouse.h"     /* totals, ownership, probe */
-#include "openpete_devui.h"          /* ADVANCED opens the overlay */
+#include "openpete_devui.h"
+#include "openpete_keymap.h"         /* CONTROLS: the pad actions' sources */
+#include "openpete_rebind.h"         /* CONTROLS: capture, remove, restore */
+#include "openpete_state_keys.h"     /* ADVANCED: the save-state keys switch */
 
+#include <SDL3/SDL.h>               /* the typed-text spinlock */
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -34,18 +38,19 @@
 /* --- rows ---------------------------------------------------------------- */
 enum { ROW_DISPLAY, ROW_ASPECT, ROW_FPS, ROW_FOV, ROW_SHOWFPS, ROW_VSYNC, ROW_SSAA,
        ROW_WOBBLE, ROW_PIXEL, ROW_TEXMAP, ROW_DITHER, ROW_LOD, ROW_FOG,
-       ROW_FREECAM, ROW_ADVANCED, ROW_QUIT,
+       ROW_VISUAL, ROW_PREFS, ROW_CONTROLS, ROW_ADVANCED, ROW_QUIT,
        ROW_COUNT,
        /* MODSEL/MODEN are parked past ROW_COUNT: hidden from display +
         * navigation, but their plumbing stays live and compiled - the case
         * labels below and the mod enumeration. Move a row back before
-        * ROW_COUNT (and restore its ROW_LABEL entry) to re-show it. */
-       ROW_MODSEL, ROW_MODEN };
+        * ROW_COUNT (and restore its ROW_LABEL entry) to re-show it.
+        * FREECAM is parked too: the ADVANCED page shows it. */
+       ROW_MODSEL, ROW_MODEN, ROW_FREECAM };
 
 static const char* const ROW_LABEL[ROW_COUNT] = {
-    "DISPLAY", "ASPECT", "FPS", "FOV", "SHOW FPS", "VSYNC", "SSAA", "WOBBLE",
-    "PIXELATION", "TEXTURES", "DITHER", "LOD", "FOG", "FREECAM",
-    "ADVANCED", "EXIT GAME",
+    "DISPLAY", "ASPECT", "FPS LIMIT", "FOV", "SHOW FPS", "VSYNC", "SSAA", "WOBBLE",
+    "PIXELATION", "TEXTURES", "DITHER", "LOD", "FOG", "VISUAL", "PREFERENCES",
+    "CONTROLS", "ADVANCED", "EXIT GAME",
 };
 
 
@@ -61,7 +66,7 @@ static const char* const ROW_LABEL[ROW_COUNT] = {
  * the row should see one toast repaint, not two stack. Indexed by row through ROW_MODEN, the parked rows included; the
  * surface dump reads it through openpete_menu_surface_row. */
 static const struct { const char* id; const char* knob; const char* hint; int persist; }
-ROW_SURFACE[ROW_MODEN + 1] = {
+ROW_SURFACE[ROW_FREECAM + 1] = {
     [ROW_DISPLAY] = { "menu.display",    "fullscreen",       "WINDOW OR FULLSCREEN",                    1 },
     [ROW_ASPECT]  = { "menu.aspect",     "aspect",           "WIDTH TO HEIGHT OF THE PICTURE",          1 },
     [ROW_FPS]     = { "menu.fps",        "render_fps",       "PICTURES DRAWN PER SECOND",               1 },
@@ -75,17 +80,20 @@ ROW_SURFACE[ROW_MODEN + 1] = {
     [ROW_DITHER]  = { "menu.dither",     "dither",           "PSX 15 BIT COLOUR AND DITHER",            1 },
     [ROW_LOD]     = { "menu.lod",        "lod",              "ORIGINAL OR FULL DETAIL AT ANY DISTANCE", 1 },
     [ROW_FOG]     = { "menu.fog",        "fog",              "DISTANCE FOG",                            1 },
-    [ROW_FREECAM] = { "menu.freecam",    "freecam",          "FLY THE CAMERA FREELY",                   0 },
-    [ROW_ADVANCED] = { "menu.advanced",  NULL,               "MORE SETTINGS AND CONTROLS",              0 },
+    [ROW_VISUAL]  = { "menu.visual",     NULL,               "PICTURE AND PSX LOOK",                    0 },
+    [ROW_PREFS]   = { "menu.prefs",      NULL,               "FPS LIMIT, FPS READOUT, FOV",             0 },
+    [ROW_CONTROLS] = { "menu.controls",  NULL,               "CHANGE KEYS AND BUTTONS",                 0 },
+    [ROW_ADVANCED] = { "menu.advanced",  NULL,               "SAVE STATES, FREE CAMERA",     0 },
     [ROW_QUIT]    = { "menu.quit",       NULL,               "QUIT THE GAME",                           0 },
     [ROW_COUNT]   = { NULL,              NULL,               NULL,                                      0 },
     [ROW_MODSEL]  = { "menu.modsel",     NULL,               "CHOOSE A MOD",                            0 },
     [ROW_MODEN]   = { "menu.moden",      NULL,               "TURN THE MOD ON OR OFF",                  0 },
+    [ROW_FREECAM] = { "menu.freecam",    "freecam",          "FLY THE CAMERA FREELY",                   0 },
 };
 
 int openpete_menu_surface_row(int i, openpete_menu_surface_t* out) {
     const int row = (i < ROW_COUNT) ? i : i + 1;   /* skip the ROW_COUNT gap */
-    if (i < 0 || row > ROW_MODEN) return -1;
+    if (i < 0 || row > ROW_FREECAM) return -1;
     out->id        = ROW_SURFACE[row].id;
     out->knob      = ROW_SURFACE[row].knob;
     out->hint      = ROW_SURFACE[row].hint;
@@ -319,6 +327,9 @@ static const char* value_str(int row, char* buf, int buflen) {
     case ROW_FOG:      return s_fog_labels[fog_idx_from_live()];
     case ROW_FREECAM:  return on_off(s_freecam_idx);
     case ROW_ADVANCED: return "";   /* centered: the label IS the row */
+    case ROW_CONTROLS: return "";
+    case ROW_VISUAL:   return "";
+    case ROW_PREFS:    return "";
     case ROW_QUIT:     return "";   /* centered: the label IS the row */
     case ROW_MODSEL: {
         const char* id = openpete_mods_id(s_modsel_idx);
@@ -344,9 +355,9 @@ static const char* value_str(int row, char* buf, int buflen) {
  * @param row The row index. */
 static void notify_row(int row) {
     char vb[16];
-    if (row < 0 || row >= ROW_COUNT) return;
+    if (row < 0 || row > ROW_FREECAM || row == ROW_COUNT) return;
     const char* kb = ROW_SURFACE[row].id;
-    const char* label = openpete_menu_row_label(row);
+    const char* label = row < ROW_COUNT ? ROW_LABEL[row] : row == ROW_FREECAM ? "FREECAM" : "";
     const char* value = value_str(row, vb, sizeof vb);
     if (value && *value) openpete_osd_notify("host", kb, 0, "%s: %s", label, value);
     else                 openpete_osd_notify("host", kb, 0, "%s", label);
@@ -358,13 +369,57 @@ static void notify_row(int row) {
  * @param row The row index. */
 static void log_row(const char* what, int row) {
     char vb[16];
-    OPL_INFO_F("menu", "%s: [%s] = %s", what, ROW_LABEL[row], value_str(row, vb, sizeof vb));
+    OPL_INFO_F("menu", "%s: [%s] = %s", what, row < ROW_COUNT ? ROW_LABEL[row] : ROW_SURFACE[row].id,
+               value_str(row, vb, sizeof vb));
 }
 
 /** @brief Log the cursor row's label and value under the "menu" channel.
  *
  * @param what The event name printed before the row, such as "opened". */
-static void log_state(const char* what) { log_row(what, s_cursor); }
+static int s_page;   /* MENU_PAGE_*; the sub-pages are defined further down */
+
+/* The settings rows are spread over three pages: the main page lists the
+ * sections, VISUAL and PREFERENCES list the value rows. Each table maps a
+ * page's visible index to its ROW_* row; -1 is the page's BACK row. */
+static const int SET_MAIN[] = { ROW_VISUAL, ROW_PREFS, ROW_CONTROLS, ROW_ADVANCED, ROW_QUIT };
+static const int SET_VIS[]  = { ROW_DISPLAY, ROW_ASPECT, ROW_VSYNC, ROW_SSAA, ROW_WOBBLE, ROW_PIXEL,
+                                ROW_TEXMAP, ROW_DITHER, ROW_LOD, ROW_FOG, -1 };
+static const int SET_PREF[] = { ROW_FPS, ROW_SHOWFPS, ROW_FOV, -1 };
+#define N_OF(a) ((int)(sizeof(a) / sizeof((a)[0])))
+
+/** @brief The settings-family table of the current page, or NULL on another page. */
+static const int* set_table(int* n) {
+    switch (s_page) {
+    case MENU_PAGE_SETTINGS: *n = N_OF(SET_MAIN); return SET_MAIN;
+    case MENU_PAGE_VISUAL:   *n = N_OF(SET_VIS);  return SET_VIS;
+    case MENU_PAGE_PREFS:    *n = N_OF(SET_PREF); return SET_PREF;
+    default:                 *n = 0;              return NULL;
+    }
+}
+
+/** @brief The ROW_* row at a visible index of a settings-family page; -1 for BACK, -2 off the page. */
+static int set_row(int i) {
+    int n;
+    const int* t = set_table(&n);
+    return (t && i >= 0 && i < n) ? t[i] : -2;
+}
+
+/** @brief The visible index of a ROW_* row on the main settings page. */
+static int set_main_index(int row) {
+    for (int i = 0; i < N_OF(SET_MAIN); i++)
+        if (SET_MAIN[i] == row) return i;
+    return 0;
+}
+
+static int set_family(void) {
+    return s_page == MENU_PAGE_SETTINGS || s_page == MENU_PAGE_VISUAL || s_page == MENU_PAGE_PREFS;
+}
+
+static void log_page_state(const char* what);
+static void log_state(const char* what) {
+    if (!set_family() || set_row(s_cursor) < 0) log_page_state(what);
+    else log_row(what, set_row(s_cursor));
+}
 
 /** @brief Log and toast a row the menu changed, at the drain that applied the row's write.
  *
@@ -400,18 +455,6 @@ static int menu_row_write(int row, double v) {
     return 0;
 }
 
-/** @brief Perform the ADVANCED row: close the menu and open the dev overlay scrolled to its top.
- *
- * Toasts NOT AVAILABLE when the build or the run has no overlay. */
-static void open_advanced(void) {
-    if (!openpete_devui_available()) {
-        openpete_osd_notify("host", ROW_SURFACE[ROW_ADVANCED].id, 0, "NOT AVAILABLE");
-        return;
-    }
-    if (s_open) openpete_menu_toggle();
-    openpete_devui_open_top();   /* host-control: exempt: UI_NAV, the overlay is navigation */
-}
-
 /** @brief Perform the EXIT row once it is armed twice: return to the launcher and request a cooperative shutdown.
  *
  * The host-fiber loop drains and tears down on its next iteration, so the
@@ -433,7 +476,7 @@ static void exit_game(void) {
  * entry @p step away from the live pin; FREECAM writes the engage request,
  * which the camera site applies only when it differs from the live state.
  * The other value rows write the entry their shadow index selects. ADVANCED
- * and EXIT act (open_advanced, exit_game); the mod rows apply nothing here:
+ * and EXIT act (open the page, exit_game); the mod rows apply nothing here:
  * their adjust step sets the live state directly. A row whose ROW_SURFACE
  * persist flag is set marks its knob for the settings writer, which saves it
  * after the debounce interval, on menu close or at shutdown; DISPLAY is
@@ -465,7 +508,10 @@ static void apply_row(int row, int step) {
     /* Entry 0 unpins (OPENPETE_FOG_AUTO): the fog form follows LOD again. */
     case ROW_FOG:      v = wrap_idx(fog_idx_from_live() + step, N_FOG);      break;
     case ROW_FREECAM:  v = s_freecam_idx;                                    break;
-    case ROW_ADVANCED: open_advanced(); return;
+    case ROW_VISUAL:   openpete_menu_open_page(MENU_PAGE_VISUAL);   return;
+    case ROW_PREFS:    openpete_menu_open_page(MENU_PAGE_PREFS);    return;
+    case ROW_ADVANCED: openpete_menu_open_page(MENU_PAGE_ADVANCED); return;
+    case ROW_CONTROLS: openpete_menu_open_page(MENU_PAGE_CONTROLS); return;
     case ROW_QUIT:     exit_game();     return;
     default:           return;
     }
@@ -576,6 +622,359 @@ static int64_t wheel_notches(int64_t total) {
     return total >= 0 ? total / u : -((-total + u - 1) / u);
 }
 
+/* --- Room Setup page ---------------------------------------------------
+ * A second page of this menu: the online mod's (spyro-mp) session settings,
+ * opened from the title screen's Room Setup entry (openpete_menu_open_page).
+ * Its values are the mod's [[config]] rows; APPLY writes them and the mod
+ * reloads, which restarts its session. Text rows (name, room key, host
+ * address) are typed: Enter or a click starts, Enter keeps, Escape drops.
+ * Typed characters come from the event pump (openpete_menu_text_event). */
+enum { RR_MODE, RR_NAME, RR_KEY, RR_MAX, RR_ADDR, RR_APPLY, RR_BACK, RR_COUNT };
+static const char* const RR_LABEL[RR_COUNT] = {
+    "MODE", "NAME", "ROOM KEY", "MAX PLAYERS", "HOST ADDRESS", "APPLY", "BACK",
+};
+static const char* const RR_HINT[RR_COUNT] = {
+    "PLAY ALONE, HOST A ROOM OR JOIN ONE", "THE NAME OVER YOUR DRAGON",
+    "PLAYERS WITH THE SAME KEY MEET", "HOW MANY CAN PLAY IN YOUR ROOM",
+    "ONLY FOR A DIRECT CONNECTION", "SAVE AND CONNECT", "BACK TO THE TITLE",
+};
+static const char* const RR_KEY_NAME[RR_COUNT] = {
+    "session.mode", "session.name", "session.room", "session.max_players", "direct.address", NULL, NULL,
+};
+#define ROOM_MOD_ID "spyro-mp"
+#define ROOM_TEXT_CAP 48
+
+static int  s_room_mode;                  /* 0 off, 1 host, 2 join */
+static int  s_room_max = 8;
+static char s_room_text[RR_COUNT][ROOM_TEXT_CAP];
+static int  s_room_found;                 /* the mod is loaded */
+static int  s_edit_row = -1;              /* text row being typed, -1 none */
+static char s_edit_buf[ROOM_TEXT_CAP];
+
+/* Characters typed on the pump thread, read on the host loop. */
+static SDL_SpinLock s_typed_lock;
+static char s_typed[64];
+static int  s_typed_n;
+
+static const char* const ROOM_MODES[3] = { "off", "host", "join" };
+
+static int room_mod_index(void) {
+    for (int i = 0; i < openpete_mods_count(); i++) {
+        const char* id = openpete_mods_id(i);
+        if (id && strcmp(id, ROOM_MOD_ID) == 0) return i;
+    }
+    return -1;
+}
+
+static int room_text_row(int row) { return row == RR_NAME || row == RR_KEY || row == RR_ADDR; }
+
+static int room_action_only(int row) { return room_text_row(row) || row == RR_APPLY || row == RR_BACK; }
+
+/** @brief Read the mod's current config into the page's rows. */
+static void room_load(void) {
+    const int mi = room_mod_index();
+    s_room_found = mi >= 0;
+    if (mi < 0) return;
+    const int rows = openpete_mods_cfg_row_count(mi);
+    for (int r = 0; r < rows; r++) {
+        openpete_mods_cfg_row_t row;
+        if (!openpete_mods_cfg_row(mi, r, &row) || !row.key) continue;
+        for (int k = 0; k < RR_COUNT; k++) {
+            if (!RR_KEY_NAME[k] || strcmp(RR_KEY_NAME[k], row.key) != 0) continue;
+            if (k == RR_MAX) s_room_max = (int)row.ival;
+            else if (k == RR_MODE) {
+                s_room_mode = 0;
+                for (int m = 0; m < 3; m++)
+                    if (row.sval && strcmp(row.sval, ROOM_MODES[m]) == 0) s_room_mode = m;
+            } else snprintf(s_room_text[k], ROOM_TEXT_CAP, "%s", row.sval ? row.sval : "");
+        }
+    }
+}
+
+/** @brief Write the page's rows into the mod's config; the mod reloads and restarts its session. */
+static void room_apply(void) {
+    const int mi = room_mod_index();
+    if (mi < 0) {
+        openpete_osd_notify("host", "menu.room", 0, "ONLINE MOD NOT INSTALLED");
+        return;
+    }
+    openpete_mods_cfg_edit_t e[5];
+    memset(e, 0, sizeof e);
+    e[0].key = RR_KEY_NAME[RR_MODE]; e[0].type = 's'; e[0].sval = ROOM_MODES[s_room_mode];
+    e[1].key = RR_KEY_NAME[RR_NAME]; e[1].type = 's'; e[1].sval = s_room_text[RR_NAME];
+    e[2].key = RR_KEY_NAME[RR_KEY];  e[2].type = 's'; e[2].sval = s_room_text[RR_KEY];
+    e[3].key = RR_KEY_NAME[RR_MAX];  e[3].type = 'i'; e[3].ival = s_room_max;
+    e[4].key = RR_KEY_NAME[RR_ADDR]; e[4].type = 's'; e[4].sval = s_room_text[RR_ADDR];
+    const int rc = openpete_mods_cfg_apply(mi, 5, e);
+    OPL_INFO_F("menu", "room setup: apply mode=%s -> %d", ROOM_MODES[s_room_mode], rc);
+    openpete_osd_notify("host", "menu.room", 0,
+                        rc != 0 ? "COULD NOT SAVE" : s_room_mode == 0 ? "PLAYING ALONE"
+                                : s_room_mode == 1 ? "HOSTING" : "JOINING");
+}
+
+static void room_edit_begin(int row) {
+    s_edit_row = row;
+    snprintf(s_edit_buf, sizeof s_edit_buf, "%s", s_room_text[row]);
+    SDL_LockSpinlock(&s_typed_lock);
+    s_typed_n = 0;
+    SDL_UnlockSpinlock(&s_typed_lock);
+}
+
+static void room_edit_end(int keep) {
+    if (s_edit_row >= 0 && keep) snprintf(s_room_text[s_edit_row], ROOM_TEXT_CAP, "%s", s_edit_buf);
+    s_edit_row = -1;
+}
+
+/** @brief Apply the characters the pump queued to the text being typed (host loop). */
+static void room_take_typed(void) {
+    char buf[64];
+    int n;
+    SDL_LockSpinlock(&s_typed_lock);
+    n = s_typed_n;
+    memcpy(buf, s_typed, (size_t)n);
+    s_typed_n = 0;
+    SDL_UnlockSpinlock(&s_typed_lock);
+    for (int i = 0; i < n && s_edit_row >= 0; i++) {
+        const char c = buf[i];
+        size_t len = strlen(s_edit_buf);
+        if (c == '\b') { if (len) s_edit_buf[len - 1] = 0; }
+        else if (c == '\r') room_edit_end(1);
+        else if (c == 27) room_edit_end(0);
+        else if (len + 1 < sizeof s_edit_buf && len < 20) { s_edit_buf[len] = c; s_edit_buf[len + 1] = 0; }
+    }
+}
+
+int openpete_menu_text_editing(void) { return s_open && s_page == MENU_PAGE_ROOM && s_edit_row >= 0; }
+
+int openpete_menu_text_event(int ch) {
+    if (!openpete_menu_text_editing()) return 0;
+    /* The game's font has letters, digits, '.' and '-'; nothing else is typed. */
+    if (ch >= 'a' && ch <= 'z') ch -= 32;
+    const int ok = (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '-' ||
+                   ch == '\b' || ch == '\r' || ch == 27;
+    if (!ok) return 1;
+    SDL_LockSpinlock(&s_typed_lock);
+    if (s_typed_n < (int)sizeof s_typed) s_typed[s_typed_n++] = (char)ch;
+    SDL_UnlockSpinlock(&s_typed_lock);
+    return 1;
+}
+
+static const char* room_value(int row, char* buf, int buflen) {
+    if (row == s_edit_row) { snprintf(buf, (size_t)buflen, "%s-", s_edit_buf); return buf; }
+    switch (row) {
+    case RR_MODE: return s_room_mode == 0 ? "OFF" : s_room_mode == 1 ? "HOST" : "JOIN";
+    case RR_MAX:  snprintf(buf, (size_t)buflen, "%d", s_room_max); return buf;
+    case RR_KEY:  return s_room_text[RR_KEY][0] ? "HIDDEN" : "NONE";
+    case RR_NAME:
+    case RR_ADDR:
+        snprintf(buf, (size_t)buflen, "%s", s_room_text[row]);
+        for (char* p = buf; *p; p++) if (*p >= 'a' && *p <= 'z') *p -= 32;
+        return buf[0] ? buf : "NONE";
+    default: return "";
+    }
+}
+
+static void room_adjust(int step) {
+    switch (s_cursor) {
+    case RR_MODE: s_room_mode = wrap_idx(s_room_mode + step, 3); break;
+    case RR_MAX:
+        s_room_max += step;
+        if (s_room_max < 2) s_room_max = 16;
+        if (s_room_max > 16) s_room_max = 2;
+        break;
+    default:
+        break;   /* text rows are typed through activate (Enter, cross, a click) */
+    }
+}
+
+static void room_activate(void) {
+    if (room_text_row(s_cursor)) {
+        if (s_edit_row == s_cursor) room_edit_end(1);
+        else room_edit_begin(s_cursor);
+    } else if (s_cursor == RR_APPLY) {
+        room_apply();
+    } else if (s_cursor == RR_BACK) {
+        openpete_menu_toggle();
+    }
+}
+
+/* --- CONTROLS page -------------------------------------------------------
+ * One row per PSX button, showing its first keyboard key and first pad
+ * button. Activating a row starts the keymap's capture (the overlay's
+ * Controls page does the same): the input pressed is added, and once the
+ * rebind drain has applied it, the row's older sources of the same kind
+ * (keyboard, or pad) are removed, so pressing a key replaces the key and
+ * pressing a pad button replaces the pad button. */
+static const struct { openpete_action_t a; const char* label; } CT_ROW[] = {
+    { OPK_PAD_CROSS, "CROSS" }, { OPK_PAD_CIRCLE, "CIRCLE" }, { OPK_PAD_SQUARE, "SQUARE" },
+    { OPK_PAD_TRIANGLE, "TRIANGLE" }, { OPK_PAD_L1, "L1" }, { OPK_PAD_L2, "L2" }, { OPK_PAD_R1, "R1" },
+    { OPK_PAD_R2, "R2" }, { OPK_PAD_START, "START" }, { OPK_PAD_SELECT, "SELECT" },
+    { OPK_PAD_DPAD_UP, "UP" }, { OPK_PAD_DPAD_DOWN, "DOWN" }, { OPK_PAD_DPAD_LEFT, "LEFT" },
+    { OPK_PAD_DPAD_RIGHT, "RIGHT" },
+};
+enum { CT_BUTTONS = (int)(sizeof CT_ROW / sizeof CT_ROW[0]), CT_RESET = CT_BUTTONS, CT_BACK, CT_COUNT };
+
+static int        s_ct_pending = -1;            /* row whose capture is running, -1 none */
+static int        s_ct_idle_ticks;              /* ticks the capture has been idle */
+static km_source_t s_ct_before[KM_MAX_SOURCES]; /* the row's sources when the capture began */
+static int        s_ct_before_n;
+
+static int ct_is_pad(const km_source_t* s) { return s->kind == KM_SRC_PADBTN || s->kind == KM_SRC_PADAXIS; }
+
+static int ct_same(const km_source_t* a, const km_source_t* b) {
+    return a->kind == b->kind && a->code == b->code && a->invert == b->invert &&
+           a->device == b->device && a->hold == b->hold;
+}
+
+/** @brief Write a source in the menu's glyph set: upper case, the "pad:" prefix dropped. */
+static void ct_source_text(const km_source_t* s, char* out, size_t cap) {
+    char t[64];
+    openpete_keymap_source_label(s, t, sizeof t);
+    const char* p = strncmp(t, "pad:", 4) == 0 ? t + 4 : t;
+    /* Short forms, so "key / pad" fits the value column: LEFT SHIFT reads
+     * LSHIFT, D-PAD LEFT reads DLEFT. */
+    static const struct { const char* from; const char* to; } SHORT[] = {
+        { "D-PAD ", "D" }, { "D-Pad ", "D" }, { "D-pad ", "D" }, { "Left ", "L" }, { "LEFT ", "L" },
+        { "Right ", "R" }, { "RIGHT ", "R" },
+    };
+    size_t n = 0;
+    while (*p && n + 1 < cap && n < 8) {
+        int hit = 0;
+        for (size_t k = 0; k < sizeof SHORT / sizeof SHORT[0] && !hit; k++) {
+            const size_t fl = strlen(SHORT[k].from);
+            if (strncmp(p, SHORT[k].from, fl) == 0) {
+                for (const char* q = SHORT[k].to; *q && n + 1 < cap; q++) out[n++] = *q;
+                p += fl;
+                hit = 1;
+            }
+        }
+        if (hit) continue;
+        out[n++] = (*p >= 'a' && *p <= 'z') ? (char)(*p - 32) : *p;
+        p++;
+    }
+    out[n] = 0;
+}
+
+static const char* ct_value(int row, char* buf, int buflen) {
+    if (row >= CT_BUTTONS) return "";
+    if (row == s_ct_pending) return "PRESS A KEY";
+    km_source_t src[KM_MAX_SOURCES];
+    const int n = openpete_keymap_sources(CT_ROW[row].a, src, KM_MAX_SOURCES);
+    char key[16] = "-", pad[16] = "-";
+    int have_key = 0, have_pad = 0;
+    for (int i = 0; i < n; i++) {
+        if (src[i].kind == KM_SRC_KEY && !have_key) { ct_source_text(&src[i], key, sizeof key); have_key = 1; }
+        else if (ct_is_pad(&src[i]) && !have_pad) { ct_source_text(&src[i], pad, sizeof pad); have_pad = 1; }
+    }
+    snprintf(buf, (size_t)buflen, "%s / %s", key, pad);
+    return buf;
+}
+
+static void ct_activate(void) {
+    if (s_cursor == CT_BACK) { openpete_menu_open_page(MENU_PAGE_SETTINGS); s_cursor = set_main_index(ROW_CONTROLS); return; }
+    if (s_cursor == CT_RESET) {
+        for (int i = 0; i < CT_BUTTONS; i++) openpete_rebind_request_restore((int)CT_ROW[i].a);   /* host-control: exempt: key bindings */
+        openpete_osd_notify("host", "menu.controls", 0, "CONTROLS RESET");
+        return;
+    }
+    if (s_ct_pending >= 0 || KM_CAPWORD_STATE(openpete_keymap_capture_word()) != KM_CAP_IDLE) return;
+    s_ct_before_n = openpete_keymap_sources(CT_ROW[s_cursor].a, s_ct_before, KM_MAX_SOURCES);
+    s_ct_pending = s_cursor;
+    s_ct_idle_ticks = 0;
+    openpete_rebind_request_capture((int)CT_ROW[s_cursor].a, -1, 0);   /* host-control: exempt: key bindings */
+}
+
+/** @brief Follow a running capture: once its new source is in, remove the older ones of the same kind (host loop). */
+static void ct_tick(void) {
+    if (s_ct_pending < 0) return;
+    const openpete_action_t a = CT_ROW[s_ct_pending].a;
+    km_source_t now[KM_MAX_SOURCES];
+    const int n = openpete_keymap_sources(a, now, KM_MAX_SOURCES);
+    int added = -1;
+    for (int i = 0; i < n && added < 0; i++) {
+        int old = 0;
+        for (int j = 0; j < s_ct_before_n; j++) if (ct_same(&now[i], &s_ct_before[j])) old = 1;
+        if (!old) added = i;
+    }
+    if (added >= 0) {
+        const int pad = ct_is_pad(&now[added]);
+        for (int i = n - 1; i >= 0; i--)
+            if (i != added && (pad ? ct_is_pad(&now[i]) : now[i].kind == KM_SRC_KEY))
+                openpete_rebind_request_remove((int)a, i);   /* host-control: exempt: key bindings (highest first: lower slots keep their index) */
+        OPL_INFO_F("menu", "controls: %s rebound", CT_ROW[s_ct_pending].label);
+        s_ct_pending = -1;
+        return;
+    }
+    /* Cancelled (Escape, timeout) or the input was already this button's. */
+    if (KM_CAPWORD_STATE(openpete_keymap_capture_word()) == KM_CAP_IDLE && ++s_ct_idle_ticks > 30)
+        s_ct_pending = -1;
+}
+
+/* --- ADVANCED page -------------------------------------------------------
+ * Development and odd-job rows, kept off the main list: the free camera,
+ * the save-state keys (off unless turned on here: with the online mod they
+ * also allow rewind, which can desync a session) and the dev overlay. */
+enum { AD_FREECAM, AD_STATES, AD_BACK, AD_COUNT };
+static const char* const AD_LABEL[AD_COUNT] = { "FREECAM", "SAVE STATES", "BACK" };
+static const char* const AD_HINT[AD_COUNT] = {
+    "FLY THE CAMERA FREELY", "KEYS 1 SAVE, 2 LOAD, 3 SLOT. FOR TESTING", "BACK TO SETTINGS",
+};
+
+static const char* ad_value(int row) {
+    switch (row) {
+    case AD_FREECAM: return on_off(s_freecam_idx);
+    case AD_STATES:  return on_off(openpete_dev_state_keys_enabled());
+    default:         return "";
+    }
+}
+
+static void ad_adjust(int step) {
+    switch (s_cursor) {
+    case AD_FREECAM:
+        s_freecam_idx = wrap_idx(s_freecam_idx + step, 2);
+        apply_row(ROW_FREECAM, step);
+        notify_row(ROW_FREECAM);
+        break;
+    case AD_STATES:
+        openpete_dev_state_keys_set(!openpete_dev_state_keys_enabled());   /* host-control: exempt: session dev switch */
+        openpete_osd_notify("host", "menu.states", 0, "SAVE STATES: %s", on_off(openpete_dev_state_keys_enabled()));
+        break;
+    default: break;
+    }
+}
+
+static void ad_activate(void) {
+    switch (s_cursor) {
+    case AD_BACK:    openpete_menu_open_page(MENU_PAGE_SETTINGS); s_cursor = set_main_index(ROW_ADVANCED); break;
+    default:         ad_adjust(+1); break;
+    }
+}
+
+/* --- page dispatch -------------------------------------------------------- */
+static int page_rows(void) {
+    switch (s_page) {
+    case MENU_PAGE_ROOM:     return RR_COUNT;
+    case MENU_PAGE_CONTROLS: return CT_COUNT;
+    case MENU_PAGE_ADVANCED: return AD_COUNT;
+    default: { int n; (void)set_table(&n); return n; }
+    }
+}
+
+static int page_back_row(void) {
+    switch (s_page) {
+    case MENU_PAGE_ROOM:     return RR_BACK;
+    case MENU_PAGE_CONTROLS: return CT_BACK;
+    case MENU_PAGE_ADVANCED: return AD_BACK;
+    default: { int n; (void)set_table(&n); return n - 1; }   /* EXIT or BACK, the last row */
+    }
+}
+
+static void log_page_state(const char* what) {
+    char vb[32];
+    OPL_INFO_F("menu", "%s: [%s] = %s", what, openpete_menu_row_label(s_cursor),
+               openpete_menu_row_value(s_cursor, vb, (int)sizeof vb));
+}
+
 /** @brief Report whether a row performs an action rather than setting a value.
  *
  * The mouse poll gives these rows a left click only; a right click or a
@@ -583,7 +982,12 @@ static int64_t wheel_notches(int64_t total) {
  * @param row The row index.
  * @return Non-zero for DISPLAY, ADVANCED and EXIT. */
 static int row_action_only(int row) {
-    return row == ROW_DISPLAY || row == ROW_ADVANCED || row == ROW_QUIT;
+    if (s_page == MENU_PAGE_ROOM) return room_action_only(row);
+    if (s_page == MENU_PAGE_CONTROLS) return 1;
+    if (s_page == MENU_PAGE_ADVANCED) return row == AD_BACK;
+    row = set_row(row);
+    return row < 0 || row == ROW_DISPLAY || row == ROW_VISUAL || row == ROW_PREFS ||
+           row == ROW_CONTROLS || row == ROW_ADVANCED || row == ROW_QUIT;
 }
 
 /* The close glyph's drawn ink, in overlay units, as the text builder emitted
@@ -686,7 +1090,8 @@ void openpete_menu_mouse_poll(void) {
             continue;
         }
         if (hit != s_cursor) openpete_menu_set_cursor(hit);
-        if (openpete_menu_row_centered(hit)) {
+        if (openpete_menu_row_centered(hit) || (s_page == MENU_PAGE_ROOM && room_text_row(hit)) ||
+            s_page == MENU_PAGE_CONTROLS) {
             openpete_host_mouse_probe_log("menu", "click row=%d -> activate", hit);
             openpete_menu_activate();
         } else {
@@ -734,10 +1139,14 @@ int openpete_menu_toggle(void) {
         s_texmap_idx  = openpete_native_get_texture_mapping();   /* M-overlay row moves it */
         s_dither_idx  = openpete_native_get_dither();            /* M-overlay row moves it */
         s_quit_armed  = 0;   /* never re-open onto a primed EXIT */
+        if (s_page == MENU_PAGE_ROOM) room_load();
         menu_mouse_snap();   /* a press before this open is not a click */
         log_state("opened");
     } else {
         OPL_INFO_F("menu", "%s", "closed");
+        room_edit_end(0);
+        if (s_ct_pending >= 0) { openpete_rebind_request_cancel("menu"); s_ct_pending = -1; }   /* host-control: exempt: key bindings */
+        if (s_page != MENU_PAGE_SETTINGS) { s_page = MENU_PAGE_SETTINGS; s_cursor = 0; }
         openpete_settings_save_flush("menu-close");
     }
     return s_open;
@@ -757,7 +1166,9 @@ void openpete_menu_get_layout(openpete_menu_layout_t* out) {
     /* Fill a y for EVERY row the draw loop will visit (row_count), capped only
      * by the row_y array's real capacity. */
     const int cap = (int)(sizeof(out->row_y) / sizeof(out->row_y[0]));
-    const int N = (ROW_COUNT < cap) ? ROW_COUNT : cap;
+    const int rows = page_rows();
+    const int quit = page_back_row();
+    const int N = (rows < cap) ? rows : cap;
     out->row_count = N;
     /* Styled after the game's pause menu: a compact block (title + rows) with
      * tight line spacing, TOP-ALIGNED in the panel (a small margin from the top).
@@ -785,18 +1196,18 @@ void openpete_menu_get_layout(openpete_menu_layout_t* out) {
      * so the block reads as framed rather than trailing off. Its ink bottom,
      * not its nominal box, is what lands on the inset, hence the drawn cap.
      * The draw and the hit test both read this y. */
-    if (ROW_QUIT < N) {
+    if (quit < N) {
         const float drawn = s_row_cap_drawn > 0.0f ? s_row_cap_drawn : row_cap;
-        out->row_y[ROW_QUIT] = out->panel_y1 - top_pad - drawn * 0.5f;
+        out->row_y[quit] = out->panel_y1 - top_pad - drawn * 0.5f;
     }
     /* Hint line: centred in the gap between the row above EXIT and EXIT's
      * ink, two row pitches tall, so it never sits inside a row's hit band. */
     out->hint_cap_h = 0.020f;
     out->hint_y = out->row_y[N - 1];
-    if (ROW_QUIT < N && ROW_QUIT > 0) {
+    if (quit < N && quit > 0) {
         const float drawn = s_row_cap_drawn > 0.0f ? s_row_cap_drawn : row_cap;
-        const float above = out->row_y[ROW_QUIT - 1] + drawn * 0.5f;
-        const float below = out->row_y[ROW_QUIT] - drawn * 0.5f;
+        const float above = out->row_y[quit - 1] + drawn * 0.5f;
+        const float below = out->row_y[quit] - drawn * 0.5f;
         out->hint_y = 0.5f * (above + below);
     }
     /* Split point (labels right-align to label_x, values left-align at value_x).
@@ -813,23 +1224,86 @@ void openpete_menu_get_layout(openpete_menu_layout_t* out) {
     out->close_y     = out->panel_y0 + close_pad;
 }
 
-const char* openpete_menu_title(void) { return "SETTINGS"; }
+const char* openpete_menu_title(void) {
+    switch (s_page) {
+    case MENU_PAGE_ROOM:     return "ROOM SETUP";
+    case MENU_PAGE_CONTROLS: return "CONTROLS";
+    case MENU_PAGE_ADVANCED: return "ADVANCED";
+    case MENU_PAGE_VISUAL:   return "VISUAL";
+    case MENU_PAGE_PREFS:    return "PREFERENCES";
+    default:                 return "SETTINGS";
+    }
+}
+
+static SDL_AtomicInt s_page_request;   /* page + 1, 0 = none */
+
+void openpete_menu_request_page(int page) { SDL_SetAtomicInt(&s_page_request, page + 1); }
+
+int openpete_menu_take_page_request(void) {
+    const int r = SDL_SetAtomicInt(&s_page_request, 0);
+    if (r <= 0) return 0;
+    openpete_menu_open_page(r - 1);
+    return 1;
+}
+
+void openpete_menu_open_page(int page) {
+    if (s_open) openpete_menu_toggle();
+    s_page = (page == MENU_PAGE_ROOM || page == MENU_PAGE_CONTROLS || page == MENU_PAGE_ADVANCED ||
+              page == MENU_PAGE_VISUAL || page == MENU_PAGE_PREFS)
+                 ? page : MENU_PAGE_SETTINGS;
+    s_cursor = 0;
+    openpete_menu_toggle();
+}
 
 const char* openpete_menu_row_label(int row) {
+    if (s_page == MENU_PAGE_ROOM) {
+        if (!s_room_found && row == RR_MODE) return "NOT INSTALLED";
+        return (row >= 0 && row < RR_COUNT) ? RR_LABEL[row] : "";
+    }
+    if (s_page == MENU_PAGE_CONTROLS) {
+        if (row == CT_RESET) return "RESET ALL";
+        if (row == CT_BACK) return "BACK";
+        return (row >= 0 && row < CT_BUTTONS) ? CT_ROW[row].label : "";
+    }
+    if (s_page == MENU_PAGE_ADVANCED) return (row >= 0 && row < AD_COUNT) ? AD_LABEL[row] : "";
+    row = set_row(row);
+    if (row == -1) return "BACK";
     if (row == ROW_QUIT && s_quit_armed) return "REALLY EXIT?";
     return (row >= 0 && row < ROW_COUNT) ? ROW_LABEL[row] : "";
 }
 
 const char* openpete_menu_row_hint(int row) {
+    if (s_page == MENU_PAGE_ROOM) {
+        if (s_edit_row >= 0) return "TYPE, THEN ENTER";
+        return (row >= 0 && row < RR_COUNT) ? RR_HINT[row] : "";
+    }
+    if (s_page == MENU_PAGE_CONTROLS) {
+        if (s_ct_pending >= 0) return "PRESS A KEY OR BUTTON. ESC CANCELS";
+        if (row == CT_RESET) return "BACK TO THE DEFAULT KEYS";
+        if (row == CT_BACK) return "BACK TO SETTINGS";
+        return "KEYBOARD / PAD. ENTER TO CHANGE";
+    }
+    if (s_page == MENU_PAGE_ADVANCED) return (row >= 0 && row < AD_COUNT) ? AD_HINT[row] : "";
+    row = set_row(row);
+    if (row == -1) return "BACK TO SETTINGS";
     if (row < 0 || row >= ROW_COUNT || !ROW_SURFACE[row].hint) return "";
     return ROW_SURFACE[row].hint;
 }
 
 int openpete_menu_row_centered(int row) {
-    return row == ROW_ADVANCED || row == ROW_QUIT;
+    if (s_page == MENU_PAGE_ROOM) return row == RR_APPLY || row == RR_BACK;
+    if (s_page == MENU_PAGE_CONTROLS) return row == CT_RESET || row == CT_BACK;
+    if (s_page == MENU_PAGE_ADVANCED) return row == AD_BACK;
+    row = set_row(row);
+    return row == -1 || row == ROW_VISUAL || row == ROW_PREFS || row == ROW_CONTROLS ||
+           row == ROW_ADVANCED || row == ROW_QUIT;
 }
 
 const char* openpete_menu_row_value(int row, char* buf, int buflen) {
+    if (s_page == MENU_PAGE_ROOM) return (row >= 0 && row < RR_COUNT) ? room_value(row, buf, buflen) : "";
+    if (s_page == MENU_PAGE_CONTROLS) return (row >= 0 && row < CT_COUNT) ? ct_value(row, buf, buflen) : "";
+    if (s_page == MENU_PAGE_ADVANCED) return (row >= 0 && row < AD_COUNT) ? ad_value(row) : "";
+    row = set_row(row);
     if (row < 0 || row >= ROW_COUNT) return "";
     return value_str(row, buf, buflen);
 }
@@ -838,13 +1312,15 @@ unsigned openpete_menu_wobble_phase(void) { return s_tick; }
 
 void openpete_menu_nav(int dy) {
     if (!s_open) return;
-    s_cursor = wrap_idx(s_cursor + (dy > 0 ? 1 : -1), ROW_COUNT);
+    if (s_edit_row >= 0 || s_ct_pending >= 0) return;
+    s_cursor = wrap_idx(s_cursor + (dy > 0 ? 1 : -1), page_rows());
     s_quit_armed = 0;   /* leaving the row (or arriving) always re-arms safe */
     log_state("cursor");
 }
 
 void openpete_menu_set_cursor(int row) {
-    if (!s_open || row < 0 || row >= ROW_COUNT || row == s_cursor) return;
+    if (!s_open || row < 0 || row >= page_rows() || row == s_cursor || s_ct_pending >= 0) return;
+    if (s_edit_row >= 0) room_edit_end(1);
     s_cursor = row;
     s_quit_armed = 0;
     log_state("cursor");
@@ -853,7 +1329,11 @@ void openpete_menu_set_cursor(int row) {
 void openpete_menu_adjust(int dx) {
     if (!s_open) return;
     const int step = (dx > 0 ? 1 : -1);
-    switch (s_cursor) {
+    if (s_page == MENU_PAGE_ROOM) { if (s_edit_row < 0) room_adjust(step); return; }
+    if (s_page == MENU_PAGE_CONTROLS) return;
+    if (s_page == MENU_PAGE_ADVANCED) { ad_adjust(step); log_state("set"); return; }
+    const int cur = set_row(s_cursor);
+    switch (cur) {
     case ROW_DISPLAY:
         /* Two-state cycle: either direction flips windowed <-> fullscreen
          * (apply_row); the SDL call runs on the window-owning thread, not
@@ -895,32 +1375,48 @@ void openpete_menu_adjust(int dx) {
     /* ADVANCED acts on any step and announces nothing: the menu closes
      * under it and the overlay opens. */
     case ROW_ADVANCED:
-        log_state("set");
-        apply_row(ROW_ADVANCED, step);
-        return;
+    case ROW_CONTROLS:
+    case ROW_VISUAL:
+    case ROW_PREFS:
+        return;   /* sub-pages open on activate only */
     /* Action rows have no value to cycle - left/right are inert on them.
      * openpete_menu_activate() is the only way in, so a stray Right on the
      * way down the list does not arm EXIT. */
     case ROW_QUIT: return;
-    default: break;
+    default: return;   /* BACK: no value */
     }
-    apply_row(s_cursor, step);
-    const int row = s_cursor;
+    apply_row(cur, step);
+    const int row = cur;
     if (knob_request_call(announce_row, &row, sizeof row, knob_writer(KNOB_WRITER_MENU)) != 0)
         announce_row(&row, knob_writer(KNOB_WRITER_MENU));   /* a full queue: announce now */
 }
 
 void openpete_menu_activate(void) {
     if (!s_open) return;
+    if (s_page == MENU_PAGE_ROOM) { room_activate(); log_state("activate"); return; }
+    if (s_page == MENU_PAGE_CONTROLS) { log_state("activate"); ct_activate(); return; }
+    if (s_page == MENU_PAGE_ADVANCED) { log_state("activate"); ad_activate(); return; }
     if (!openpete_menu_row_centered(s_cursor)) return;   /* value rows: no-op */
-    if (s_cursor == ROW_QUIT && s_quit_armed < 2) s_quit_armed++;   /* first press arms, second fires */
-    apply_row(s_cursor, +1);
+    const int cur = set_row(s_cursor);
+    if (cur == -1) {   /* BACK on VISUAL / PREFERENCES */
+        const int from = s_page == MENU_PAGE_VISUAL ? ROW_VISUAL : ROW_PREFS;
+        log_state("activate");
+        openpete_menu_open_page(MENU_PAGE_SETTINGS);
+        s_cursor = set_main_index(from);
+        return;
+    }
+    if (cur == ROW_QUIT && s_quit_armed < 2) s_quit_armed++;   /* first press arms, second fires */
+    apply_row(cur, +1);
     log_state("activate");
     /* EXIT raises no toast: arming already changes the row's own label to
      * REALLY EXIT?. */
 }
 
-void openpete_menu_tick(void) { s_tick++; }
+void openpete_menu_tick(void) {
+    s_tick++;
+    if (s_open && s_page == MENU_PAGE_ROOM) room_take_typed();
+    if (s_open && s_page == MENU_PAGE_CONTROLS) ct_tick();
+}
 
 void openpete_menu_draw(void) {
     /* Intentionally empty: the native renderer draws the panel and the

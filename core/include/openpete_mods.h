@@ -762,6 +762,11 @@ typedef void (*openpete_mods_missing_game_fn)(void* ud, const char* mod_id,
 int openpete_mods_missing_games(const openpete_options_t* opts, const char* running,
                                 openpete_mods_missing_game_fn fn, void* ud);
 
+/* Set by a mod (openpete_mod_api::moby_cull_append) around a cull and
+ * draw pass of its own: the renderer then adds that cull's records to the
+ * frame's list instead of replacing it. Sim thread. */
+extern int openpete_mods_moby_cull_append;
+
 /* ── Config schema ([[config]] rows in mod.toml) ─────────────────────
  * The author declares what is configurable; the ENGINE renders each
  * mod's settings section in the Mods panel from these rows. Values

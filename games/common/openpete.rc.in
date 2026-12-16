@@ -21,14 +21,14 @@ BEGIN
   BEGIN
     BLOCK "040904b0"
     BEGIN
-      VALUE "ProductName",      "OpenPete"
-      VALUE "FileDescription",  "OpenPete"
-      VALUE "CompanyName",      "OpenPete project"
+      VALUE "ProductName",      "SpyroMP 2"
+      VALUE "FileDescription",  "SpyroMP 2"
+      VALUE "CompanyName",      "SpyroMP"
       VALUE "InternalName",     "@_rc_image@"
       VALUE "OriginalFilename", "@_rc_image@.exe"
       VALUE "FileVersion",      "@OPENPETE_VERSION_STR@"
       VALUE "ProductVersion",   "@OPENPETE_VERSION_STR@"
-      VALUE "LegalCopyright",   "(c) OpenPete contributors. Not affiliated with Sony, Insomniac Games, or Activision."
+      VALUE "LegalCopyright",   "(c) SpyroMP and OpenPete contributors (MIT). Not affiliated with Sony, Insomniac Games, or Activision."
     END
   END
   BLOCK "VarFileInfo"

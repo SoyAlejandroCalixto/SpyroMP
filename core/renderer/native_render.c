@@ -6156,7 +6156,7 @@ void openpete_native_precreate_window(const openpete_options_t *opts,
     nr_resolve_window_size(opts, win_w, win_h, &w, &h);
 
     const char *title = (opts->display_name && opts->display_name[0])
-                        ? opts->display_name : "openpete";
+                        ? opts->display_name : "SpyroMP 2";
     s_precreated_win = nr_create_window_on_monitor(
         opts, title, w, h,
         nr_window_flags(opts, opts->window_maximized > 0 ? OPENPETE_WINDOW_OPEN_MAXIMIZED : 0));
@@ -8239,7 +8239,7 @@ int openpete_native_launcher_open(const openpete_options_t *opts, int win_w, int
     s_final_window.windowed.y = s_launch_pos.y;
     s_final_window.windowed.w = w;
     s_final_window.windowed.h = h;
-    if (!win) win = nr_create_launcher_window(opts, title ? title : "openpete", w, h, flags);
+    if (!win) win = nr_create_launcher_window(opts, title ? title : "SpyroMP 2", w, h, flags);
     s_launch_pos.set = 0;
     if (!win) {
         snprintf(s_launch_error, sizeof s_launch_error,
@@ -8250,7 +8250,7 @@ int openpete_native_launcher_open(const openpete_options_t *opts, int win_w, int
     /* Before a game is picked the window carries the OpenPete mark; bring-up
      * replaces it with the picked game's icon (nr_apply_game_window_icon). */
     nr_set_window_icon(win, openpete_mark_icon.rgba, openpete_mark_icon.w, openpete_mark_icon.h,
-                       "OpenPete mark");
+                       "SpyroMP 2 mark");
     /* Window, instance and device come from the game-neutral tiers, so a
      * device created before the game is known is the one created after it. */
     const int created_vsync = nr_device_knobs_install();
@@ -8577,10 +8577,10 @@ static void nr_apply_game_window_icon(SDL_Window *win)
 {
     if (s_icon_rgba && s_icon_w > 0 && s_icon_h > 0)
         nr_set_window_icon(win, s_icon_rgba, s_icon_w, s_icon_h,
-                           s_icon_rgba == openpete_mark_icon.rgba ? "OpenPete mark" : "game save icon");
+                           s_icon_rgba == openpete_mark_icon.rgba ? "SpyroMP 2 mark" : "game save icon");
     else
         nr_set_window_icon(win, openpete_mark_icon.rgba, openpete_mark_icon.w, openpete_mark_icon.h,
-                           "OpenPete mark");
+                           "SpyroMP 2 mark");
 }
 
 /** @brief Present a black frame at the window's current size and wait until the display shows it, ahead of a bring-up window operation.
@@ -8810,7 +8810,7 @@ static int nr_adopt_launcher(const openpete_options_t *opts, int w, int h,
         return 1;
     }
     const char *title = (opts->display_name && opts->display_name[0])
-                        ? opts->display_name : "openpete";
+                        ? opts->display_name : "SpyroMP 2";
     if (!s_launch.dev &&
         openpete_native_launcher_open(
             opts, w, h, opts->window_maximized > 0 ? OPENPETE_WINDOW_OPEN_MAXIMIZED : 0, title) != 0) {

@@ -12,6 +12,14 @@ Overlay code (0x8007xxxx) is not in the exe: dump RAM with `dump_ram(d)`,
 prepend a 0x800-byte header with load address 0x80000000 at +0x18, and run
 `tools/dis.py` on that file.
 
+Fastest source in OpenPete: the decompilation in WSL at
+`~/openpete/games/spyro-2/spyro-2/` (`asm/` with symbol names, `asm/data/game.data.s`,
+`asm/nonmatchings/overlays/level_NN/`) and the recompiled C per overlay in
+`~/openpete/games/spyro-2/generated/<overlay>/<overlay>.bin_full.c` (every
+instruction with its address as a comment). Grep a field offset in decimal
+(`+ 28876)` = 0x70CC) to find every reader and writer of an address, in the exe
+(`PSX.EXE_full.c`) and in each level's overlay (`level_11` = Glimmer).
+
 Tools: `tools/dis.py <exe> <addr> [n]`, `tools/xref.py <exe> <seeds> <lo> <hi>`
 (exe = `.build/games/spyro2-ntsc/project/disc/SCUS_944.25`, seeds =
 `kits/spyro2-ntsc/seeds/ghidra_funcs.txt`), the debug server (`tools/psxdbg.py`:
@@ -23,8 +31,9 @@ Tools: `tools/dis.py <exe> <addr> [n]`, `tools/xref.py <exe> <seeds> <lo> <hi>`
 
 | Address | What | Notes |
 |---|---|---|
-| 0x800681C8 | game state (u32) | 0 = gameplay, 0x0B = title, 1 = talking (Moneybags), 3 = another talk/cutscene. Seen. |
-| 0x80066F90 | current level id (u32) | Glimmer = 0x0B (11). Level ids go 10 per world (Summer Forest 10, Glimmer 11, ...). Seen. |
+| 0x800681C8 | game state (u32) | 0 = gameplay, 0x0B = title, 1 = talking (Moneybags), 3 = fade in after a load, 4 = pause menu, 5 = level load (0x80019230), 7 = flying out of a level (Exit Level), 9 = fade out to the title (0x8001A6F8). Dispatch: 0x8001B140 (`src/update.c`). States 4, 7, 9 seen in a running game with a state log (SPYRO_MP_PAUSE_LOG), December 2026. |
+| 0x80066F90 | current level id (u32) | Glimmer = 0x0B (11), Summer Forest 10, Idol Springs 12; a New Game starts in Glimmer. Ids are not 10 per world: the id of level index n is byte 0x80064994 + n (10, 11, 12, 13, 21, 22, 23, 25, 26, 30, ...); id % 10: 0 homeworld, 1-4 a level with a talisman, 5 speedway, 6 boss. From game.data.s; Glimmer and Summer Forest seen. |
+| 0x80066F54 | current level index n (0..28) | The index of every per-level table (gems, orbs, talismans, visited, gem bits). Seen 1 in Glimmer, 2 in Idol Springs. |
 | 0x80067E08 / 0x80067E0C / 0x80067E10 | title phase / substate / frames in substate | See `spyro_title.c`. Seen. |
 | 0x800683A0 / A4 / A8 | `g_Pad.state`: held / pressed / released buttons, pad.h bit layout (L2=0x1 .. square=0x80, select=0x100, start=0x800, up=0x1000, right=0x2000, down=0x4000, left=0x8000). Written by the pad read `func_8001271C` (first call of update 0x8001B140): pressed = `D_8006A9DC` & ~previous held. The title overlay acts on pressed (reads 0x800683A4 27 times). From the decomp `include/pad.h` and `asm/nonmatchings/pad`; values seen in OpenPete (Enter = start 0x800). |
 | 0x8006A9DC | current buttons in the pad.h layout, decoded from libpad's `g_PsyqPad` (0x8006A95C, 8 raw bytes, active low) by `func_800121B0`. In OpenPete, writing it or `g_PsyqPad` before the pad read changes nothing (the engine refreshes them inside the read), and writing `g_Pad.state` after the read does not move the card-read step either. What works: the engine's pad filter (mod API 15 `pad_filter`, PsyCross override channel). Seen in OpenPete. |
@@ -49,8 +58,12 @@ Tools: `tools/dis.py <exe> <addr> [n]`, `tools/xref.py <exe> <seeds> <lo> <hi>`
 
 | Address | What | Notes |
 |---|---|---|
-| 0x80066F14 | pointer to the moby array of the current level | Glimmer: 0x801706FC, 218 mobys. Seen. |
-| 0x800670BC | pointer to the end of the fixed moby array | Despawn: below it = 0xFD, else 0xFE and 0x80066F3C -= 1. |
+| 0x80066F14 | pointer to the moby array of the current level | Glimmer: 0x801706FC; 201 fixed mobys, then Sparx (index 201) and others spawned at level setup (218 counted up to the first all-zero moby). Seen. |
+| 0x800670BC | pointer to the end of the fixed moby array | Despawn: below it = 0xFD, else 0xFE and 0x80066F3C -= 1. (end - array) / 0x58 = 201 in Glimmer on two instances (seen, December 2026): the same on every player, unlike a count that runs into spawned mobys. |
+| Sunny Beach (level 23) | 202 fixed mobys, 8 spawned at setup. The swim-ring enemy: type 176 (index 11 seen), its ring a separate moby of type 184 spawned at setup with +0x3A = the enemy's index (index 204 seen); five type-184 rings in the level. | Seen in the user's game with scripts/dev/read-ram.py, December 2026. |
+| setup-spawned mobys | between the fixed array's end and the end marker (+0x48 = 0xFF), spawned while the level loads: the same list, at the same indices, on two instances (Glimmer: 17, types 120 Sparx, 260, 556; Sunny Beach: 8, types 120, 184, 260). | Seen with two instances (world log "scan" line). |
+| spawned mobys | after the fixed array; the level overlay's spawn function (Glimmer 0x8007E1F8 (type, parent moby), via 0x80041290) clears the moby, sets +0x36 = type and +0x3A = the parent's index (0xFF = none) | Gems out of baskets and vases are spawned this way, so their index differs between instances and Despawn leaves 0xFE (not 0xFD) in their +0x48. From the decomp (`moby_spawn/func_level_11_8007E1F8.s`). |
+| 0x80067008 | level tick: ticks since the level began running | Level overlays build load-time state while it is < 10 (Glimmer's Moneybags). From skip_to_level.c and the Glimmer overlay. |
 | 0x80067174 | pointer to the bucket list heads (one word per bucket) | |
 | 0x80066F3C | count of dynamic mobys | +1 on each enemy kill (it spawns something, likely the fodder/butterfly). |
 | moby + 0x00 | pointer to the moby's AI data | Seen 0x00009FA0 here on enemy 0 (type 496) right after flaming it, with +0x34/+0x35 = 0 and +0x44..+0x4B changed, but about a second later the moby was back to its exact alive bytes at the same spot. Not a reliable "dead" marker; may even be a save-state-load artifact (every try began with a state load). The real death marker is +0x48 = 0xFD (below); +0 keeps its pointer on a real kill. Writing that 0x9FA0 state into a live moby (and keeping it) stops the game from picking up gems. |
@@ -89,10 +102,15 @@ Enemies are idle until Spyro is near. Ripto's Rage enemies drop no gems
 | 0x8006AC04 + 4 * n | gems of level n | Cheat; Glimmer (n = 1) 0x8006AC08, seen. n: 0 Summer Forest, 1 Glimmer, 2 Idol Springs, 3 Colossus, 4 Hurricos, 5 Aquaria Towers, 6 Sunny Beach, 7 Ocean Speedway, 9 Autumn Plains, 10 Skelos Badlands, 11 Crystal Glacier, 12 Breeze Harbor, 13 Zephyr, 14 Metro Speedway, 15 Scorch, 16 Shady Oasis, 17 Magma Cone, 18 Fracture Hills, 19 Icy Speedway, 21 Winter Tundra, 22 Mystic Marsh, 23 Cloud Temples, 24 Canyon Speedway, 25 Robotica Farms, 26 Metropolis. |
 | 0x800670B0 | gems picked up (count) | Seen. |
 | 0x80069FD0 + n | orbs of level n (bit flags, byte) | Cheat ("have all orbs" = 0x0F). |
-| level id vs n | n = level id - 10 assumed | Only checked for Glimmer (id 11, n 1). The cheat lists skip n = 8 and 20 (likely the boss levels). |
+| level id vs n | n = [0x80066F54]; id = byte 0x80064994 + n | id - 10 is right for the first four levels only (see 0x80066F90). |
+| 0x8006B084 + n | visited (byte, 1 = the level was entered) | The guidebook shows the level's name, and lets it be opened, only when set (0x8004F6F4); an unvisited level with id % 10 >= 5 is not listed at all. Set by the level loader (0x8001C77C). Synced by spyro_mp_world.c ('B'). Seen. |
+| 0x8006AC84 + 32n | gem bits of level n: bit per moby index (the gem, or the container it came out of) | Set by AddGem. The level load counts the level's gems again from these bits and moves the total by the difference (0x8001D340: total += counted - [0x8006AC04 + 4n]; [0x8006AC04 + 4n] = counted). So merging only the gem counts is undone when the level is entered. From the decomp; the 161-vs-251 split seen by the user fits it. |
+| 0x8003CCB4 | LevelPercent(n): 100 * (gems + 200 * orbs got + 500 * talisman) / (100 * gem target + 200 * orb count + 500 for talisman levels) | Gem target byte 0x800647F4 + n (x100), orb count byte 0x80064834 + n. Called by the guidebook; the mod calls it too. |
+| guidebook pages | 3 pages (worlds): entry counts bytes 0x80066E60 (9, 12, 7), first entry bytes 0x80066E64 (0, 9, 21), level indices in guidebook order bytes 0x80063EA0 | Name of level n: pointer 0x800649B4 + 4 * (32 * [0x80067118 language] + n). From the decomp (0x8004F6F4). |
 | 0x8006702C | total orbs (byte) | Cheat. |
 | 0x8006B264 + n | talisman of level n (byte, 1 = have) | Cheat; writing these mid-level is taken without trouble (progress sync test) (Scorch's is listed as 0x80069273, likely a typo for 0x8006B273). |
-| 0x80064682 / 0x80064686 / 0x8006468A | swim / climb / headbash learned (u16) | Cheat. |
+| 0x80064682 / 0x80064686 / 0x8006468A | swim / climb / headbash learned (u16) | Cheat. These are the paid flags of Moneybags entries 4, 5, 6 (below). |
+| 0x80064670 | Moneybags table: 37 entries of { s16 price, s16 paid } (data label `flags`), then a u16 at 0x80064706 | Paid = 1. Prices from game.data.s: 200, 100, 200, 100, 500, 500, 1000, 400, ... Entry 3 (0x8006467C price 100, 0x8006467E paid) is Glimmer's bridge. Paying: dialogue opcode at 0x8003A6C4 checks [0x800670CC] >= price, then writes paid = s5 and takes the price off 0x800670CC (nothing else). 0x80019800 walks the table (paid 1: refund the price; paid 0: set 1). Writing the flag and taking the price off by hand, then reloading the level gives the paid state. From the decomp; the flag write and the merge were seen in a two-instance test. |
 | 0x8006B084 | levels unlocked | Cheat ("all levels": 0x0101 with a 50000F02 repeat). |
 
 ## Code we hook
@@ -102,7 +120,7 @@ Enemies are idle until Spyro is near. Ripto's Rage enemies drop no gems
 | 0x8004C620 | jal DrawSpyro in the object pass; patched to our stub at 0x8000FE00 (spyro_mp.c). |
 | 0x8004C3D4 | MarkCollected(moby): sets the collected bit, adds +0x53 & 0x7F to 0x80066FB0. Called for gems and for killed enemies. |
 | 0x80041538 | MobyUpdateSector(moby, flags). Bit 2: sector = (x>>13) + ((y>>13)<<5); if it differs from +0x34 (and +0x34 >= 0) it walks the old bucket list to unlink the moby, then pushes it on the new one. The walk (0x80041634) has no end check: a moby not in its list makes it spin forever. That was the multiplayer freeze (freeze dumps: pc 0x80041634, a2 = 4, v0 = 0). Called with flags 2 from 0x8003BE04 (per-moby update 0x8003BB14). |
-| 0x80039678 | AddGem(gem): value v = [0x80064428 + +0x49]; level gems [0x8006AC04 + 4 * [0x80066F54]] += v; 0x800670CC += v; colour into ring 0x80078218 + (0x800670B0 & 31); 0x800670B0 += 1; all-gems message 0x800676B8 = 0x78 when level gems == 100 * [0x800647F4 + level] and orbs/talisman not done; floats the value number (0x80038F90); MarkCollected on itself or its +0x3A owner; sets the owner's bit in 0x8006AC84 + 32 * level. Replicated by spyro_mp_world.c pick_gem; checked equal to a real pickup. |
+| 0x80039678 | AddGem(gem) (overridden by spyro_mp.c to announce spawned gems): value v = [0x80064428 + +0x49]; level gems [0x8006AC04 + 4 * [0x80066F54]] += v; 0x800670CC += v; colour into ring 0x80078218 + (0x800670B0 & 31); 0x800670B0 += 1; all-gems message 0x800676B8 = 0x78 when level gems == 100 * [0x800647F4 + level] and orbs/talisman not done; floats the value number (0x80038F90); MarkCollected on itself or its +0x3A owner; sets the owner's bit in 0x8006AC84 + 32 * level. Replicated by spyro_mp_world.c pick_gem; checked equal to a real pickup. |
 | 0x80066F54 | current level index n (for the per-level tables) | Disassembly of AddGem. |
 | 0x8004132C | Despawn(moby): unlinks from its bucket, sets +0x48 (see above). Callers include 0x80016F84, 0x8001D1D4, 0x8003CAC0, 0x800533F8, 0x80053414. Gem pickup reaches it from 0x8007D5F0. |
 | 0x80015784 | after the camera matrices are built (widescreen hook). |
@@ -110,6 +128,13 @@ Enemies are idle until Spyro is near. Ripto's Rage enemies drop no gems
 | 0x80044504 | DrawMobys: draws what ListMobys listed. Calling ListMobys + DrawMobys with 0x80066F14 pointing at a small array of our own draws just those mobys (used for remote Sparx). | In OpenPete: (1) the copied mobys must live in guest_alloc memory, since the engine refuses mod writes below physical 0x10000 (the old kernel-RAM spot reads back as zeros); (2) ListMobys puts Sparx (class 0x78) in the animated record queue (polybuf end - 0x1000, stride 0x44, moby pointer at +0x40) with drawn verdict +0x4D = 2, like the local Sparx; (3) the native renderer replaces its record copy on a second cull in the same tick and its regular draw hook drops appended records, so the engine's moby_cull_append (mod API 15) adds the second cull's records to the list. Seen in OpenPete with two instances, December 2026.
 | 0x80048F04 | DrawFlame: draws Spyro's flame breath from the flame state at 0x8006AA1C. Only reads it (no damage). Found by NOPing each object-pass call (jal at 0x8004C644) while flaming: only this one removes the flame. |
 | 0x8006AA1C | flame state: +0/+4/+8 flame origin x,y,z (s32, near the mouth); +0x20 8 bytes = frame of each of 8 flame parts (0 = none); +0x28 8 bytes per part; +0xB0..+0xC3 rotation matrix. DrawFlame reads only these. +0x98 = m_IsFlameActive (from OpenPete `games/common/renderer/flame.c`, FL_ACTIVE): DrawFlame ignores it, but OpenPete's native renderer redraws a flame record at present only when it is set, so a second flame drawn through `api->call` needs it set too (read in the source, fix not yet seen in a running game). A burst lasts ~0.6 s: +0x20 counts up (05030406.. -> 1d1b1c1e -> 0). Seen; written by 0x8002F174..0x8002F3F4 (Spyro's flame code). |
+| 0x800422CC | inside DrawSpyro: when flame byte +0x9A (0x8006AAB6) is set, copies Spyro's model rotation in camera space (0x14 bytes) into the flame attach matrix +0xB0. Spyro's flame code (0x8002FC20) sets +0x98 and +0x9A together. So a ghost drawn with +0x9A clear keeps the sender's matrix, built from the sender's camera: its flame points the wrong way. Fix in spyro_mp.c (write_flame_active). From the decomp (`asm/spyrodraw.s`); the in-game look not yet checked. |
+| 0x8002365C | TerrainAnimFlags(id, and, or): for every terrain animation entry (lists at 0x800681D4, 7 x {count, pointer}) whose byte 0 == id: byte 1 = (byte 1 & and) \| or. (id, 0xFC, 0) starts it playing. | Handwritten, `asm/environment.s`. |
+| 0x80023710 | TerrainAnimFrame(id, frame, skip mask): byte 2 = frame for entries of that id. | Same file. |
+| 0x8007DED0 | Glimmer (level_11 overlay): Moneybags' AI case. Under 10 ticks into the level with entry 3 paid: TerrainAnimFlags(1, 0xFC, 0), TerrainAnimFrame(1, 58, 0) (the bridge out at once), +0x49 = 1, Despawn(himself). After a live payment (0x8007E090, when [0x80067ED4] & 2): TerrainAnimFlags(1, 0xFC, 0) (the bridge animates out), +0x48 = 91. The bridge is terrain animation 1. | Recompiled C, `generated/level_11`. Not yet seen on screen from the mod's call. |
+| 0x800175A4 | PauseOpen: state 4, substate 0, plays the pause sound. Called by gameplay on Start; the mod calls it to reach Save Game and Exit Level. |
+| 0x800176A4 | Pause (state 4). Substate 0x800698F0: 0 opening (timer 0x800698EC to 0x20), 1 main page, 2 closing (timer to 0x11, then the action), 3 guidebook. Row 0x800698F4; page 0x800698F8: 0 main, 1 Save Game, 2 Options, 3 Sound, 4 the Quit Game? confirm. Rows (label table 0x80063A9C): 0 Continue, 1 Guidebook, 2 Save Game, 3 Options, 4 Sound, 5 Exit Level (Quit Game when 0x80066EE4 is set, a homeworld; hidden in Glimmer before Summer Forest was visited). Cross on the main page: row 1 substate 3, row 2 page 1, row 3 page 2, row 4 page 3, row 5 substate 2 (or page 4 in a homeworld). Closing with page 0, row 5: Exit Level (0x80019928(-1), or 0x80019230 for ids ending in 6); with page 4: 0x8001A6F8. Writing what cross writes once substate is 1 works (seen: Save Game page and Exit Level). |
+| 0x8001A6F8 | QuitToTitle: state 9, which fades and goes to the title (to the homeworld instead when lives < 0). Called directly from gameplay it goes to the title (seen). |
 | 0x8004C534 | the object pass: 0x8001B3E4, ListMobys, DrawMobys, 0x80046FD8, 0x800499D4, 0x8002B078, DrawSpyro x2, DrawSpyroShadow, 0x80048F04. |
 | 0x80077E3C / 0x80079878 | title overlay: card line / menu sprite (spyro_title.c). |
 

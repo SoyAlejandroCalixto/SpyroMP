@@ -52,6 +52,9 @@
 #define SPYRO_MP_LIST_MOBYS  0x80043858u  /* moby pass: lists the visible mobys */
 #define SPYRO_MP_DRAW_MOBYS  0x80044504u  /* draws the listed mobys */
 #define SPYRO_MP_READ_PAD    0x8001271Cu  /* fills g_Pad from the controller, first thing in the update */
+#define SPYRO_MP_ADD_GEM     0x80039678u  /* AddGem(gem moby) */
+#define SPYRO_MP_TERRAIN_ANIM 0x8002365Cu /* TerrainAnimFlags(id, and, or) */
+#define SPYRO_MP_START_DIALOG 0x80015BE4u /* StartDialog(moby, ...) */
 #define SPYRO_MP_PAD_STATE   0x800683A0u  /* g_Pad.state: held, pressed, released (u32 each) */
 #define SPYRO_MP_TITLE_PHASE 0x80067E08u  /* title phase; substate at +4 */
 #define SPYRO_MP_STATE_TITLE 0x0Bu
@@ -59,7 +62,13 @@
 const openpete_mod_api_t* g_mp_api;
 static openpete_mod_t* g_self;
 
-void spyro_mp_world_tick(void);   /* spyro_mp_world.c */
+void spyro_mp_world_tick(CPUState* cpu);   /* spyro_mp_world.c */
+void spyro_mp_world_add_gem(uint32_t gem);
+uint32_t spyro_mp_world_anim_flags(uint32_t id);
+void spyro_mp_world_anim_changed(uint32_t id, uint32_t and_mask, uint32_t or_bits);
+int spyro_mp_world_refuse_dialog(uint32_t moby);
+int spyro_mp_menu_pad(uint32_t raw, uint32_t* block);   /* spyro_mp_menu.c */
+void spyro_mp_menu_tick(CPUState* cpu);
 
 typedef struct {
     uint8_t block[SPYRO_MP_BLOCK], shadow[SPYRO_MP_SHADOW], sparx[SPYRO_MP_SPARX], flame[SPYRO_MP_FLAME];
@@ -96,12 +105,18 @@ static void write_flame(const uint8_t* in) {
 /* m_IsFlameActive, flame state +0x98. DrawFlame itself ignores it, but
  * OpenPete's native renderer redraws each flame record at present only when
  * it is set. A ghost's flame is active while any of its 8 parts has a frame
- * (+0x20..+0x27), so it is not sent over the network. */
+ * (+0x20..+0x27), so it is not sent over the network.
+ * Byte +0x9A (set with +0x98 by Spyro's flame code, 0x8002FC20) makes
+ * DrawSpyro copy the model's camera-space rotation into the flame's attach
+ * matrix (+0xB0, spyrodraw.s 0x800422CC). Without it a ghost's flame kept
+ * the matrix of the sender's camera and pointed wherever that camera looked;
+ * with it DrawSpyro rebuilds the matrix from the ghost's own facing and our
+ * camera. */
 #define FLAME_ACTIVE_OFF 0x98u
 static void write_flame_active(const uint8_t* in) {
     uint32_t on = 0;
     for (int k = 0; k < 8; ++k) on |= in[0x20 + k];
-    psx_mod_write_word(SPYRO_MP_FLAME_ADDR + FLAME_ACTIVE_OFF, on ? 1u : 0u);
+    psx_mod_write_word(SPYRO_MP_FLAME_ADDR + FLAME_ACTIVE_OFF, on ? 0x00010001u : 0u);   /* +0x98, +0x9A */
 }
 
 static int32_t rd32(const uint8_t* b, int off) { int32_t v; memcpy(&v, b + off, 4); return v; }
@@ -294,7 +309,11 @@ static void on_read_pad(CPUState* cpu) {
         s_title_cursor = TITLE_ROW;
         s_title_row_shown = 0;
         s_title_loading = 0;
-        if (filtering) { g_mp_api->pad_filter(g_self, 0, 0, 0); filtering = 0; }
+        /* the pause menu overlay (spyro_mp_menu.c) */
+        uint32_t block = 0;
+        spyro_mp_menu_pad(~g_mp_api->pad_unfiltered(g_self) & 0xFFFFu, &block);
+        if (block) { g_mp_api->pad_filter(g_self, 0, block, 2); filtering = 1; }
+        else if (filtering) { g_mp_api->pad_filter(g_self, 0, 0, 0); filtering = 0; }
         return;
     }
     const uint32_t raw = ~g_mp_api->pad_unfiltered(g_self) & 0xFFFFu;
@@ -476,7 +495,17 @@ static void on_update(CPUState* cpu) {
         read_ram(sparx, me.sparx, SPYRO_MP_SPARX);
     spyro_mp_net_publish(&me);
     collect_ghosts(&me, state, level);
-    spyro_mp_world_tick();
+    spyro_mp_world_tick(cpu);
+    spyro_mp_menu_tick(cpu);
+    if (getenv("SPYRO_MP_PAUSE_LOG")) {   /* tests: game state, level and the game's pause variables on each change */
+        static uint32_t last[5];
+        const uint32_t v[5] = { state, psx_mod_read_word(0x800698F0u), psx_mod_read_word(0x800698F4u), psx_mod_read_word(0x800698F8u), level };
+        if (memcmp(v, last, sizeof v)) {
+            memcpy(last, v, sizeof v);
+            fprintf(stdout, "pause state=%u sub=%u row=%u page=%u level=%u\n", v[0], v[1], v[2], v[3], v[4]);
+            fflush(stdout);
+        }
+    }
     poll_settings();
     {   /* Room Setup's status line, twice a second */
         static unsigned n;
@@ -495,6 +524,33 @@ static void on_update(CPUState* cpu) {
             }
         }
     }
+}
+
+/* AddGem(gem): the world sync announces the gems that were spawned (out of
+ * a basket, ...) from here; see spyro_mp_world.c. */
+static void on_add_gem(CPUState* cpu) {
+    spyro_mp_world_add_gem(cpu->a0);
+    g_mp_api->base(cpu);
+}
+
+/* TerrainAnimFlags(id, and, or): a change made by gameplay is sent to the
+ * others (spyro_mp_world.c, message 'A'). */
+static void on_terrain_anim(CPUState* cpu) {
+    const uint32_t id = cpu->a0, and_mask = cpu->a1, or_bits = cpu->a2;
+    const uint32_t before = spyro_mp_world_anim_flags(id);
+    g_mp_api->base(cpu);
+    if (spyro_mp_world_anim_flags(id) != before) spyro_mp_world_anim_changed(id, and_mask, or_bits);
+}
+
+/* StartDialog(moby, ...): not for an NPC whose state is another player's. */
+static void on_start_dialog(CPUState* cpu) {
+    if (spyro_mp_world_refuse_dialog(cpu->a0)) {
+        static unsigned n;
+        if (getenv("SPYRO_MP_DEBUG") && (n++ % 30u) == 0u)
+            g_mp_api->log(g_self, OP_MOD_LOG_INFO, "dialog of moby %08x refused: its state is another player's", cpu->a0);
+        return;
+    }
+    g_mp_api->base(cpu);
 }
 
 /* The game is quitting, or the mod reloads after its settings were applied:
@@ -550,6 +606,9 @@ int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
     if (api->override_addr(self, SPYRO_MP_UPDATE, on_update) != 0) return 2;
     if (api->override_addr(self, SPYRO_MP_DRAW_SPYRO, on_draw_spyro) != 0) return 3;
     if (api->override_addr(self, SPYRO_MP_READ_PAD, on_read_pad) != 0) return 4;
+    if (api->override_addr(self, SPYRO_MP_ADD_GEM, on_add_gem) != 0) return 7;
+    if (api->override_addr(self, SPYRO_MP_TERRAIN_ANIM, on_terrain_anim) != 0) return 8;
+    if (api->override_addr(self, SPYRO_MP_START_DIALOG, on_start_dialog) != 0) return 9;
     if (api->override_ovl(self, TITLE_OVERLAY, TITLE_CARD_LINE, on_card_line) != 0) return 5;
     if (api->override_ovl(self, TITLE_OVERLAY, TITLE_SPRITE, on_title_sprite) != 0) return 6;
     api->register_shutdown_hook(self, on_shutdown);

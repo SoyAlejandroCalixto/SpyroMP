@@ -40,6 +40,13 @@ the game functions we call or hook, and how each fact was found.
 - Stop only the processes you started. A build that fails with
   "Permission denied" means the user has the game open: ask them to close
   it, do not kill it.
+- After every code change, rebuild without being asked (`build-mod.sh` for
+  the mod, `build-engine.sh` for engine changes) so the staged build in
+  `.ignore/openpete/` is always the latest, then test it.
+- When getting the game to a given spot or situation would cost a lot of
+  effort (reaching a level, an enemy, an item, a dialog by script), ask the
+  user to do it instead: they can play there in minutes. Prepare what is
+  needed first (a dump the mod writes on request, a log), then ask.
 - Commit and push only when asked. `PLAN.md` is local and gitignored.
 - `.ignore/` is scratch: put temporary work there, and nothing that cannot
   be lost.
@@ -50,7 +57,8 @@ the game functions we call or hook, and how each fact was found.
   mod loader and API). `games/spyro-2/` Spyro 2 glue and its RAM map.
 - `mods/spyro-mp/` the multiplayer mod: `native/spyro_mp.c` (ghosts,
   title-screen entries, LOADING, settings polling), `native/spyro_mp_world.c`
-  (gem and world sync), `native/spyro_mp_net.cpp` (UDP sessions, room
+  (gem and world sync), `native/spyro_mp_menu.c` (pause menu overlay and
+  guidebook), `native/spyro_mp_net.cpp` (UDP sessions, room
   finder over HTTPS/WebSocket, memory card hand-off), `mod.toml` (settings).
 - `scripts/dev/` our build, run and test scripts, with inject scripts in
   `scripts/dev/inject/`. Anything reusable goes here, in git.
@@ -120,7 +128,21 @@ Screenshots: `.ignore/openpete/screenshots/`.
   `SPYRO_MP_PORT` (default 27542), `SPYRO_MP_MAX`. Test-only:
   `SPYRO_MP_FAKE=<dx>` (a ghost of our own Spyro dx units away, no second
   instance), `SPYRO_MP_WORLD_LOG=<file>` and `SPYRO_MP_WORLD_WATCH=<i,j>`
-  (world-sync log), `SPYRO_MP_CARD_TEST_BLANK=1`.
+  (world-sync log), `SPYRO_MP_CARD_TEST_BLANK=1`, `SPYRO_MP_TEST_PAY=<entry>`
+  (600 ticks into gameplay: pays that Moneybags entry and fakes one spawned
+  gem pickup; the other instance's world log shows `dyn r1 pay m1`),
+  `SPYRO_MP_PAUSE_LOG=1` (logs game state, level and the game's pause
+  variables on each change).
+- `python scripts/dev/read-ram.py --near [n]` reads the PSX RAM of the
+  running game (the user's too, read only, no input sent) and lists the
+  mobys closest to Spyro; without `--near` it dumps the 2 MB to a file.
+  With the user standing at the spot, this is the quickest way to find a
+  moby's index and type.
+- Start in gameplay opens the mod's pause overlay (`spyro_mp_menu.c`,
+  ImGui), never the game's pause. Screenshots include it.
+- `RUN_ARGS="--skip-to-level glimmer" bash scripts/dev/run.sh ...` starts
+  straight in a level (about 10 s), no inject script needed; it works for
+  two instances in one session too.
 - Room keys are global on the room-finder server: use a random key per
   test. `TEST` is already taken, and a host with a taken key gets
   "room key in use, choose another".

@@ -25,3 +25,129 @@ the game functions we call or hook, and how each fact was found.
 - When a fact turns out wrong, fix or remove it in the map.
 - A game without a RAM map gets one (`games/<game>/RAM_MAP.md`) the first
   time something is learned about it.
+
+## Rules from the owner
+
+- Never modify the real memory cards. `.build/` (the old port's local
+  build, gitignored, about 6 GB) holds `card1.mcd`/`card2.mcd`: never delete
+  it. Tests use the cards of the staged build in `.ignore/openpete/cards/`.
+- Never send OS-level keystrokes or clicks (keybd_event, SendKeys, SendInput):
+  they land in whatever window has focus, once the user's Discord. Drive the
+  game only with the in-process inject scripts below.
+- Never take, type or store the user's passwords; the user runs sudo.
+- No launcher: the exe boots straight into the game, and every setting lives
+  in the in-game menus.
+- Stop only the processes you started. A build that fails with
+  "Permission denied" means the user has the game open: ask them to close
+  it, do not kill it.
+- Commit and push only when asked. `PLAN.md` is local and gitignored.
+- `.ignore/` is scratch: put temporary work there, and nothing that cannot
+  be lost.
+
+## Layout
+
+- `core/` engine (renderer, input, menus in `core/ui/openpete_menu.c`,
+  mod loader and API). `games/spyro-2/` Spyro 2 glue and its RAM map.
+- `mods/spyro-mp/` the multiplayer mod: `native/spyro_mp.c` (ghosts,
+  title-screen entries, LOADING, settings polling), `native/spyro_mp_world.c`
+  (gem and world sync), `native/spyro_mp_net.cpp` (UDP sessions, room
+  finder over HTTPS/WebSocket, memory card hand-off), `mod.toml` (settings).
+- `scripts/dev/` our build, run and test scripts, with inject scripts in
+  `scripts/dev/inject/`. Anything reusable goes here, in git.
+- `.ignore/` (gitignored) is scratch space only: unpacked archives, copies,
+  logs, screenshots, build output. Everything in it must be safe to delete;
+  never keep the only copy of something useful there. Its notable contents,
+  all recreatable: `.ignore/openpete/` (the staged Windows build that runs:
+  `SpyroMP2.exe`, `sdk/`, `mods/`, test `cards/`, `screenshots/`) and
+  `.ignore/disc/` (the user's Spyro 2 disc image, unpacked from the `.7z`
+  there; if it is gone, ask the user for one).
+
+## Building
+
+The engine builds in a podman container inside WSL (distro `archlinux`),
+from a clone of the engine at `~/openpete` in WSL, not from this checkout.
+The scripts copy this checkout's changes into that clone.
+
+- Engine (2 to 10 minutes, run it in the background), from Git Bash:
+  `bash scripts/dev/build-engine.sh` (add `game` to also rebuild the
+  recompiled game, needed only when game code changes). It copies every
+  file changed against HEAD under `core games scripts cmake CMakeLists.txt`
+  into `~/openpete`, builds Windows and stages the result into
+  `.ignore/openpete/`. Log: `.ignore/engine-build.log`.
+- Mod only (seconds, no WSL): `bash scripts/dev/build-mod.sh`. A mod-only
+  change needs only this; a mod API change needs both.
+- First-time WSL setup: `scripts/dev/decomp-wsl.sh <disc .bin>` (run in WSL)
+  extracts the game sources; it needs the PsyQ headers at `~/psyq/include47`.
+
+Fences the container build enforces; run them locally first:
+
+- `python scripts/fences/host_control_coverage.py tree .`: every menu row
+  setter must belong to a registry row; a setter outside one needs a
+  `/* host-control: exempt: <reason> */` comment.
+- Other fences live in `scripts/fences/`; the build log names the one that
+  failed.
+
+## Running and testing without the user
+
+`bash scripts/dev/run.sh <seconds> [inject script]` runs the staged game
+with `--no-config` (the user's `openpete.toml` is ignored), a virtual pad
+(`OPENPETE_INPUT_VGAMEPAD=1`), input live without focus
+(`--pad-unfocused 1`) and `SPYRO_MP_DEBUG=1`. Log: `.ignore/run.log`.
+Screenshots: `.ignore/openpete/screenshots/`.
+
+- `scripts/dev/inject/new-game.inj` (run 75 s) gets from boot to playable
+  Summer Forest; `settings.inj` opens the settings page.
+- Inject format, one action per line, `<ms>ms <verb> ...`, `#` comments:
+  `pad south 1` / `pad south 0` (press, release; south = cross, east, west,
+  north, start, dpup, dpdown, dpleft, dpright), `keydown Return` /
+  `keyup Return` (SDL key names), `text kappy` (typed text), `shot`,
+  `close`. Mouse verbs: `move`, `rel`, `down`, `up`, `click2`, `wheel`.
+  Parser: `core/input/host_mouse.c`.
+- The inject clock's offset to the game varies by run (seen 10 to 16 s):
+  do not rely on exact timing; repeat presses, or check the log's
+  `title phase` lines to see where a press landed.
+- At the Press Start screen only `pad south` (cross) worked in tests;
+  `pad start` and `Return` did not register there.
+- Screenshots are large PNGs: shrink them with PIL (at most about 1120x380
+  combined) before reading them, or the read is refused.
+- Two instances on one machine test multiplayer: one with
+  `SPYRO_MP_MODE=host`, one with `SPYRO_MP_MODE=join SPYRO_MP_ADDR=127.0.0.1`,
+  each with its own `RUN_LOG`. Mod environment overrides: `SPYRO_MP_MODE`
+  (off, host, join), `SPYRO_MP_NAME`, `SPYRO_MP_ROOM`, `SPYRO_MP_ADDR`,
+  `SPYRO_MP_PORT` (default 27542), `SPYRO_MP_MAX`. Test-only:
+  `SPYRO_MP_FAKE=<dx>` (a ghost of our own Spyro dx units away, no second
+  instance), `SPYRO_MP_WORLD_LOG=<file>` and `SPYRO_MP_WORLD_WATCH=<i,j>`
+  (world-sync log), `SPYRO_MP_CARD_TEST_BLANK=1`.
+- Room keys are global on the room-finder server: use a random key per
+  test. `TEST` is already taken, and a host with a taken key gets
+  "room key in use, choose another".
+- Useful log lines: `session: host :27542`, `room "<KEY>" open`,
+  `room settings changed: restarting the session`, `title phase <ph>,<sub>`.
+- Anything visual the user should judge (look, timing) still needs their
+  eyes: say what was not seen on screen.
+
+## Engine and mod facts that cost time to find
+
+- Mod settings: the in-game Apply writes `openpete.toml`, but a prebuilt mod
+  (DLL, no `src/`) is never hot-reloaded; only its config is re-parsed. The
+  mod polls its settings every 30 ticks (`poll_settings` in `spyro_mp.c`)
+  and restarts the session when they change. Read settings through the mod
+  API each time; never cache them at entry only.
+- Menus: settings pages map through tables (`SET_MAIN`, `SET_VIS`,
+  `SET_PREF`, `set_row`) in `core/ui/openpete_menu.c`; add a row to a table,
+  not to the dispatch.
+- The native flame renderer (`games/common/renderer/flame.c`) draws a flame
+  only while its record's `m_IsFlameActive` (+0x98) is set; remote flames
+  set it per ghost and restore the local value.
+- Title screen phases, the memory card skip and the LOADING timing are in
+  `games/spyro-2/RAM_MAP.md` and `draw_title_entries` in `spyro_mp.c`.
+- The upstream project's own docs are in `docs/` (mkdocs) and its code is
+  heavily commented: grep the header of a subsystem before guessing.
+- Shell scripts must keep LF line endings: Python's `open(p, 'w')` on
+  Windows writes CRLF, and WSL's bash then fails with
+  "set: pipefail: invalid option name". Write with `newline='\n'`.
+- Paths from Git Bash to WSL: pass `cygpath -m` (forward slashes) to
+  `wslpath`; backslashes are lost on the way.
+- New scripts that set `OPENPETE_*` variables must mention `WSLENV` (or carry
+  the marker `wslenv-guard: no-launch`), or the engine build's wslenv fence
+  fails.

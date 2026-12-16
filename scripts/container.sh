@@ -341,7 +341,7 @@ form_game() {
 }
 
 # The import table of a Windows exe names only system DLLs and OpenAL32.dll.
-WIN_SYSTEM_DLLS="advapi32 bcrypt cfgmgr32 comdlg32 crypt32 d3d11 d3d12 dbghelp dinput8 dwmapi dxgi gdi32 hid imm32 kernel32 msvcrt ntdll ole32 oleaut32 opengl32 psapi setupapi shell32 shlwapi user32 userenv uxtheme version winmm ws2_32 xinput1_4 api-ms-win-crt-*"
+WIN_SYSTEM_DLLS="advapi32 bcrypt cfgmgr32 comdlg32 crypt32 d3d11 d3d12 dbghelp dinput8 dwmapi dxgi gdi32 hid imm32 kernel32 msvcrt ntdll ole32 oleaut32 opengl32 psapi setupapi shell32 shlwapi user32 userenv uxtheme version winhttp winmm ws2_32 xinput1_4 api-ms-win-crt-*"
 
 form_windows() {
     check_submodules

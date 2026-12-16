@@ -1,0 +1,26 @@
+#!/bin/bash
+# scripts/dev/build-engine.sh - build the Windows engine from this checkout.
+#
+# Run from Git Bash on Windows. The build itself runs in WSL (distro
+# archlinux, override with WSL_DISTRO) inside the podman container, from a
+# clone of the engine at ~/openpete in WSL: the files this checkout changed
+# against HEAD (tracked and new, under core games scripts cmake
+# CMakeLists.txt) are copied into that clone first, then the result is staged
+# into .ignore/openpete/ where it runs.
+#
+#   scripts/dev/build-engine.sh          engine only
+#   scripts/dev/build-engine.sh game     also rebuild the recompiled game
+#
+# Output goes to .ignore/engine-build.log; the last lines are printed.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+mkdir -p "$ROOT/.ignore"
+{ git -C "$ROOT" diff --name-only HEAD -- core games scripts cmake CMakeLists.txt
+  git -C "$ROOT" ls-files --others --exclude-standard -- core games scripts cmake; } \
+  | sort -u > "$ROOT/.ignore/changed.txt"
+echo "changed files: $(wc -l < "$ROOT/.ignore/changed.txt")"
+WROOT=$(MSYS_NO_PATHCONV=1 wsl.exe -d "${WSL_DISTRO:-archlinux}" -- wslpath -a "$(cygpath -m "$ROOT")" | tr -d '\r')
+MSYS_NO_PATHCONV=1 wsl.exe -d "${WSL_DISTRO:-archlinux}" -- bash "$WROOT/scripts/dev/engine-wsl.sh" "$WROOT" "${1:-}" \
+  > "$ROOT/.ignore/engine-build.log" 2>&1 || { tail -30 "$ROOT/.ignore/engine-build.log"; exit 1; }
+grep -E "error|FAILED|REFUSED" "$ROOT/.ignore/engine-build.log" | tail -15 || true
+tail -3 "$ROOT/.ignore/engine-build.log"

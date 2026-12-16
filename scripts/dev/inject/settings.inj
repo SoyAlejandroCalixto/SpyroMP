@@ -1,0 +1,10 @@
+# Press Start, then down twice to SETTINGS and open it; screenshot the page.
+14000ms pad south 1
+14200ms pad south 0
+30000ms pad dpdown 1
+30200ms pad dpdown 0
+30600ms pad dpdown 1
+30800ms pad dpdown 0
+31400ms pad south 1
+31600ms pad south 0
+33000ms shot

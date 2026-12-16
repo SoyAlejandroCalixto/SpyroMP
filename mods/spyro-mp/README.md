@@ -33,7 +33,7 @@ down and cross open the settings menu on that page.
 The ROOM SETUP page of the settings menu shows the mod's settings: mode (off,
 host, join), player name, room key, max players and the host address for a
 direct connection. Text rows are typed after Enter or cross. Apply saves them;
-the mod reloads, which closes the session and starts the new one. The Mods tab
+within a second the mod sees the change, closes the session and starts the new one. The Mods tab
 of the overlay (M) shows the same settings and the UDP port. Environment variables override the settings for one run:
 `SPYRO_MP_MODE`, `SPYRO_MP_NAME`, `SPYRO_MP_ROOM`, `SPYRO_MP_ADDR`,
 `SPYRO_MP_PORT`, `SPYRO_MP_MAX`.

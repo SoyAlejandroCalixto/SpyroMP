@@ -1,57 +1,65 @@
-# Spyro recomp (source)
+# OpenPete
 
-Native PC builds of the PlayStation Spyro games through static recompilation
-([PSXRecomp](https://github.com/mstan/psxrecomp)), from **your own** disc
-images. No game data or game code is included.
+Cross-platform PC port of the original PSX Spyro trilogy. The games' MIPS
+code is statically recompiled to C at build time, the PSYQ system library
+is replaced by a host re-implementation, and a native Vulkan renderer draws
+the scene from gameplay state.
 
-## Layout
+## Documentation
 
-- `kits/<edition>/` – one PSXRecomp project per game and region
-  (`spyro1`, `spyro1-ntsc`, `spyro2`, `spyro2-ntsc`, `spyro3`, `spyro3-ntsc`,
-  `spyro3-ntsc-v10`). `kits/common/` holds the shared game-side sources
-  (in-game menu, save-state UI, widescreen, border crop) that every kit copies.
-- `buildtools/` – disc identification, pinned framework/toolchain downloads
-  (SHA256-checked) and the patches applied to the framework.
-- `build.py` – builds one game from a `.cue`.
+The documentation source is under `docs/src/`, one directory per section.
+Build it with `scripts/build-docs.sh`; `scripts/build-docs.sh --serve` runs a
+live preview.
 
-## Build
+- [User](docs/src/user/index.md) - installing, playing, settings, the
+  config file, key bindings, texture, music and sound packs.
+- [Modding](docs/src/modding/index.md) - writing mods against the SDK,
+  published at https://openpete.com/docs/modding/.
+- [Developer](docs/src/developer/README.md) - architecture,
+  [building](docs/src/developer/building.md), unattended runs, the oracle,
+  and the recompiler and renderer notes.
 
-Needs Python 3.10+. On Windows the pinned cmake + clang pack is downloaded;
-on Linux the system compiler is used.
+## Building
 
+The recommended build runs in containers (podman or docker) and needs no
+compiler on the host:
+
+```bash
+git clone --recursive <openpete repository URL> openpete && cd openpete
+scripts/container.sh engine                    # core libraries + unit tests
+OPENPETE_PSYQ_INCLUDE=/path/to/psyq/include \
+    scripts/container.sh decomp spyro-1        # the decompilation
+scripts/container.sh game spyro-1              # recompile, build, boot check
+scripts/container.sh windows spyro-1           # the Windows cross build
 ```
-python build.py path/to/game.cue
-```
 
-The disc is identified by its serial and verified (size + SHA-1). Output:
-`.build/games/<edition>/project/build-release/<Exe>`.
+The same commands build `spyro-2` and `spyro-3`. Each game needs inputs
+the project does not distribute:
 
-Options: `--clean` (fresh project), `--skip-generate` (reuse generated C
-after kit-only changes), `--no-verify`, `--kit <folder>`,
-`SPYRO_BUILD_HOME=<dir>` to move the `.build` cache.
+| Game | PSYQ SDK headers (decompilation) | Disc image (`.cue` + `.bin`, NTSC-U) |
+| --- | --- | --- |
+| `spyro-1` | your own copy, version 4.0 | Spyro the Dragon, `SCUS-94228.cue` |
+| `spyro-2` | your own copy, version 4.7 | Spyro 2: Ripto's Rage!, `SCUS-94425.cue` |
+| `spyro-3` | none: the decompilation tracks the two it includes | Spyro: Year of the Dragon, `SCUS-94467.cue` |
 
-## Spyro 2 multiplayer (NTSC-U, work in progress)
+The disc image is a raw dump of your own copy of the original disc,
+placed in `games/<game>/<game>/build/` under the name above (described
+under [Disc image](docs/src/developer/building.md#disc-image)).
+[Building](docs/src/developer/building.md) lists where each input goes, the
+native build and its prerequisites, the presets and each gate's container
+form.
 
-Phase 1: several Spyros in the same level see each other. One player hosts
-(their game is the server, no dedicated server); the others join over UDP.
-Configure `multiplayer.ini` next to `Spyro2NTSC.exe` (`mode = host|join`,
-`address`, `port`, `name`, `max_players` 1–24), or the `SPYRO_MP_*`
-environment variables. Sources: `kits/spyro2-ntsc/spyro_mp*.{c,cpp,h}`.
-`tools/` holds the reverse-engineering helpers (debug-server client, MIPS
-xref/disassembler).
+## Contributing
 
-## Supported discs
-
-| Kit | Game | Serial |
-|---|---|---|
-| spyro1 | Spyro the Dragon (PAL) | SCES-01438 |
-| spyro1-ntsc | Spyro the Dragon (NTSC-U) | SCUS-94228 |
-| spyro2 | Spyro 2: Gateway to Glimmer (PAL, `.sbi` required) | SCES-02104 |
-| spyro2-ntsc | Spyro 2: Ripto's Rage! (NTSC-U) | SCUS-94425 |
-| spyro3 | Spyro: Year of the Dragon (PAL, `.sbi` required) | SCES-02835 |
-| spyro3-ntsc | Spyro: Year of the Dragon (NTSC-U v1.1) | SCUS-94467 |
-| spyro3-ntsc-v10 | Spyro: Year of the Dragon (NTSC-U v1.0) | SCUS-94467 |
+openpete is not accepting contributions at this time, and pull requests are
+turned off. The source is published to be read and learned from. See
+`CONTRIBUTING.md` for the terms that apply when contributions open.
 
 ## License
 
-PolyForm Noncommercial 1.0.0 – see `LICENSE` (keep its `Required Notice`).
+Source code is offered under the MIT License (`LICENSE`). The Spyro
+decompilation submodule, PsyCross, psxrecomp, and other vendored deps retain
+their respective upstream licenses; see `NOTICE.md`.
+
+This project is not affiliated with or endorsed by Sony, Insomniac Games,
+or Activision.

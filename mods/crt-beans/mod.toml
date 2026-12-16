@@ -1,0 +1,97 @@
+# crt-beans: CRT display simulation. A port of Andrew Duffey's crt-beans,
+# the "fast" three-pass variant (MIT, see LICENSE).
+#
+# Electron-beam spot brightness and width vary with signal intensity, so
+# the scanlines stay correct at any output resolution instead of aliasing
+# against the pixel grid; an aperture-grille phosphor mask follows. The
+# three passes chain in registration order over the composed frame, and
+# one parameter block feeds all three. Post-process only: the passes read
+# pixels and write pixels, and the mod never touches guest RAM.
+#
+# uses: `api->shader_register` - compiles each of the three fragment shaders at load
+# uses: `api->postfx_register` - places each pass at OP_POSTFX_COMPOSITE, after the HUD, with its order in the chain
+# uses: `api->postfx_set_uniforms` - hands all three passes the same parameter block
+# uses: `api->postfx_enable` - switches the chain on, since a pass is registered disabled
+# uses: `api->config_float` - reads the seven [[config]] rows the Mods panel renders
+# uses: `api->log` - names a shader that failed to build, so the log says why the effect is missing
+# uses: `api->ui_status` - reports how many of the three passes are live
+
+[mod]
+id      = "crt-beans"
+name    = "CRT (crt-beans)"
+version = "1.0.0"
+game    = ["spyro-1", "spyro-2", "spyro-3"]
+api     = 1
+state    = "none"      # GPU-only chain; nothing to carry across a state load
+runahead = "pure"      # no tick hooks; nothing to suppress during speculation
+sim_mutative = false  # writes no guest RAM: outside the save modset tag
+
+[[config]]
+key = "crt.max_spot_size"
+type = "float"
+default = 0.90
+min = 0.6
+max = 1.0
+label = "Max spot size"
+group = "CRT"
+help = "Electron-beam spot size at full white, as a proportion of one scanline; lower = deeper scanline gaps"
+
+[[config]]
+key = "crt.min_spot_size"
+type = "float"
+default = 0.40
+min = 0.3
+max = 1.0
+label = "Min spot size"
+group = "CRT"
+help = "Spot size floor at black, as a proportion of the max; raising it flattens the intensity-to-width response"
+
+[[config]]
+key = "crt.mask_type"
+type = "int"
+default = 2
+min = 0
+max = 2
+label = "Phosphor mask"
+group = "CRT"
+help = "0 = off, 1 = subpixel grille, 2 = dynamic grille"
+
+[[config]]
+key = "crt.subpixel_pattern"
+type = "int"
+default = 0
+min = 0
+max = 1
+label = "Subpixel order"
+group = "CRT"
+help = "0 = RGB, 1 = BGR - your monitor's physical subpixel layout; the mask lights individual subpixels, so a mismatch tints it (mask_type 1 only)"
+
+[[config]]
+key = "crt.subpixel_triad_px"
+type = "int"
+default = 4
+min = 2
+max = 5
+label = "Triad width (px)"
+group = "CRT"
+help = "Monitor pixels per phosphor triad (mask_type 1 only)"
+
+[[config]]
+key = "crt.mask_triads"
+type = "int"
+default = 550
+min = 400
+max = 800
+label = "Triads across screen"
+group = "CRT"
+help = "Phosphor triads across the screen width; resampled to the output resolution, so it is subpixel-agnostic (mask_type 2 only)"
+
+[[config]]
+key = "crt.output_gamma"
+type = "int"
+default = 1
+min = 0
+max = 1
+label = "Output encode"
+group = "CRT"
+help = "0 = sRGB, 1 = 2.2 gamma"

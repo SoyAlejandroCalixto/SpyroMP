@@ -1,0 +1,346 @@
+# freecam-corpus.manifest - (level, pose) tuples for the debug-freecam golden.
+#
+# One row per pose:  <level> | pos=(x, y, z) yaw=Y pitch=P | [start]
+#   level  a --skip-to-level name (artisans, cliff_town, gnorc_cove, ...)
+#   pose   a freecam pose string (the exact per-tick freecam log format;
+#          the game extracts the 5 integers, so paste it verbatim; an
+#          optional "roll=N" after it rolls the view, absent = 0)
+#   start  optional pinned canonical frame (default 1900; +50 = intermediate).
+#          Raise it for a level that loads slower than the default post-load frame.
+#
+# Each pose is captured native-only at 16:9, both LOD modes, on two legs
+# (canonical + alpha-0.5 intermediate). Verify each first sample
+# renders real geometry (not a load/transition frame) before blessing.
+artisans | pos=(100000, 50000, 12000) yaw=512 pitch=-100
+artisans | pos=(105243, 34497, 6393) yaw=3281 pitch=160
+artisans | pos=(105345, 33665, 7518) yaw=-45 pitch=964
+artisans | pos=(106218, 62817, 13802) yaw=-176 pitch=-29
+artisans | pos=(30400, 127062, 11872) yaw=-922 pitch=66
+artisans | pos=(71640, 42531, 6729) yaw=1584 pitch=238
+artisans | pos=(73189, 44026, 7159) yaw=2465 pitch=160
+artisans | pos=(78657, 80237, 7024) yaw=-885 pitch=-47
+artisans | pos=(78872, 79437, 15889) yaw=-942 pitch=72
+artisans | pos=(80732, 61082, 9500) yaw=0 pitch=-992
+artisans | pos=(84992, 45582, 9948) yaw=1024 pitch=160
+artisans | pos=(86800, 69542, 10184) yaw=243 pitch=447
+artisans | pos=(90094, 104721, 11484) yaw=260 pitch=227
+# Tan dirt-texel slivers in the grass under --lod extended (x~285 and x~542 at
+# 640x448), in walk and cache alike, independent of depth encoding.
+artisans | pos=(63965, 43938, 9710) yaw=6134 pitch=-9
+# Tan sliver and flat olive wedge in the grass at original LOD, absent in og;
+# walk and cache alike; appears with the 4x4 morph within the surface.
+artisans | pos=(58245, 42770, 9989) yaw=1599 pitch=-29
+# Geometric step at the 2x2/4x4 tier switch under --lod extended: a non-planar
+# face changes from the 2x2 fold image to the 4x4 grid on the bilinear surface
+# (curved curb and sloped grass move, the flat floor does not).
+artisans | pos=(84319, 31822, 11248) yaw=-3051 pitch=992
+# Warp on approach between these two poses under --lod extended (seen on
+# the geomorph build 26134f04): the near grass and curb faces cross the tier-4
+# blend band between them.
+artisans | pos=(85079, 28860, 10795) yaw=9461 pitch=394
+artisans | pos=(85007, 29125, 10602) yaw=9461 pitch=394
+# High above the level looking down, past the .s's own LP culling distance, so
+# the original renderer emits ZERO prims. The extended-LOD leg is the one that
+# matters: the native feed used to run only when the .s had drawn something, so
+# the whole level vanished and only mobys (a different producer) remained. The
+# original-LOD leg is legitimately empty and pins that mirroring.
+beast_makers | pos=(140463, 168509, 65348) yaw=3019 pitch=634
+beast_makers | pos=(148149, 179144, 19417) yaw=2326 pitch=105
+blowhard | pos=(89820, 73764, 23253) yaw=2337 pitch=166
+cliff_town | pos=(138997, 98065, 22037) yaw=1370 pitch=8
+cliff_town | pos=(57191, 104992, 33420) yaw=1726 pitch=698
+cliff_town | pos=(59710, 127007, 17599) yaw=-3825 pitch=148
+# dark_hollow rescue room: per-tick vertex-lighting pulse (secC churn) over
+# textured fogged walls - the animated-colour + CLUT-ladder interaction pose.
+dark_hollow | pos=(86434, 27639, 17265) yaw=3048 pitch=243
+# dark_hollow: whole-frame flicker under interpolation on the live window
+# (Windows exe, fullscreen, --render-fps 60). Both legs; the intermediate leg
+# is the comparand.
+dark_hollow | pos=(15607, 62161, 18376) yaw=3735 pitch=87
+dream_weavers | pos=(78707, 18103, 11657) yaw=291 pitch=86
+gnorc_cove | pos=(36863, 117108, 30800) yaw=1448 pitch=343
+# gnorc_cove aerial vista, LP-dominated. The .s's per-half LP NCLIP backface
+# test drops a scattered ~4.7k px of faces here (OPENPETE_TERRAIN_CULL=1 draws
+# them and lands FURTHER from og), and its verdict is a 2D cross over
+# GTE-projected corners, so which faces drop shifts under small yaw changes.
+# This pins the mirror at one angle, where og and the native path agree
+# structurally and differ only on edge pixels.
+#
+# The knife edge cuts both ways: this pose's golden is the only one in the
+# corpus that has ever needed re-capturing without a code change behind it.
+# Its first PNGs matched no reachable build - three independent binaries
+# (the bless commit's own, a later one, and a second checkout's) agreed
+# byte-for-byte with each other and differed from those PNGs by the same
+# 41/19/78/39 px, while the two sibling gnorc_cove poses matched exactly.
+# The replacements are that consensus. A scattered divergence here is a
+# real verdict flip and worth chasing; it is not capture noise.
+gnorc_cove | pos=(40035, 93020, 48414) yaw=394 pitch=475
+haunted_towers | pos=(100231, 109612, 61079) yaw=-1046 pitch=992
+haunted_towers | pos=(100234, 109750, 63909) yaw=-1046 pitch=992
+haunted_towers | pos=(106236, 143423, 35847) yaw=-1180 pitch=227
+haunted_towers | pos=(120133, 79584, 30936) yaw=3928 pitch=52
+haunted_towers | pos=(93692, 73222, 31346) yaw=986 pitch=60
+jacques | pos=(86273, 68249, 29528) yaw=2609 pitch=289
+magic_crafters | pos=(121983, 55592, 28371) yaw=935 pitch=160
+magic_crafters | pos=(63187, 89684, 26826) yaw=4146 pitch=-159
+magic_crafters | pos=(69519, 93695, 26535) yaw=619 pitch=26
+magic_crafters | pos=(84313, 114337, 27851) yaw=1979 pitch=165
+# A double-sided high-poly wall triangle (sector 15 face 19) facing away from
+# the camera: the game skips its NCLIP test, so it draws either way.
+magic_crafters | pos=(94193, 80953, 26327) yaw=2994 pitch=77
+# Slivers of an enemy moby show through a wall; the visible part changes with
+# the enemy's animation, so a given VBL may show none of it; 2030 shows 9 px
+# at (434-436, 213-215), absent in og.
+magic_crafters | pos=(95995, 82594, 29846) yaw=4048 pitch=26 | 2030
+peace_keepers | pos=(15962, 121384, 50254) yaw=1420 pitch=228
+peace_keepers | pos=(167657, 116990, 62434) yaw=323 pitch=438
+peace_keepers | pos=(27959, 112379, 55165) yaw=1369 pitch=160
+peace_keepers | pos=(28841, 110873, 55603) yaw=1369 pitch=160
+stone_hill | pos=(133000, 150700, 21400) yaw=0 pitch=150
+stone_hill | pos=(133000, 150700, 21400) yaw=1024 pitch=180
+stone_hill | pos=(135168, 125700, 22500) yaw=1024 pitch=44
+stone_hill | pos=(135168, 131700, 22500) yaw=1024 pitch=57
+stone_hill | pos=(135168, 147500, 21200) yaw=1024 pitch=80
+stone_hill | pos=(86905, 139305, 21368) yaw=2278 pitch=216
+stone_hill | pos=(87532, 148375, 21138) yaw=898 pitch=132
+stone_hill | pos=(89198, 137958, 21421) yaw=1722 pitch=104
+sunny_flight | pos=(118328, 132884, 12580) yaw=953 pitch=32
+toasty | pos=(92116, 101099, 17370) yaw=6207 pitch=111
+toasty | pos=(92116, 101099, 17370) yaw=6213 pitch=111
+wizard_peak | pos=(107300, 76462, 17200) yaw=0 pitch=190
+wizard_peak | pos=(107500, 74500, 17500) yaw=512 pitch=240
+wizard_peak | pos=(109537, 74800, 18000) yaw=1024 pitch=280
+
+# ---------------------------------------------------------------------------
+# Portal-sky / arch boundary cases.
+#
+# Where the destination-sky preview meets the arch is the hardest edge in the
+# renderer: the PSX confines the preview by OT painter order plus a scissor
+# rect, and a depth buffer has to reproduce that silhouette from depth and a
+# stencil aperture instead. Every failure below is a different way that
+# reconstruction goes wrong, and each is ANGLE-dependent - an arch viewed
+# square-on hides all of them, because the defects live on the jamb that
+# recedes away from the camera. Hence exact poses.
+#
+# Two invariants these rows exist to protect:
+#   1. The sky must not appear anywhere outside the arch opening.
+#   2. The preview's junction with the ground must be a STRAIGHT LINE.
+#      (PsyCross itself gets #2 wrong sometimes, so it is not the arbiter
+#      here - straightness is judged directly.)
+#
+# NOTE these are captured at both LOD modes by the corpus driver, which
+# matters: the distant-arch row below only misbehaves under extended LOD,
+# where the arch renders at a range the original would have culled.
+
+# Sky escaping PAST the arch - the preview paints over the stone jamb and the
+# wall behind it. Cause: the sky's rect spill carried one constant depth (the
+# farthest outline point), but on an angled arch the jamb OUTSIDE the opening
+# recedes past that depth and loses to it. Broken = a purple/blue wedge sitting
+# on the stone at the upper LEFT, growing as yaw turns the far side away.
+dream_weavers | pos=(31259, 44935, 13693) yaw=1379 pitch=-66
+# Close on a portal opening with a waterfall directly behind it: the preview
+# fills the frame and the waterfall's ABR-1 faces sit inside the outline. Guards
+# the blended-terrain portal cover discard (portal_cover_scene.glsl) - the preview
+# draws depth-test-only, so without it the additive pass blends over the preview.
+dream_weavers | pos=(73050, 69383, 13760) yaw=-1400 pitch=41
+# Close on a portal at a sheer angle, where the arch silhouette cuts the opening.
+# Guards the flat/dome coverage identity on INTERMEDIATE presents: the stencil
+# mask is the outline dilated by the aperture margin while the dome is confined
+# to a rect, so a band can exist that only the flat reaches. Canonically the
+# stone hides it; sub-tick the silhouette shifts and it shows as a bright sliver.
+# The corpus's `inter` leg is what catches this - the canon leg cannot.
+dream_weavers | pos=(72461, 66230, 13605) yaw=-2567 pitch=67
+# Far back from a portal arch (d=32000), where the arch's sector has handed its
+# HP tier over to LP. Guards the per-face scoping of the LP depth pull: applied
+# to every LP face the pull is proportional, so at this range it exceeds the
+# ~40 units by which the arch clears the opening plane and the plane-pinned
+# preview eats a face-sized bite out of the jamb. Original-LOD leg is the one
+# that matters - under extended LOD the HP never drops and there is no LP here.
+dream_weavers | pos=(108122, 83001, 15311) yaw=-1794 pitch=9
+
+# Gap between the preview and the arch INTERIOR at close range. Cause: clipping
+# the sky strictly to the authored outline polygon under-covers - the outline
+# sits inside the visible opening. Broken = a dark sliver down the inner jamb,
+# between the stone and the preview.
+beast_makers | pos=(120326, 113108, 18243) yaw=-509 pitch=79
+
+# The same edge at DISTANCE (needs the extended-LOD leg). Opposite sign to the
+# row above and the reason a single global margin is not sufficient: here the
+# outline IS the visible opening, so widening the aperture opens a dark band
+# along the inner edge that grows with the margin. A change that fixes the
+# close arch by widening must be checked here before it is believed.
+beast_makers | pos=(111382, 124004, 17636) yaw=3474 pitch=-14
+
+# Sky/ground junction, straightness invariant (#2). Broken = the junction
+# breaks into a staircase, because the sky fill was pushed below the sill into
+# ground that is nearer and lost the depth test along terrain triangle edges.
+beast_makers | pos=(119196, 113801, 17840) yaw=-669 pitch=246
+
+# Ground junction, PRE-EXISTING defect (present with the portal aperture
+# disabled, and NOT introduced by it). The terrain under the opening bulges up
+# into the preview in a curved hump instead of meeting it flat - the terrain
+# OT-conformance sink failing to flatten those faces to the sky plane. Kept as
+# a row so the eventual fix has a witness; expect it to look wrong today.
+beast_makers | pos=(118535, 113493, 16946) yaw=3397 pitch=104
+
+# Portals whose ARCH GEOMETRY ANIMATES, and which any coplanar-geometry rule
+# must skip: the arch is a dragon head that stretches, portal included, as it
+# opens, so the opening plane moves with the mesh and geometry that is not the
+# static inner rim can go momentarily coplanar with it. By destination levelId:
+# 14 (artisans -> toasty) and 62/63/64 (gnorc_gnexus -> twilight_harbor /
+# gnasty_gnorc / gnastys_loot). This is NOT "boss portals" - doctor_shemp(24),
+# blowhard(34), metalhead(44) and jacques(54) are ordinary static arches.
+#
+# artisans -> sunny_flight(15) is a different case and is NOT excluded: a wall
+# lowers to reveal it, but the arch mesh itself never changes. Only its capture
+# timing matters - a shot taken right after the level loads frames the wall.
+
+# Inner rim coincident with the preview. Rims are present on every arch EXCEPT
+# beast_makers/tree_tops(43) and gnorc_gnexus/gnorc_cove(61); dream_weavers
+# authors its rims visible from ONE SIDE only (51/52/53 detect from the near
+# side, 54/55 from the far), so an empty result from one side is correct there.
+# Broken = shimmer along the inner rim as the camera moves.
+peace_keepers | pos=(73452, 77502, 55889) yaw=2942 pitch=81
+
+# stone_hill water-backdrop group at the level's far north (visible on the
+# horizon from legal gameplay cameras). Guards the k_lp_artfix recolour of the
+# four unpainted quads (s205 f4-f7, editor-default 7F7F7F -> sibling FF7F60):
+# a regression re-shows a grey panel floating over the water here.
+stone_hill | pos=(163352, 247415, 37632) yaw=1038 pitch=602
+
+# artisans NW water plane, top-down: the far corner of
+# the water LP showed bare backdrop - 17 unswept water-plane quads absent from
+# the fill-tag table. Guards the tags for the whole NW water cluster
+# (s120/s124/s153/s78/s111/s68).
+artisans | pos=(55555, 118312, 58525) yaw=5120 pitch=992
+
+# Fill-tag/admission guard poses:
+# artisans east water quads (s7/s172 fills)
+artisans | pos=(99194, 99580, 19688) yaw=-154 pitch=350
+# cliff_town mesa-top ground quads from above (s2/s3/s5/s7/s14 fills)
+cliff_town | pos=(70291, 89616, 68904) yaw=6171 pitch=784
+# blowhard near-LP triangle: authored admission must keep this og-empty
+blowhard | pos=(86047, 74782, 25143) yaw=2938 pitch=212
+# gnorc_cove circular water border (z=1088 border class, 167 faces)
+gnorc_cove | pos=(75462, -34396, 81807) yaw=5021 pitch=426
+
+# gnastys_loot chest behind the wall lip (moby true-scope guard): the fanning
+# chest sits ~1300 world behind this wall's near lip; og's pull+push OT
+# compound paints it through, MOBY_TRUESCOPE occludes it. Broken = the chest's
+# white base visible through the dark wall band.
+gnastys_loot | pos=(70303, 47226, 16489) yaw=3047 pitch=-24
+
+# artisans rotating green gem behind the castle wall (near-band moby-yield
+# guard): the gem sits ~300 world behind this wall; its authored -512 pull
+# used to win the near-band contest and poke it through. Broken = green
+# pixels on the wall's top face.
+artisans | pos=(99608, 40719, 8382) yaw=-1338 pitch=-181
+# Widescreen moby cull: the pad on the left, on the water, is visible at
+# 16:9 but is culled early; blessed pre-fix.
+artisans | pos=(69222, 48707, 7142) yaw=1706 pitch=138
+# Widescreen moby cull, second pose: the pad's edge crosses into the 16:9
+# field while its centre lies outside; the reveal drops it; blessed pre-fix.
+artisans | pos=(69222, 48707, 7142) yaw=1685 pitch=135
+# Widescreen moby cull, third pose: the pad's near corner reaches into the
+# 16:9 field while its centre lies 197 px outside; the reveal's centre-depth
+# margin drops it; blessed pre-fix.
+artisans | pos=(68239, 49731, 8905) yaw=1705 pitch=437
+# 4x4 near-cell floor textures warp up close.
+artisans | pos=(85572, 29197, 10208) yaw=2061 pitch=446
+# town_square bull moby: disappears or shrinks when it changes animation
+# pose while interpolation is active (VBL ~1800); blessed pre-fix. Canonical
+# at 1764 so the intermediate leg lands on VBL 1814, the tick the bull turns 180 degrees
+# by a rotation step and a mirrored keyframe pair at once.
+town_square | pos=(109911, 108961, 10607) yaw=1026 pitch=75 | 1764
+# stone_hill sector 7 faces 0, 1 and 2, picked with the fill-tag inspector;
+# blessed pre-fix on the binary before the header regeneration.
+stone_hill | pos=(74035, 203225, 34658) yaw=6884 pitch=311
+# town_square fanning chests: under --lod extended the fans on top of the
+# chests draw fully black (no shading) at a distance the stock cull would drop
+# them, centre of frame. Canonical class: the
+# extended-LOD leg is the defect's leg; blessed pre-fix.
+town_square | pos=(135549, 111171, 39041) yaw=1509 pitch=678
+# Depth tie under z = 1 - 1/vz: floor 115/1-2 vs pinned wall 115/13,15 (0.17% apart),
+# walk vs cache 11 px at y=334 under --lod extended; the walk shows the nearer face.
+metalhead | pos=(84248, 47616, 229368) yaw=0 pitch=992
+# Depth tie under z = 1 - 1/vz: faces 96/76 vs 36/52 (0.39% apart), walk vs cache 1 px
+# at (421,154) under --lod extended.
+cliff_town | pos=(108752, 84992, 255090) yaw=0 pitch=992
+# Terrain vs moby: 4 px depth-encoding ties; (490,244) terrain alpha vs moby additive
+# blend order differs walk vs cache, under --lod extended.
+crystal_flight | pos=(130240, 115736, 218978) yaw=0 pitch=992
+# gnorc_gnexus ground terrain missing: some ground sectors in view do not
+# render at this pose; blessed pre-fix.
+gnorc_gnexus | pos=(77512, 70274, 9034) yaw=2354 pitch=205
+# peace_keepers dragon pedestal renders the level background colour: the
+# pedestal's faces are missing or keyed behind the backdrop at this pose
+# blessed pre-fix.
+peace_keepers | pos=(36639, 111464, 54580) yaw=1798 pitch=10
+# peace_keepers tents: navy triangles and slivers show through the tent faces
+# at 16:9 (the leftmost tent in the widescreen band, slivers on the right
+# tent); the guest reference draws the tents whole.
+peace_keepers | pos=(54862, 89528, 54872) yaw=7021 pitch=29
+# peace_keepers tents, second pose: navy triangles through the near-left
+# tent's walls, also with the same-moby rank off.
+peace_keepers | pos=(54726, 86672, 55294) yaw=2670 pitch=209
+# A rolled view (roll 228, about 20 degrees): the freecam stores the roll the
+# game's camera builder needs for a true view roll, so the horizon tilts.
+artisans | pos=(84992, 45582, 9948) yaw=1024 pitch=160 roll=228
+# Portals at --fov 115 stop drawing toward the screen edges.
+artisans@fov115 | pos=(99585, 51840, 8250) yaw=-2733 pitch=62 | | --fov 115
+# A Gnorc at the left edge of the 16:9 field: its shadow stops drawing while
+# the shadow is still inside the frame. Blessed pre-fix.
+twilight_harbor | pos=(11615, 42844, 10978) yaw=3745 pitch=54
+# Depth cue toward the far fog colour: original LOD fades the far band,
+# extended LOD loses it on pinned HQ corners and moby fades.
+misty_bog | pos=(75971, 146432, 15000) yaw=3072 pitch=120
+beast_makers | pos=(98304, 96379, 20600) yaw=2048 pitch=120
+# Distant portals on a heavy-fog level: extended LOD draws the destination
+# previews at full brightness, where -og and original LOD fog the portals out.
+beast_makers | pos=(178888, 198598, 29311) yaw=2520 pitch=118
+# The row under each pinned --fog form at both LODs: @fogorig gives
+# extended LOD with original fog (original LOD repeats the plain row),
+# @fogpp original LOD with per-pixel fog (extended repeats the plain
+# row), @fogoff both LODs without fog.
+beast_makers@fogorig | pos=(178888, 198598, 29311) yaw=2520 pitch=118 | | --fog original
+beast_makers@fogpp | pos=(178888, 198598, 29311) yaw=2520 pitch=118 | | --fog per-pixel
+beast_makers@fogoff | pos=(178888, 198598, 29311) yaw=2520 pitch=118 | | --fog off
+# Extended LOD on a heavy-fog level: far mobys draw the LP model where the HP
+# model is owed, the fanning chests' fans take no fog, and far gems vanish
+# where original LOD fades them toward the fog colour.
+misty_bog | pos=(77755, 113361, 35610) yaw=402 pitch=445
+# Specular mobys at original LOD on a heavy-fog level: the white boxes and
+# the Gnorc's shield draw unfogged (as the -og reference does) while
+# extended LOD fades them toward the fog colour.
+misty_bog | pos=(124375, 100894, 23444) yaw=-5022 pitch=249
+# The row under each pinned --fog form at both LODs: @fogorig gives
+# extended LOD with original fog (original LOD repeats the plain row),
+# @fogpp original LOD with per-pixel fog (extended repeats the plain
+# row), @fogoff both LODs without fog.
+misty_bog@fogorig | pos=(124375, 100894, 23444) yaw=-5022 pitch=249 | | --fog original
+misty_bog@fogpp | pos=(124375, 100894, 23444) yaw=-5022 pitch=249 | | --fog per-pixel
+misty_bog@fogoff | pos=(124375, 100894, 23444) yaw=-5022 pitch=249 | | --fog off
+# The camera a few units above the Peace Keepers ground: large ground faces
+# cross the near plane and are drawn clipped at it, never cut farther out.
+peace_keepers | pos=(63754, 160317, 53576) yaw=0 pitch=197
+# Coplanar terrain faces that z-fight under true depth (OPENPETE_TERRAIN_OT_BIAS=0);
+# the row holds the default render so a terrain-ordering change that drops OT shows it.
+gnasty_gnorc@coplanar | pos=(73659, 28663, 13704) yaw=6828 pitch=368
+
+# @tcforce: rows with the retained terrain cache forced on
+# (OPENPETE_TERRAIN_CACHE_FORCE=1; on the software rasteriser terrain otherwise
+# draws through the CPU walk) and the first-touch bake budget off (a wall-time
+# budget makes the walked set differ between runs), so the sectors in view draw
+# from the cache on every leg. Each row is the twin of the plain row at the
+# same pose: a change to the cache path moves the @tcforce tiles and not the
+# plain ones. With the @tcforce rows of presentation-corpus.manifest they cover,
+# per game, a hub or portal view, extended-LOD low-poly sectors, near-clipped
+# sectors, the largest retained sector counts, a flight or speedway level and a
+# moving camera.
+beast_makers@tcforce | pos=(148149, 179144, 19417) yaw=2326 pitch=105 | | OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=off
+cliff_town@tcforce | pos=(138997, 98065, 22037) yaw=1370 pitch=8 | | OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=off
+gnorc_gnexus@tcforce | pos=(77512, 70274, 9034) yaw=2354 pitch=205 | | OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=off
+misty_bog@tcforce | pos=(75971, 146432, 15000) yaw=3072 pitch=120 | | OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=off
+toasty@tcforce | pos=(92116, 101099, 17370) yaw=6207 pitch=111 | | OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=off
+# moby drop shadow drawn through nearer terrain below its plane, camera under the plane (user 2026-12-02)
+magic_crafters@shadow-below | pos=(101711, 112297, 29307) yaw=-916 pitch=-35

@@ -1,0 +1,280 @@
+# freecam-corpus.manifest - (level, pose) tuples for the Spyro 3 debug-freecam
+# golden. Same row form as games/spyro-1/corpus/freecam-corpus.manifest:
+#   <level>[:<area>] | pos=(x, y, z) yaw=Y pitch=P | [start]
+# Each row is a reported defect; the class it belongs to is named on
+# the row's comment.
+# animated terrain holds its tick pose on intermediate presents
+sunrise_spring | pos=(45559, 29220, 16378) yaw=1474 pitch=379
+# animated terrain draws through the portal preview
+sunrise_spring | pos=(26088, 46942, 20298) yaw=1150 pitch=-84
+# butterfly bottles (simple kind) draw opaque
+sunrise_spring | pos=(49988, 33610, 17123) yaw=1083 pitch=213
+# metal vases (simple kind) draw through a wall
+sunrise_spring | pos=(102255, 56733, 22972) yaw=-1891 pitch=6
+# terrain depth ordering
+sunny_villa | pos=(79168, 34297, 14796) yaw=867 pitch=197
+# sub-level portal depth
+cloud_spires | pos=(26935, 50493, 13187) yaw=-1351 pitch=84
+# moby without its specular pass
+cloud_spires | pos=(61927, 44074, 8510) yaw=1029 pitch=10
+# locked chest without its specular pass
+molten_crater | pos=(60294, 100033, 12024) yaw=791 pitch=212
+# terrain depth ordering
+seashell_shore | pos=(70859, 80778, 15700) yaw=-1802 pitch=222
+# inside the terrain the native and guest renders differ; reporter suspects
+# the back-face rule
+sunrise_spring | pos=(93293, 45901, 25017) yaw=-1494 pitch=-24
+# egg thief draws without its colour
+midday_gardens | pos=(64750, 54918, 9705) yaw=380 pitch=207
+# with interpolation the world flickers at the tick cadence; the vases behind the
+# sign flicker with it (the other vase does not)
+spooky_swamp | pos=(61666, 72370, 9835) yaw=167 pitch=33
+# --lod extended: mobys take the extended model rule but keep the stock distance
+# cull, so distant mobys vanish (the lodext tiles carry the defect)
+sunrise_spring | pos=(59755, 4990, 36743) yaw=1480 pitch=354
+# --lod extended: distant mobys keep the low-poly model and the distance fade
+# (50 of 54 simple records low-poly at the pose; the lodext tiles carry the defect)
+sunrise_spring | pos=(50900, 12500, 26900) yaw=1480 pitch=354
+# Widescreen moby cull: the basket on the right of the frame is visible at
+# 16:9 but is culled early; blessed pre-fix.
+sunrise_spring | pos=(39482, 20225, 17997) yaw=-201 pitch=-30
+# terrain texture tier: the wall's higher-quality texture repeats four times
+# where the lower one drew whole; under --lod extended the highest tier must
+# draw everywhere. The second pose sits one step closer.
+evening_lake | pos=(45318, 64221, 42770) yaw=1790 pitch=-20
+evening_lake | pos=(44902, 64396, 42783) yaw=1790 pitch=-20
+# same-moby paint order: a head face cuts through Hunter's right eye under true depth; the same-moby rank paints the eye whole as the game does
+sunrise_spring | pos=(86477, 47173, 22094) yaw=-713 pitch=184 | 2573
+# Homeworld portal preview at 16:9: the preview opening stops short of the
+# frame's stone, the inner rim draws over it, and blended water inside the
+# opening draws over the preview.
+sunrise_spring | pos=(25844, 47069, 20665) yaw=729 pitch=123
+# The same homeworld portal seen from its back side: the preview stops short
+# of the opening's top corners, and a particle draws over the preview.
+sunrise_spring | pos=(24392, 51564, 21691) yaw=-690 pitch=70
+# The homeworld portal turned into the 16:9 side band, outside the 4:3
+# screen: the game's portal pass rejects it on the X outcode bits.
+sunrise_spring | pos=(25844, 47069, 20665) yaw=256 pitch=123
+# Homeworld portal seen head-on from inside its opening at 16:9: the picture is
+# authored for the 4:3 frame and the side bands beyond it show the backdrop
+# where the destination's own sky (Sunny Villa, read from its WAD entry) has
+# faces.
+sunrise_spring | pos=(26335, 48384, 20634) yaw=1422 pitch=0
+# A homeworld portal beyond the pass's picture distance (depth 0x5000): the
+# game draws the backdrop faded to its far colour; under --lod extended the
+# picture draws at every distance.
+sunrise_spring | pos=(39686, 29303, 22134) yaw=1422 pitch=40
+# A homeworld portal beyond its record's draw radius (+0x40 << 10): the
+# game's portal pass rejects the record before either leaf call, so
+# --lod original draws neither the picture nor the far colour; under
+# --lod extended the picture draws at every distance.
+sunrise_spring | pos=(47634, 11245, 23996) yaw=1360 pitch=68
+# moby vs terrain depth: the submarine draws at the wrong depth against the
+# ground
+super_bonus_round:1 | pos=(63716, 66117, 15554) yaw=507 pitch=155
+# Gem close-up: terrain lies between the gem's back and front faces. The PSX
+# paints the back face over the terrain; true depth hides it, and the
+# additive front face adds onto the terrain behind.
+midnight_mountain | pos=(108418, 95872, 10261) yaw=-1196 pitch=205
+# A homeworld portal near the side edge of a 32:9 frame: the pass's depth gate
+# admits a record only inside a 45-degree cone about the view axis at vertex
+# 2, so a portal in the outer 32:9 band is rejected before the X outcode test.
+# The 16:9 row is the contrast leg.
+sunrise_spring | pos=(31890, 41448, 21584) yaw=-1993 pitch=45
+sunrise_spring@aspect32x9 | pos=(31890, 41448, 21584) yaw=-1993 pitch=45 | | --aspect 32:9
+# A rolled view (roll 228, about 20 degrees): the freecam stores the roll the
+# game's camera builder needs for a true view roll, so the horizon tilts.
+sunny_villa | pos=(79168, 34297, 14796) yaw=867 pitch=197 roll=228
+# terrain ordering: LP faces in front of HP faces whose keys differ by 48-64 slots
+# (the LP insert's base is 0x30 here, 0x40 in Spyro 1)
+sunny_villa | pos=(79168, 34297, 23296) yaw=896 pitch=-230
+# Hunter at the left edge of the 21:9 field: a large moby that stops drawing
+# while its body is still inside the frame. Blessed pre-fix.
+midday_gardens@aspect21x9 | pos=(45002, 68223, 11357) yaw=673 pitch=39 | | --aspect 21:9
+# A panda at the left edge of the 16:9 field: its shadow stops drawing while
+# the shadow is still inside the frame. Blessed pre-fix.
+bamboo_terrace | pos=(81096, 78349, 17263) yaw=1054 pitch=198
+# A star-animation moby in front of a sub-area portal does not draw over
+# the portal surface. Blessed pre-fix.
+sunny_villa | pos=(51542, 35158, 19550) yaw=-1020 pitch=35
+# Sub-area door effects (class 3: opaque stars and a blended swirl) in
+# front of the door's void plate: native loses them to the plate by true
+# depth on these doors; the game sorts the plate behind them by its HP
+# push. Blessed pre-fix.
+bamboo_terrace | pos=(67021, 51211, 20056) yaw=1024 pitch=35
+desert_ruins | pos=(79114, 47350, 18182) yaw=-2048 pitch=35
+desert_ruins | pos=(115592, 61523, 23640) yaw=576 pitch=35
+icy_peak | pos=(80284, 63461, 10860) yaw=-1136 pitch=35
+icy_peak | pos=(63645, 40747, 18520) yaw=-1792 pitch=35
+seashell_shore | pos=(58996, 73315, 29968) yaw=-1248 pitch=35
+# Controls for the door-effect rule: a door whose effect draws today
+# (plate 650 world behind), and a locked door that must stay closed.
+cloud_spires | pos=(24353, 50583, 12028) yaw=-1200 pitch=35
+sunny_villa | pos=(82456, 64619, 21592) yaw=-144 pitch=35
+# Lava past the game's draw range stops undulating at extended LOD while
+# the near lava keeps moving: a seam between near and far lava.
+# Blessed pre-fix.
+fireworks_factory | pos=(-18130, 83228, 13192) yaw=-78 pitch=119
+# skateboard pads (patch-animated colour) flicker at the tick cadence on
+# sub-tick presents under extended LOD
+sunny_villa:2 | pos=(169418, 57750, 40535) yaw=1402 pitch=574
+# haunted_tomb: the archway's side face shows through the wall in front of it
+# (terrain key override across about 1000 world); og shows it too. Blessed pre-fix.
+haunted_tomb | pos=(93215, 91480, 22144) yaw=1493 pitch=49
+# fireworks_factory powerup gate: the gate's distant star particles step at the
+# tick cadence; the guest's integer corners carry a placement error of up to a
+# pixel that changes every tick, larger than the stars' motion.
+fireworks_factory:1 | pos=(27271, 51213, 20983) yaw=-1026 pitch=7
+# --lod extended: LP faces whose corners lie on the HP mesh draw beside it as
+# flat untextured stand-ins: a wedge above a mountain ridge (sector 60 LP
+# faces 2-4), a sliver on the tunnel rim (sector 29 LP face 3); the
+# fireworks_factory:1 row above shows the same class (sector 45 LP face 0,
+# sector 42 LP face 6, sector 30 LP faces 37-38). Blessed pre-fix.
+cloud_spires | pos=(78088, 77172, 11404) yaw=684 pitch=0 roll=2
+lost_fleet:1 | pos=(21472, 54568, 36864) yaw=123 pitch=179 roll=-1
+# glint records the routine's box cull drops: under extended LOD four far
+# gems' glints sit past the routine's +/-0x7800 box and drew nothing while
+# the gems themselves draw. Blessed pre-fix.
+sunrise_spring | pos=(102255, 56733, 62972) yaw=-1891 pitch=400
+# a gem's near star hidden in part by the gem's own front faces (the star took
+# its pool record's view-Z, inside the gem); the player placed beside the gem
+midnight_mountain@glintdepth | pos=(108418, 95872, 10261) yaw=-1196 pitch=205 | 2567 | --player-pose 108574,96454,9900,0
+# a gem's additive shell never snapped while its dark core did: the core's sunk
+# part drew in front of the terrain with no shell over it, a black wedge
+midnight_mountain@snapb | pos=(108418, 95872, 10261) yaw=-1196 pitch=205 | 2473 | --vertex-precision integer --raster-quantize 2
+# coffin idle shake: two step faces tie in one paint bucket and switch every few ticks (the mirrored side does not)
+haunted_tomb | pos=(41871, 84782, 20347) yaw=-1837 pitch=71 | 2629
+# extended LOD: wide areas of near and mid terrain draw the LP mesh, with
+# patches of HP terrain further out, after the HQ texel fade changes
+haunted_tomb | pos=(20082, 2094, 55737) yaw=561 pitch=398 | 2629
+# Extended LOD on harbor_speedway: far buildings, lighthouse and mobys draw with
+# no fog where original LOD fogs them (the far palette is clustered, not one colour).
+harbor_speedway | pos=(55529, 136037, 11623) yaw=-753 pitch=-41
+# The row under each pinned --fog form at both LODs: @fogorig gives
+# extended LOD with original fog (original LOD repeats the plain row),
+# @fogpp original LOD with per-pixel fog (extended repeats the plain
+# row), @fogoff both LODs without fog.
+harbor_speedway@fogorig | pos=(55529, 136037, 11623) yaw=-753 pitch=-41 | | --fog original
+harbor_speedway@fogpp | pos=(55529, 136037, 11623) yaw=-753 pitch=-41 | | --fog per-pixel
+harbor_speedway@fogoff | pos=(55529, 136037, 11623) yaw=-753 pitch=-41 | | --fog off
+# 16:9: ice reflections are culled short of the screen edges
+icy_peak@aspect16x9 | pos=(84928, 34910, 16286) yaw=-1654 pitch=164 | | --aspect 16:9
+# ice reflections show back faces instead of the reflected scene
+icy_peak | pos=(86304, 28154, 16229) yaw=-858 pitch=367
+# extended LOD: the flooded tunnel of Dino Mines area 2 draws without the
+# far fog the game fades it to
+dino_mines:2 | pos=(193476, 57000, 11500) yaw=1023 pitch=-1
+# evening_lake whale: class 0x10c with colour-word bit 30 composes 12-bit
+# angles from the colour word; its rotation holds for the whole tick on
+# sub-tick presents. Blessed pre-fix.
+evening_lake | pos=(49300, 52390, 20500) yaw=1100 pitch=108
+# The camera inside a sunny_villa butterfly jar (class 0x233, a simple
+# moby): the jar's near faces have vertices within the GTE's
+# divide-overflow regime at the draw's own GTE depth (half world units), so
+# they are drawn as their near-clipped view-space shapes and selected on their
+# true facing, as the animated models' are.
+sunny_villa | pos=(76936, 50960, 12313) yaw=867 pitch=197
+# --lod extended: the water loses its texture as it nears the boundary between
+# the high-poly and low-poly terrain tiers
+spooky_swamp | pos=(35818, 17779, 16172) yaw=1021 pitch=297
+# Sgt. Byrd's tower room (charmed_ridge sub-area 1): the stained-glass
+# windows are high-poly terrain of sectors whose origin Z is negative; the
+# native walk misplaces them far off-screen and the openings show the sky.
+# The movie pages through Byrd's dialogue (the level is not live until it
+# ends); the freecam engages at 2500. Blessed pre-fix.
+charmed_ridge:1 | pos=(43481, 38847, 12900) yaw=1024 pitch=0 | 2700 | OPENPETE_FREECAM_AT_VBL=2500 --bk2 games/spyro-3/bk2/charmed-ridge-byrd-dismiss.bk2
+# water follows the fog setting (second-walk faces under each fog form)
+spooky_swamp@fogorig | pos=(35818, 17779, 16172) yaw=1021 pitch=297 | | --fog original
+spooky_swamp@fogpp | pos=(35818, 17779, 16172) yaw=1021 pitch=297 | | --fog per-pixel
+spooky_swamp@fogoff | pos=(35818, 17779, 16172) yaw=1021 pitch=297 | | --fog off
+# charmed_ridge@wedge: sector 12 face 88 (0 slots), hanging from the grass top's edge behind its plane,
+# keys over face 50 (4 slots), painting a dark wedge on the plateau; the PSX paints it too.
+charmed_ridge:2@wedge | pos=(37206, 52999, 14102) yaw=1024 pitch=96 | | --aspect 4:3
+# Open views of distant low-detail terrain against sky, where the hole-fill pass draws back-facing and
+# beyond-cull faces the world pass drops: slabs between the pillars, a wall behind the mine, a block under
+# the island, spires and platforms. area-dismiss.bk2 presses Cross every 40 VBLs to clear an opening dialogue.
+desert_ruins:1@fillcull | pos=(94495, 87532, 24558) yaw=-1394 pitch=11 | 3700 | OPENPETE_FREECAM_AT_VBL=3500 --bk2 games/spyro-3/bk2/area-dismiss.bk2
+dino_mines:3@fillcull | pos=(117750, 74875, 20832) yaw=-2001 pitch=44 | 3700 | OPENPETE_FREECAM_AT_VBL=3500 --bk2 games/spyro-3/bk2/area-dismiss.bk2
+sunny_villa:1@fillcull | pos=(14797, 35768, 19616) yaw=186 pitch=54 | 3700 | OPENPETE_FREECAM_AT_VBL=3500 --bk2 games/spyro-3/bk2/area-dismiss.bk2
+super_bonus_round:3@fillcull | pos=(121846, 127590, 32999) yaw=-1586 pitch=184
+super_bonus_round:2@fillcull | pos=(50893, 39660, 21037) yaw=653 pitch=5
+scorchs_pit@fillcull | pos=(11888, 96432, 24944) yaw=-810 pitch=-20 | 3700 | OPENPETE_FREECAM_AT_VBL=3500 --bk2 games/spyro-3/bk2/area-dismiss.bk2
+# @lampglow: a gem lamp extended LOD draws beyond the game's glow distance
+# (view depth 0x7800) and beyond its gem's draw distance has no glow. The
+# first pose is inside the band where the game still holds the glow record,
+# the second beyond the gem's draw distance.
+crystal_islands@lampglow-band | pos=(61247, 51039, 12218) yaw=1335 pitch=114 | 2000 | --player-pose 61548,51382,11770,0
+crystal_islands@lampglow-far | pos=(62687, 49176, 12391) yaw=1335 pitch=114 | 2000 | --player-pose 61548,51382,11770,0
+# sgt_byrds_base@sparxpose: Sparx's head and wings differ from the reference; at VBL 3700 his walk triangles
+# pair with a game prim of the same tick at 22.9%, the frame's other mobys at 77-92% (OPENPETE_MOBY_VERIFY_MOBY).
+sgt_byrds_base@sparxpose | pos=(65679, 63980, 10584) yaw=-1802 pitch=-129 | 3700 | OPENPETE_FREECAM_AT_VBL=3500 --bk2 games/spyro-3/bk2/area-dismiss.bk2
+# @partglow: a Spooky Swamp moby whose glow sits on its own model vertices
+# (classes 0x012, 0x014, 0x06D) has no glow where extended LOD draws it beyond
+# the game's own draw distance, with the player near enough that the game runs
+# its update and frees the glow. Each near pose shows the game's own glow, the
+# far pose (37000 units out) the moby without it.
+spooky_swamp@partglow-012-near | pos=(21900, 61900, 9000) yaw=-1024 pitch=160 | 2000 | --player-pose 22700,55306,6144,0
+spooky_swamp@partglow-012-far | pos=(21900, 92900, 10500) yaw=-1024 pitch=53 | 2000 | --player-pose 22700,55306,6144,0
+spooky_swamp@partglow-014-near | pos=(23008, 24071, 7900) yaw=1024 pitch=160 | 2000 | --player-pose 20960,29600,4608,0
+spooky_swamp@partglow-014-far | pos=(23008, -6929, 9400) yaw=1024 pitch=53 | 2000 | --player-pose 20960,29600,4608,0
+spooky_swamp:2@partglow-06d-near | pos=(66916, 126339, 5858) yaw=512 pitch=160 | 3700 | OPENPETE_FREECAM_AT_VBL=3500 --bk2 games/spyro-3/bk2/area-dismiss.bk2 --player-pose 68500,126000,3900,0@3300
+spooky_swamp:2@partglow-06d-far | pos=(44996, 104419, 7358) yaw=512 pitch=53 | 3700 | OPENPETE_FREECAM_AT_VBL=3500 --bk2 games/spyro-3/bk2/area-dismiss.bk2 --player-pose 68500,126000,3900,0@3300
+# An L-shaped stone slab authored under the ice (area 1 sector 54 face 0)
+# shows only through the terrain key contest's bias reach; true depth hides it.
+icy_peak:1@sunkslab | pos=(62948, 39502, 14647) yaw=-302 pitch=900
+
+# @tcforce: rows with the retained terrain cache forced on
+# (OPENPETE_TERRAIN_CACHE_FORCE=1; on the software rasteriser terrain otherwise
+# draws through the CPU walk) and the first-touch bake budget off (a wall-time
+# budget makes the walked set differ between runs), so the sectors in view draw
+# from the cache on every leg. Each row is the twin of the plain row at the
+# same pose: a change to the cache path moves the @tcforce tiles and not the
+# plain ones. With the @tcforce rows of presentation-corpus.manifest they cover,
+# per game, a hub or portal view, extended-LOD low-poly sectors, near-clipped
+# sectors, the largest retained sector counts, a flight or speedway level and a
+# moving camera.
+sunrise_spring@tcforce | pos=(26088, 46942, 20298) yaw=1150 pitch=-84 | | OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=off
+spooky_swamp@tcforce | pos=(35818, 17779, 16172) yaw=1021 pitch=297 | | OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=off
+super_bonus_round:1@tcforce | pos=(63716, 66117, 15554) yaw=507 pitch=155 | | OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=off
+fireworks_factory@tcforce | pos=(-18130, 83228, 13192) yaw=-78 pitch=119 | | OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=off
+lost_fleet:1@tcforce | pos=(21472, 54568, 36864) yaw=123 pitch=179 roll=-1 | | OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=off
+harbor_speedway@tcforce | pos=(55529, 136037, 11623) yaw=-753 pitch=-41 | | OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=off
+# Sector visibility: each pair is one pose under game and filled at one
+# commit, the tiles the mode separates (see the Spyro 2 manifest for the leak
+# controls). A hole row's game tile shows a sector the game's PVS omits while
+# its neighbour cells list it; filled draws it. Poses are the camera at the
+# press tick of tester reports, read from the report's RAM.
+# Hole: the sky patch beside the skatepark waterfall.
+enchanted_towers:1@sv-game | pos=(54780, 28083, 24568) yaw=946 pitch=205 | | --sector-visibility game
+enchanted_towers:1@sv-filled | pos=(54780, 28083, 24568) yaw=946 pitch=205 | | --sector-visibility filled
+# Hole: the underwater minigame area.
+desert_ruins:2@sv-game | pos=(67701, 30080, 25197) yaw=1233 pitch=97 | | --sector-visibility game
+desert_ruins:2@sv-filled | pos=(67701, 30080, 25197) yaw=1233 pitch=97 | | --sector-visibility filled
+# Hole: outside the temple from inside it.
+desert_ruins@sv-game | pos=(70670, 63927, 21692) yaw=-1668 pitch=95 | | --sector-visibility game
+desert_ruins@sv-filled | pos=(70670, 63927, 21692) yaw=-1668 pitch=95 | | --sector-visibility filled
+# Hole: a sector at the tree's edge (filled admits it through an all-visible
+# neighbour).
+midnight_mountain@sv-game | pos=(106370, 88099, 18131) yaw=352 pitch=136 | | --sector-visibility game
+midnight_mountain@sv-filled | pos=(106370, 88099, 18131) yaw=352 pitch=136 | | --sector-visibility filled
+fireworks_factory@sv-game | pos=(38872, 54530, 11703) yaw=82 pitch=96 | | --sector-visibility game
+fireworks_factory@sv-filled | pos=(38872, 54530, 11703) yaw=82 pitch=96 | | --sector-visibility filled
+# Moby drop shadow seen from below the fan's plane through nearer terrain.
+sunrise_spring@shadow-below | pos=(39956, 34734, 16620) yaw=620 pitch=96
+# Sparx-level air bubble behind Sparx's tail: the bubble draws in front of it on PSX.
+starfish_reef@sparx-bubble | pos=(18361, 140809, 10453) yaw=919 pitch=-166
+# a sized moby whose cull centre wraps in int16 (cls 0x16c, ~70k away) draws over
+# the cave wall the game paints after it; og hides it
+lost_fleet:2 | pos=(41743, 113040, 18775) yaw=-931 pitch=-16
+# Extended LOD: the shark-mouth acid fall (sector 84, additive HP faces over opaque LP faces) seen from the
+# deck; the game's PVS at this cell omits the wall behind it (sector 90), and the fall turns blue over the sky.
+lost_fleet@acidfall | pos=(92120, 72700, 33000) yaw=1852 pitch=200 | 3700 | OPENPETE_FREECAM_AT_VBL=3500 --bk2 games/spyro-3/bk2/area-dismiss.bk2
+# Extended LOD: the acid river between the two ships (sector 40, a second-walk sector of additive HP faces);
+# the game's PVS at this cell omits the bed beneath it (sector 16), and the river turns blue over the sky.
+lost_fleet@acidriver | pos=(102517, 45077, 28204) yaw=1768 pitch=135 | 3700 | OPENPETE_FREECAM_AT_VBL=3500 --bk2 games/spyro-3/bk2/area-dismiss.bk2
+# Moby glyphs behind a door: the "x 17000" gem-gate label (six class-265 glyph mobys, depth offset 2) stands
+# 61-144 world behind the door's surface; the game's sort offset paints it over the door.
+super_bonus_round@gemgate | pos=(113436, 110900, 20100) yaw=1024 pitch=-80 | 3000 | --player-pose 113436,111970,19482
+# Door effect star (moby class 3, depth offset 4) 320-368 world behind the Sgt. Byrd tower's outer wall; the
+# game's sort order paints it through the wall.
+enchanted_towers@byrd-star | pos=(148704, 82793, 19364) yaw=1616 pitch=96

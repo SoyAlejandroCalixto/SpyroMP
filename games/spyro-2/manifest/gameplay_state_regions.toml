@@ -1,0 +1,542 @@
+# games/spyro-2/manifest/gameplay_state_regions.toml - the gameplay-readable
+# bytes the oracle hashes every tick. Generated into the
+# build by tools/gen_state_regions.py (cmake/openpete_game.cmake): the C
+# table the exe registers, the flat table the DuckStation capture module
+# reads, and their shared FNV-1a-64 in the trace header.
+#
+# Derivation (tools/derive_state_regions.py spyro-2): the main image's
+# .data/.sdata/.sbss/.bss extents from spyro-2/build/psx.map, minus the
+# psyq_internal extents and every [[expect]] range of ram_diff_expect.toml
+# (vbl_count and cd_timing classes established by the loop anchor PASS at
+# hit 1700, load_timing at hit 1), the named rows carved out, the rest coalesced:
+# one row per extent (Spyro 2's map names no roles; D_<addr> symbols are
+# counted). Then the overlay image union (--overlay 0x8006D264:0x1F000: one
+# row per piece between the [[expect]] ranges inside it, each a CdRead
+# destination), the moby array, and the libcd mirror rows. The overlay
+# pieces and the moby array are strict: every read of this game is
+# synchronous and the golden's schedule lands it at the reference's
+# VBLANK, so no partial landing is ever hashed.
+#
+# Row fields beyond the generator's (start/length or the indirect_array
+# keys, mask_offsets/mask_per_element, cd_load_transient, gameplay_neutral,
+# constant_ok): `class` is gameplay | render_scratch | psyq_mirror |
+# kernel (kernel RAM below 0x10000, not derived from the image). No row
+# is render_scratch yet: no OT or primitive buffer of this game has been
+# located inside the main image (Spyro 2's DR_MODE packets and both games'
+# ordering tables sit in level RAM, outside these rows). A render-side
+# range found inside an extent when the golden lands is split out as a
+# named render_scratch row, never absorbed by a flag on the extent.
+#
+# Carve-outs (commented rows; the ranges are subtracted above):
+#   vbl_count   D_80066F9C/D_80066FA0 (VBL counters), D_800682EC (VBLs since
+#               the last CdRead) - the reference spends the load's wall time
+#               in VBLs that openpete's synchronous CdRead does not; removed
+#               once openpete charges the reference's VBLs inside each
+#               synchronous read
+#   load_timing D_8006700C (word), D_80067160, title overlay 0x8007F02C, 0x8007F06C-
+#               0x8007F071, 0x8007F090, 0x8007F0EC-0x8007F0F1, 0x8007F14C-
+#               0x8007F169 (step index table), 0x8007F180-0x8007F185 (per-step
+#               flags) - the title sequence sits one step further on the
+#               reference at hit 1, its counters 6 VBLs ahead; removed
+#               once openpete charges the pre-anchor reads their VBLs
+#   cd_timing   D_8006830C/D_80068310, D_80068324 - stream-seek countdown and
+#               head position; a stream-seek residual no read model removes
+
+# The arguments tools/derive_state_regions.py derived the direct rows from;
+# `--check` re-derives and compares (ctest state_regions_derivation_spyro-2).
+[derivation]
+named   = ["g_LevelIndex=0x80066F54:4", "psyq_rand_seed=0x8006D144:4", "spu_voice_table=0x80069A10:0x420"]
+overlay = "0x8006D264:0x1F000"
+min_row = 1
+
+[[region]]
+name        = "g_LevelIndex"
+start       = 0x80066F54
+length      = 0x4
+class       = "gameplay"
+description = "Linear level index 0..28 (D_80066F54; games/spyro-2/skip_to_level.c), carved out of the .sbss extent as its own row"
+
+[[region]]
+name        = "psyq_rand_seed"
+start       = 0x8006D144
+length      = 0x4
+class       = "gameplay"
+description = "PSYQ rand/srand seed word D_8006D144 (libc .bss, inside the subtracted psyq_internal extent). Seeded from root counter 2 (func_8001AAA4: srand(*0x1F801120)) and with 1234 by the loader in demo mode"
+
+# .data extent 0: 876 symbols
+[[region]]
+name   = "main_data_8006012c"
+start  = 0x8006012C
+length = 0x4DE8
+class  = "gameplay"
+
+# .sdata extent 1: 139 symbols
+[[region]]
+name   = "main_sdata_80066d38"
+start  = 0x80066D38
+length = 0x1A0
+class  = "gameplay"
+
+# .sbss extent 2: 62 symbols
+[[region]]
+name   = "main_sbss_80066ed8"
+start  = 0x80066ED8
+length = 0x7C
+class  = "gameplay"
+
+# .sbss extent 3: 34 symbols
+[[region]]
+name   = "main_sbss_80066f58"
+start  = 0x80066F58
+length = 0x44
+class  = "gameplay"
+
+# .sbss extent 4: 54 symbols
+[[region]]
+name   = "main_sbss_80066fa4"
+start  = 0x80066FA4
+length = 0x68
+class  = "gameplay"
+
+# .sbss extent 5: 166 symbols
+[[region]]
+name   = "main_sbss_80067010"
+start  = 0x80067010
+length = 0x150
+class  = "gameplay"
+
+# .sbss extent 6: 18 symbols
+[[region]]
+name   = "main_sbss_80067161"
+start  = 0x80067161
+length = 0x27
+class  = "gameplay"
+
+# .bss extent 7: 504 symbols
+[[region]]
+name   = "main_bss_8006718c"
+start  = 0x8006718C
+length = 0x1160
+class  = "gameplay"
+
+# .bss extent 8: 14 symbols
+[[region]]
+name   = "main_bss_800682f0"
+start  = 0x800682F0
+length = 0x1C
+class  = "gameplay"
+# D_800682F4 (stream state) and D_800682FC (seek countdown): the XA
+# stream's seek phase, which the drive spends ~14 ticks in at every stream
+# start on hardware and openpete does not model (stream_timing; heals
+# when the stream plays).
+cd_load_transient = true
+diverge_baseline = 380
+
+# .bss extent 9: 6 symbols
+[[region]]
+name   = "main_bss_80068314"
+start  = 0x80068314
+length = 0x10
+class  = "gameplay"
+
+# .bss extent 10: 290 symbols
+[[region]]
+name   = "main_bss_80068328"
+start  = 0x80068328
+length = 0x16E8
+class  = "gameplay"
+
+# spu/func_80050720's voice table: the state the host SPU's envelope and
+# voice allocation answer with, one tick apart from hardware in short
+# bursts (host-precision residual, the class of Spyro 1's m_SoundChannel
+# masks). Logged, never hard-fails; the count is the ratchet.
+[[region]]
+name   = "spu_voice_table"
+start  = 0x80069A10
+length = 0x420
+class  = "gameplay"
+host_precision = true
+diverge_baseline = 946
+description = "SPU voice table D_80069A10..D_80069E30 (spu/func_80050720, func_80050B74, func_80050D38): per-voice envelope and allocation state from the host SPU"
+
+# .bss extent 11: after the voice table, 576 symbols
+[[region]]
+name   = "main_bss_80069e30"
+start  = 0x80069E30
+length = 0x1750
+class  = "gameplay"
+mask_offsets = [0x424, 0x425, 0x426, 0x427, 0x42C, 0x42D, 0x42E, 0x42F]
+mask_reason  = "D_8006A254 and D_8006A25C (spyroupdate/func_800351D8: the voice handles spu/func_80050A40 returned for Spyro's own sounds): the SPU voice the host allocator answered (host-precision residual, the class of Spyro 1's m_damageSoundChannel/m_chargeSoundChannel masks)"
+
+# overlay image union 0x8006D264-0x8008C264, cut at 6 expect range(s) into 7 row(s); every piece is a CdRead destination
+[[region]]
+name   = "overlay_image_0"
+start  = 0x8006D264
+length = 0x11DC8
+class  = "gameplay"
+
+[[region]]
+name   = "overlay_image_1"
+start  = 0x8007F02D
+length = 0x3F
+class  = "gameplay"
+
+[[region]]
+name   = "overlay_image_2"
+start  = 0x8007F071
+length = 0x1F
+class  = "gameplay"
+
+[[region]]
+name   = "overlay_image_3"
+start  = 0x8007F091
+length = 0x5B
+class  = "gameplay"
+
+[[region]]
+name   = "overlay_image_4"
+start  = 0x8007F0F1
+length = 0x5B
+class  = "gameplay"
+
+[[region]]
+name   = "overlay_image_5"
+start  = 0x8007F169
+length = 0x17
+class  = "gameplay"
+
+[[region]]
+name   = "overlay_image_6"
+start  = 0x8007F185
+length = 0xD0DF
+class  = "gameplay"
+
+# The moby array in level RAM: D_80066F14 points at the first Moby (stride
+# 0x58), and the array ends at the first element whose state byte (+0x48)
+# is -1 (updatemobys.s 0x80040EEC loop exits on it; no count word). Cap
+# 1024 elements; the attract demo holds up to 310.
+[[region]]
+name          = "moby_array"
+kind          = "indirect_array"
+base_ptr      = 0x80066F14
+element_size  = 0x58
+max_elements  = 1024
+live_sentinel = { offset = 0x48, value = 0xFF }
+class         = "gameplay"
+description   = "Level and allocated mobys behind *D_80066F14, to the state == -1 terminator"
+
+# libcd's state block, written by the shared CD thunks and read by the
+# translated CdStatus/CdLastPos/CdMode/CdLastCom every tick
+# (ram_diff_expect.toml [[populated]]). A differing byte is a thunk defect.
+[[region]]
+name        = "libcd_CdStatus"
+start       = 0x8006670C
+length      = 0x1
+class       = "psyq_mirror"
+description = "libcd block 0x80066700: CD status byte (CdStatus); reads 0x42 (seeking) on hardware for ~14 ticks at every XA stream start where the thunk mirrors 0x22, and the game's readers test only bit 0x10"
+cd_load_transient = true
+diverge_baseline = 311
+
+[[region]]
+name        = "libcd_CdLastPos"
+start       = 0x80066718
+length      = 0x3
+class       = "psyq_mirror"
+description = "libcd block 0x80066700: last CdlSetloc position (CdLastPos), minute/second/sector"
+
+[[region]]
+name        = "libcd_CdMode_CdLastCom"
+start       = 0x8006671C
+length      = 0x2
+class       = "psyq_mirror"
+description = "libcd block 0x80066700: drive mode (mode | 0x20 after a CdRead) and last command; the last command differs for the stream's seek phase (Nop on hardware, GetlocP in the thunk)"
+cd_load_transient = true
+diverge_baseline = 311
+
+# crt0 mirrors, set once at boot.
+[[region]]
+name        = "crt0_heap"
+start       = 0x80065098
+length      = 0x8
+class       = "psyq_mirror"
+description = "heap base and size (crt0, InitHeap)"
+constant_ok = true
+
+[[region]]
+name        = "crt0_exec_return"
+start       = 0x80067188
+length      = 0x4
+class       = "psyq_mirror"
+description = "BIOS Exec return address stored by the crt0"
+constant_ok = true
+
+# Kernel RAM (SCPH-1001), seeded at boot as the ROM leaves it at the EXE
+# entry (openpete_psx_bios_seed_ram) and written by the file calls
+# (B(32h)-B(36h)), A(39h) InitHeap, the event calls, the card driver
+# (B(4Ah)-B(5Dh), its vblank step and completion) and the bu layer
+# (A(70h) with its card waits inside the call, A(ABh), A(ACh)). Every row is a struct extent; the gaps between them
+# are uncompared:
+# - open, written by thunked libraries: B(19h) 0x75D0-0x75D3 and C(03h)
+#   0x91E0-0x91E1 (libetc ResetCallback), exception chain slot 0's head
+#   0xE004-0xE007 (C(03h)) and slot 2's head 0xE014-0xE017 (InitCard,
+#   then libpad PadStartCom's C(02h)), fd 1's buffer and count
+#   0x867C-0x8683 (printf's write(1)), event table entry 0 (libspu
+#   SpuStart);
+# - carved out, uncompared, proven inert: kernel code and ROM-copied
+#   data outside these tables (0x500-0x673, 0x9F4-0x6EDF, 0x7200-0x863F,
+#   0x8908-0x8FFF, 0x9010-0xDFFF, 0xE59C-0xFFFF, less the ranges listed
+#   here): a read census of guest loads from 0x0-0xFFFF over the
+#   cardless gate run (236 address-width-caller rows, 1766220 loads)
+#   finds 2 game loads there, each once at boot, and neither changes a
+#   store or a branch. PC 0x8005C298 (libgte InitGeom's exception-
+#   handler patch) compares the words from 0xCA8 against its 6-word
+#   template and patches only on a full match; hardware's ROM handler
+#   mismatches at the fifth word (loads 0xCA8-0xCBB), openpete's zeros
+#   at the first, and neither stores. PC 0x8007EF70 (libcard
+#   _patch_card2) loads 0x4D98-0x4D9B into a register it never reads,
+#   then stores its 5-word stub there unconditionally. The binary
+#   carries no ROM content for these ranges;
+# - carved out, uncompared: thread 0's register save 0xE2A4-0xE337 (the
+#   registers at the last exception; the reference rewrites it from
+#   0xE2A8 on) and the kernel stack 0x84BC-0x85D1 (frames of kernel and
+#   interrupt code): the same census finds 0 game loads in either range.
+
+[[region]]
+name        = "kernel_low_words"
+start       = 0x80000000
+length      = 0x80
+class       = "kernel"
+description = "Exception vector copy (first word 3, as the boot leaves it), the RAM size word at 0x60 and the boot flags at 0x68; card sector 0x3F is written from these bytes"
+constant_ok = true
+
+[[region]]
+name        = "kernel_table_of_tables"
+start       = 0x80000100
+length      = 0x80
+class       = "kernel"
+description = "The kernel table of tables: each table's address and size"
+constant_ok = true
+
+[[region]]
+name        = "kernel_a0_table"
+start       = 0x80000200
+length      = 0x300
+class       = "kernel"
+description = "A0 function table"
+constant_ok = true
+
+[[region]]
+name        = "kernel_c0_table"
+start       = 0x80000674
+length      = 0x80
+class       = "kernel"
+description = "C0 function table"
+constant_ok = true
+
+[[region]]
+name        = "kernel_b0_table"
+start       = 0x80000874
+length      = 0x180
+class       = "kernel"
+description = "B0 function table"
+constant_ok = true
+
+[[region]]
+name        = "kernel_dcb"
+start       = 0x80006EE0
+length      = 0x320
+class       = "kernel"
+description = "Device control blocks (tty, cdrom, bu, 7 free), 10 x 0x50"
+constant_ok = true
+
+[[region]]
+name        = "kernel_errno"
+start       = 0x80008640
+length      = 0x4
+class       = "kernel"
+description = "Kernel errno (B(54h)); 9 at boot"
+constant_ok = true
+
+[[region]]
+name        = "kernel_fcb_8648"
+start       = 0x80008648
+length      = 0x34
+class       = "kernel"
+description = "File control blocks: fd 0 (tty, read) and fd 1 up to its buffer field"
+constant_ok = true
+
+[[region]]
+name        = "kernel_fcb_8684"
+start       = 0x80008684
+length      = 0x284
+class       = "kernel"
+description = "File control blocks from fd 1's offset field to the end of the 16 x 0x2C table (file 2 holds the boot EXE's residue until a bu open takes it)"
+constant_ok = true
+
+[[region]]
+name        = "kernel_init_heap"
+start       = 0x80009000
+length      = 0x10
+class       = "kernel"
+description = "A(39h) InitHeap's start, size, end and zero words"
+constant_ok = true
+
+[[region]]
+name        = "kernel_heap_e000"
+start       = 0x8000E000
+length      = 0x4
+class       = "kernel"
+description = "Kernel heap allocation header before the exception chain"
+constant_ok = true
+
+[[region]]
+name        = "kernel_excb_e008"
+start       = 0x8000E008
+length      = 0x4
+class       = "kernel"
+description = "Exception chain: slot 0's second word"
+constant_ok = true
+
+[[region]]
+name        = "kernel_excb_e010"
+start       = 0x8000E010
+length      = 0x4
+class       = "kernel"
+description = "Exception chain: slot 1's second word"
+constant_ok = true
+
+[[region]]
+name        = "kernel_excb_e018"
+start       = 0x8000E018
+length      = 0xC
+class       = "kernel"
+description = "Exception chain: slot 2's second word and slot 3"
+constant_ok = true
+
+[[region]]
+name        = "kernel_heap_e024"
+start       = 0x8000E024
+length      = 0x4
+class       = "kernel"
+description = "Kernel heap allocation header before the event table"
+constant_ok = true
+
+[[region]]
+name        = "kernel_heap_pcb_e290"
+start       = 0x8000E290
+length      = 0xC
+class       = "kernel"
+description = "Allocation header, process control block (current thread), allocation header"
+constant_ok = true
+
+[[region]]
+name        = "kernel_tcb_e29c"
+start       = 0x8000E29C
+length      = 0x8
+class       = "kernel"
+description = "Thread 0 status and the word before its register save"
+constant_ok = true
+
+[[region]]
+name        = "kernel_tcb_e338"
+start       = 0x8000E338
+length      = 0x264
+class       = "kernel"
+description = "Thread 0 after the register save, and threads 1-3 (4 x 0xC0 from 0xE29C)"
+constant_ok = true
+
+[[region]]
+name        = "kernel_card_hook"
+start       = 0x80000CF0
+length      = 0xC
+class       = "kernel"
+description = "InitCARD's patch in the exception handler: lui/addiu/jalr of the card fast track 0x641C (libcard _patch_card decodes the pair at 0xCF0)"
+constant_ok = true
+
+[[region]]
+name        = "kernel_card_flip"
+start       = 0x80007264
+length      = 0x1
+class       = "kernel"
+description = "Card driver: the port the vblank step serves"
+constant_ok = true
+
+[[region]]
+name        = "kernel_card_ft_count"
+start       = 0x800072F0
+length      = 0x4
+class       = "kernel"
+description = "Card driver: the fast track's byte count"
+constant_ok = true
+
+[[region]]
+name        = "kernel_bu_ll_flags"
+start       = 0x8000B9D0
+length      = 0x14
+class       = "kernel"
+description = "bu layer: the card driver's completion, error, timeout, new-card and write-error callback flags (A(A7h)-A(AAh), A(AEh))"
+constant_ok = true
+
+[[region]]
+name        = "kernel_card_sio0"
+start       = 0x800074A0
+length      = 0x24
+class       = "kernel"
+description = "Card driver: the port select mask, the word each command and end clears, the VBLANK handler node, InitCARD's pad_enable, StartCARD's hook flag and _new_card's skip flag (residue of _bu_init's commands on both ports)"
+constant_ok = true
+
+[[region]]
+name        = "kernel_card_ports"
+start       = 0x800074F8
+length      = 0x78
+class       = "kernel"
+description = "Card driver: per port the FLAG byte a write read, device id, sector, handler, buffer, checksum and status; the handler's byte counter, the last finished port, the error mark, the SIO0 handler node, the read pad bytes, the transfer-active byte and InitCARD's done flag"
+constant_ok = true
+
+[[region]]
+name        = "kernel_card_fast_track"
+start       = 0x800075C0
+length      = 0x10
+class       = "kernel"
+description = "Card driver: the fast track's active flag, data pointer and the port's status and checksum pointers"
+constant_ok = true
+
+[[region]]
+name        = "kernel_bu_broken"
+start       = 0x8000B9E8
+length      = 0xA0
+class       = "kernel"
+description = "bu layer: per port the 20 broken sectors _bu_init and _card_load read (-1 after a failed _bu_init)"
+constant_ok = true
+
+[[region]]
+name        = "kernel_bu_dir"
+start       = 0x8000BA88
+length      = 0x3C0
+class       = "kernel"
+description = "bu layer: per port the 15 cached directory entries (allocation state, size, next block, name)"
+constant_ok = true
+
+[[region]]
+name        = "kernel_bu_secbuf"
+start       = 0x8000BE48
+length      = 0x100
+class       = "kernel"
+description = "bu layer: per port the 128-byte sector buffer the directory reads, the sector-63 write and the directory write-back use"
+constant_ok = true
+
+[[region]]
+name        = "kernel_excb_e00c"
+start       = 0x8000E00C
+length      = 0x4
+class       = "kernel"
+description = "Exception chain: slot 1's head (the card driver's SIO0 node 0x7540 while a transfer runs)"
+constant_ok = true
+
+[[region]]
+name        = "kernel_evcb_e044"
+start       = 0x8000E044
+length      = 0x24C
+class       = "kernel"
+description = "Event table entries 1-21 (22 x 0x1C from 0xE028): libmcrd's card and bu events, boot residue"
+constant_ok = true

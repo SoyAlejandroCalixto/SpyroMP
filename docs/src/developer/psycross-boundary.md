@@ -1,0 +1,99 @@
+# The PsyCross ABI boundary
+
+PsyCross is openpete's re-implementation of the PSYQ SDK. The PSYQ thunks
+(`games/common/psyq/psyq_thunks.cpp`) cross into it: each unpacks a
+recompiled MIPS call's registers and re-issues it as a host call.
+
+The hazard is that PsyCross's public signatures are the PSYQ ones, but its structs and its `long`-family types are laid out for the
+host, while the buffers the game hands it are laid out for the PSX
+(ILP32). This document records which types diverge and which APIs are
+stride-safe.
+
+## 1. Width-divergent types
+
+`u_long` is `unsigned long` (`third_party/PsyCross/include/psx/types.h:33`):
+4 bytes on PSX, 8 on LP64 (Linux x86_64), 4 on LLP64 (MinGW). Every pointer
+type is 4 bytes on PSX and 8 on both host models. A composite is
+divergent if any transitive leaf field is one of these.
+
+A `u_long *` parameter is therefore not by itself a hazard - the hazard is
+an implementation that strides the buffer as host `unsigned long`. PsyCross
+routines that byte-walk or cast to `unsigned short *` / `unsigned char *`
+are safe with a PSX-laid buffer.
+
+## 2. `u_long *`-taking PsyCross APIs
+
+| API | Implementation | Internal stride | Verdict |
+|-----|----------------|-----------------|---------|
+| `CdRead` | `LIBCD.C:553` | stores `(unsigned char *)buf`; `CdReadSync` `memcpy`s sectors through it | safe |
+| `CdReadFile` | `LIBCD.C:351` | re-enters `CdRead` | safe |
+| `LoadImage`, `LoadImage2` | `LIBGPU.C:75`, `LIBGPU.C:82` | `(unsigned short *)p` into `GR_CopyVRAM` | safe |
+| `StoreImage`, `StoreImage2` | `LIBGPU.C:182`, `LIBGPU.C:188` | `(unsigned short *)p` into `GR_ReadVRAM` | safe |
+| `LoadClut`, `LoadClut2`, `LoadTPage` | `LIBGPU.C:642`, `:650`, `:589` | call `LoadImage` | safe |
+| `ClearOTag`, `ClearOTagR` | `LIBGPU.C:197`, `:219` | `(OT_TAG *)ot`, then `setaddr`/`setlen` per element | host-strided, see §3 |
+| `DrawOTag`, `DrawOTagEnv` | `LIBGPU.C:433`, `:427` | walks the chain as host `OT_TAG` | host-strided, see §3 |
+| `BreakDraw`, `FntFlush`, `KanjiFntFlush` | `LIBGPU.C:839`, `:669`, `:663` | no `u_long *` parameter (`u_long *` is the return type) | not a boundary |
+| `OpenTIM`, `OpenTMD`, `DrawOTag2`, `DumpOTag`, `CheckPrim`, `Krom2Tim` | declared in `libgpu.h`, no definition in the submodule | - | a call is a link error |
+
+## 3. `OT_TAG` and the host prim header
+
+Every PsyCross primitive begins with `DECLARE_P_ADDR`, whose expansion is
+target-conditional (`libgpu.h:330`-`libgpu.h:384`). On x86_64 and on
+wasm32 it is a `uintptr_t addr` plus two 16-bit fields, `P_LEN == 3`
+(12 bytes); on other 32-bit hosts `P_LEN == 2` (8 bytes). The wasm32 branch
+pads the pointer region deliberately so its layout is byte-identical to
+amd64, because openpete's OT walk assumes the 12-byte header. The PSX
+header is a single 4-byte word: `unsigned addr:24, unsigned len:8`, which
+is what `DECLARE_P_ADDR_PTAG` degrades to when `USE_EXTENDED_PRIM_POINTERS`
+is off.
+
+`OT_TAG` (`libgpu.h:390`) is nothing but that header, so it is 12 bytes on
+the host against 4 on the PSX. The divergence is intentional: PsyCross
+needs a real host pointer per prim, which does not fit in 24 bits.
+
+Consequence: an OT buffer in `g_ram` (`g_Buffers.m_HudOTStart`,
+`g_WorldOT`) cannot be handed to `ClearOTag` or the `DrawOTag` family. The
+PSX-laid 4-byte stride does not accommodate 12-byte host entries; the
+callee would write past the buffer and read garbage tags.
+
+openpete resolves this in the thunk rather than in the buffer.
+`psyq_DrawOTag` (`games/common/psyq/psyq_thunks.cpp`) does not forward the PSX
+pointer: it walks the PSX-laid chain in `g_ram`, rebuilds it into a
+host-side `P_TAG` scratch arena outside `g_ram` (one host slot per PSX
+entry, payload copied verbatim, `addr` fields re-chained to the next host
+slot, the last pointed at PsyCross's `prim_terminator`), and draws that.
+The same scratch is what the native renderer's extraction walk parses.
+
+## 4. PSYQ structs embedded in `spyro-1/include/`
+
+| Type | Embedded in | Host vs PSX layout |
+|------|-------------|--------------------|
+| `CdlLOC` | `g_CdState.m_ReadLoc` (`spyro-1/include/cd.h:17`) | identical, 4 × `u_char` |
+| `CdlFILE` | declared only, not embedded | identical: `CdlLOC` + `u_int` + `char[16]` |
+| `CdlATV` | `g_CdMusic.m_Aud` (`spyro-1/include/music.h:22`) | identical, 4 × `u_char` |
+| `RECT` | `g_HudEggTargetRect`, `HUD.m_SpriteRect` | identical: PsyCross's `RECT16` (`libgpu.h:323`), 4 × `short` |
+| `MATRIX` | gameplay headers | identical: PsyCross declares `int t[3]`, not `long t[3]` (`libgte.h:10`) |
+| `DISPENV` | `g_DB[N].m_DispEnv` | identical: `RECT16` × 2 + 4 × `u_char` (`libgpu.h:752`) |
+| `DRAWENV` | `g_DB[N].m_DrawEnv` (`spyro-1/include/graphics.h:16`) | divergent tail, see below |
+
+`DRAWENV` (`libgpu.h:744`) ends in a `DR_ENV dr_env` field.  `DR_ENV`
+(`libgpu.h:730`) is `DECLARE_P_ADDR` plus `u_int code[15]`, so it is 72
+bytes on x86_64 against 64 on the PSX, and the `uintptr_t` forces 8-byte
+alignment, moving the field itself from offset 28 to offset 32. Everything
+ahead of it - `clip`, `ofs`, `tw`, `tpage`, `dtd`, `dfe`, `isbg`,
+`r0`/`g0`/`b0` - agrees with PSX layout byte for byte.
+
+## 5. Re-deriving this
+
+Enumerate the `u_long *` surface:
+
+```sh
+grep -n 'u_long *\*' third_party/PsyCross/include/psx/*.h
+```
+
+For each hit, read the definition under `third_party/PsyCross/src/psx/` and
+classify the stride: a cast to `unsigned char *`, `unsigned short *` or
+`uint32_t *` is safe; a cast to `OT_TAG *` or any prim struct is host-laid.
+
+Struct layouts: a macro-driven layout (`DECLARE_P_ADDR`) needs reading the
+header, since the expansion is target-conditional.

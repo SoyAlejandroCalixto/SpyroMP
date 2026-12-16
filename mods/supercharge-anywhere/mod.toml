@@ -1,0 +1,57 @@
+# supercharge-anywhere - toggle Spyro's supercharge state on any level,
+# not only the ones with supercharge ramps. Ports the feature from the
+# Spyro 1 practice ROM (C0mposer/Spyro-1-Practice-Rom).
+#
+# The running-state physics (func_80043FE4) applies the supercharge speed
+# and height whenever g_Spyro.m_doingSupercharge (offset 0x250) is
+# non-zero. Normally only a supercharge-ramp surface raises that flag
+# (ApplySpecialSurfaceEffects case 4 -> damage flag 0x2000 ->
+# HandleSpyroDamage). This mod forces the flag on each tick while the
+# [[binding]] toggle is on.
+
+[mod]
+id      = "supercharge-anywhere"
+name    = "Supercharge Anywhere"
+version = "0.3.0"
+game    = "spyro-1"
+api     = 9              # vstream_handle (injected frame words)
+state    = "rebuildable"  # only host fact the world depends on is the
+                          # park vaddr; the park bytes are canonical RAM
+                          # and the next inject re-parks lazily
+runahead = "host-fx"      # binding reads + logs in the tick hook
+
+[[binding]]
+name    = "toggle"
+key     = "G"
+purpose = "toggle supercharge-anywhere on/off"
+
+# Smoke test: the mod's gameplay divergence is input-dependent (it only
+# writes when Spyro is actively ground-charging, which the attract demo
+# doesn't reliably do), so we assert load + the per-level animation status
+# line rather than an oracle verdict. The trigger + injection are validated
+# separately with the level-charge bk2 and capture/inject runs.
+
+[[config]]
+key = "start_enabled"
+type = "bool"
+default = true
+label = "Enabled at boot"
+group = "Supercharge"
+help = "Boot posture of the force switch; the toggle binding flips it live"
+
+[[config]]
+key = "anim_substitute"
+type = "int"
+default = 3
+min = 0
+max = 44
+label = "Fallback anim index"
+group = "Supercharge"
+help = "Locomotion animation aliased to slot 45 until the authentic one is captured (3 = walk/run); takes effect on the next level load"
+
+[[config]]
+key = "debug"
+type = "bool"
+default = false
+label = "Log state transitions"
+group = "Debug"

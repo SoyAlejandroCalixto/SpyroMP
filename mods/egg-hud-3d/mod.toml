@@ -1,0 +1,33 @@
+# egg-hud-3d - the HUD and inventory egg icon is the game's 3D dragon egg.
+#
+# The game draws its collected-egg icons as a nine-cell flipbook sprite
+# (a pre-rendered egg rotating, one cell per tick). This mod intercepts
+# every emission of that sprite and puts the game's own dragon-egg model
+# (moby class 34, a shared model resident in every level) in its place as
+# a HUD billboard, rotated to the cell the sprite would have shown. The
+# engine interpolates HUD mobys between ticks, so at high --render-fps the
+# egg spins and slides smoothly where the sprite stepped.
+#
+# Guest writes: the shaded render list (scratch, rebuilt every tick) and a
+# small park of Moby structs in the arena. The egg state machine and the
+# sprite rectangles the game computes are untouched.
+
+[mod]
+id      = "egg-hud-3d"
+name    = "3D Egg Icons"
+version = "0.1.0"
+game    = "spyro-1"
+api     = 1
+state    = "rebuildable"   # the park is re-derived from the game's own egg state every tick
+runahead = "pure"          # tick hooks touch guest state only
+
+# Settings - rendered in the Mods panel; committed edits reload the mod.
+[[config]]
+key = "spin.degrees_per_tick"
+type = "float"
+default = 12.0
+min = 1.0
+max = 60.0
+label = "Spin speed (deg/tick)"
+group = "Spin"
+help = "Rotation per sim tick. The flipbook's nine cells fit ~12 deg/tick; 40 deg would be one full turn per cycle"

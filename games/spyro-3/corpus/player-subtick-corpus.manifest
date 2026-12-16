@@ -1,0 +1,13 @@
+# player-subtick-corpus.manifest - rows of tests/harness/check_player_subtick.sh.
+#   <bk2> | <lo>-<hi>[,<lo>-<hi>...]
+#   bk2    a movie under games/spyro-3/bk2
+#   span   a range of intermediate-present VBLs, two apart; every VBL of it
+#          but the first is a leg, compared with the capture two VBLs earlier
+# Walking on the reflective ice: keyframe advances on legs 2478 + 8k, avatar
+# and mirrored copy.
+icy-peak-reflective-mirror.bk2 | 2474-2592
+# Portal entry: walking, then the entry glide.
+sunrise-spring-sunny-villa-portal-entry.bk2 | 2114-2172
+# Held camera cuts after the portal entry: legs 2500 and 3066 hold the cut at
+# alpha 0 and end on the tick at alpha 1.
+sunrise-spring-sunny-villa-portal-entry.bk2 | 2492-2508,3058-3074

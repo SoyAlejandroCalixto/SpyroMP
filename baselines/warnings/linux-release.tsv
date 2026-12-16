@@ -1,0 +1,8 @@
+# warning ratchet baseline: GCC -Wall -Wextra rows of the linux-release database (scripts/fences/warning_ratchet.py)
+# compiler: cc 11.4.0
+# options: -Wall -Wextra
+# key-columns: 4
+# written-by: hook
+# head: 779cccec20ed3a4276e340d90bfe207d57c1c8ea
+file	option	kind	detail	count	accepted
+third_party/PsyCross/include/psx/libcd.h	-Wparentheses	fe	unnecessary parentheses in declaration of 'CdDataCallback'	1	

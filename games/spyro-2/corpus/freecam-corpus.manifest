@@ -1,0 +1,358 @@
+# freecam-corpus.manifest, (level, pose) tuples for the Spyro 2 debug-freecam
+# golden. Same row form as games/spyro-1/corpus/freecam-corpus.manifest:
+#   <level> | pos=(x, y, z) yaw=Y pitch=P | [start]
+#
+# Coverage rows, one per two levels of the game's 29: the terrain feeder reads
+# each level's own sector, face and texture data, so a level that no row
+# reaches is a decode surface the golden cannot see. Each pose is the level's
+# own follow camera, read off game_layout.cam at the tick the free camera
+# engages -- the tick that also freezes the player, so the pose frames the
+# player exactly as the game framed him and every row carries the player
+# feeder as well as the terrain one. A pose taken later in the run would not:
+# the free camera freezes the player where it engages, and on the flight
+# levels (metro_speedway, canyon_speedway) the follow camera has travelled
+# thousands of units by the capture frame.
+# A row placed by a reported defect carries that defect on its comment. It
+# replaces the coverage row for its level only when it frames at least the
+# feeders the coverage row does; otherwise both rows stay.
+summer_forest | pos=(130413, 15471, 38359) yaw=1088 pitch=160
+# Sub-tick row: one simple moby (class 0x71) that moves 35
+# units and turns 11.25 degrees per tick, with no animated moby in view, so
+# the intermediate leg carries that moby's own motion and nothing else.
+summer_forest | pos=(52127, 49180, 45249) yaw=-946 pitch=303
+idol_springs | pos=(115428, 98127, 14292) yaw=-1135 pitch=160
+# The row that carries the moby special-material treatments: its mobys draw
+# faces under both the bit-5 dispatcher's mode 0 and its mode 2, so a change
+# to either treatment moves this tile. summer_forest carries mode 0 alone.
+hurricos | pos=(19757, 33954, 15316) yaw=496 pitch=160
+sunny_beach | pos=(72260, 16288, 26067) yaw=1936 pitch=160
+# crushs_dungeon also holds the boss HUD at the bottom left: the icon above
+# the health bar draws as a black silhouette on both the native path and the
+# reference, so the tile, not the reference, carries the change that fixes it.
+crushs_dungeon | pos=(24218, 29700, 11221) yaw=96 pitch=160
+skelos_badlands | pos=(54371, 53353, 26580) yaw=400 pitch=160
+breeze_harbor | pos=(83855, 83763, 11221) yaw=-433 pitch=160
+metro_speedway | pos=(140182, 62755, 17920) yaw=1551 pitch=0
+shady_oasis | pos=(47104, 25331, 5217) yaw=1024 pitch=160
+fracture_hills | pos=(123263, 72199, 34629) yaw=-672 pitch=160
+gulps_overlook | pos=(36864, 51634, 18901) yaw=-1024 pitch=158
+mystic_marsh | pos=(112622, 35105, 9155) yaw=1648 pitch=160
+canyon_speedway | pos=(66451, 83321, 27812) yaw=1839 pitch=0
+metropolis | pos=(115904, 59478, 40916) yaw=1696 pitch=160
+riptos_arena | pos=(44103, 72307, 8612) yaw=-1040 pitch=160
+# The same pose with the canonical leg at 2523, while Ripto's dialogue box
+# shows its continue arrow: the arrow's fill, a glyph the game feeds at
+# emission, draws over the box's translucent corner piece, a quad of the
+# batch released after the world, at full brightness, as the guest
+# reference draws it; blessed pre-fix with the corner over the arrow.
+riptos_arena@arrow | pos=(44103, 72307, 8612) yaw=-1040 pitch=160 | 2523
+# retained terrain face at a bucket-boundary key loses the contest to itself (hardware only; the windowed cache-off/on harness separates the builds)
+glimmer | pos=(55630, 29629, 25462) yaw=974 pitch=243
+# --lod extended: animated mobys (eggs, enemies) outside the cull's
+# distance box are not revealed; the simple kind is (the lodext tiles carry
+# the defect)
+glimmer | pos=(83331, 23551, 43211) yaw=1636 pitch=448
+# The two poses that frame a homeworld portal preview: the game's own follow
+# camera at the tick the portal pass first previews two portals, so each row
+# carries the portal feeder as well as the terrain and player ones. Summer
+# Forest's coverage row above frames none, and no other row in this file
+# reaches a portal pass that draws.
+autumn_plains | pos=(90130, 56523, 28297) yaw=1024 pitch=160
+winter_tundra | pos=(51217, 30497, 40037) yaw=752 pitch=160
+# Widescreen moby cull: the basket on the right of the frame is visible at
+# 16:9 on the PSX-projected view but is culled by the host reveal; blessed
+# pre-fix.
+glimmer | pos=(68754, 34233, 13267) yaw=215 pitch=12
+# Near/HQ tier UV orientation: the pose stands close enough to the surface for
+# the 2x2 subdivide, and its sub-tiles carry non-identity orientation indices,
+# so every mirrored or rotated HQ quadrant in the frame moves when the
+# orientation table is read or left unread.
+metropolis | pos=(115218, 59889, 40916) yaw=1696 pitch=160
+# Homeworld portal preview at 16:9: the preview opening is cut from the
+# portal record and stops short of the frame's stone in the side bands, and
+# blended water inside the opening draws over the preview.
+summer_forest | pos=(119874, 78997, 37176) yaw=-1789 pitch=111
+# Homeworld portal preview leaves the top corners of the arch uncovered:
+# the world behind shows in two triangles between the preview and the stone.
+summer_forest | pos=(121674, 76726, 37488) yaw=1556 pitch=-40
+# A homeworld portal whose pentagon projects inside the 16:9 side band but
+# outside the 4:3 screen: the game's portal pass rejects it on the X
+# outcode bits, so its preview is missing at 16:9.
+autumn_plains | pos=(90130, 56523, 28297) yaw=688 pitch=160
+# Homeworld portal seen head-on from inside its opening at 16:9: the picture is
+# authored for the 4:3 frame and the side bands beyond it show the backdrop
+# where the destination's own sky (Colossus, read from its WAD entry) has faces.
+summer_forest | pos=(92227, 83198, 37023) yaw=2167 pitch=0
+# A homeworld portal beyond the pass's picture distance (depth 0x5000): the
+# game draws the backdrop faded to its far colour; under --lod extended the
+# picture draws at every distance.
+summer_forest | pos=(117352, 87841, 38523) yaw=2167 pitch=40
+# A homeworld portal beyond its record's draw radius (+0x40 << 10): the
+# game's portal pass rejects the record before either leaf call, so
+# --lod original draws neither the picture nor the far colour; under
+# --lod extended the picture draws at every distance.
+autumn_plains | pos=(89729, 42806, 34729) yaw=1009 pitch=113
+# zephyr poly-anim sector 114: far away the guest re-packs only the LP bank,
+# so --lod extended draws the stale HP pose and the uncovered-LP ride adds
+# the current LP pose, two copies of the object (863 px over HP); original
+# and the guest reference show one.
+zephyr | pos=(188848, 40008, 31664) yaw=1707 pitch=156
+# sunny_beach sector 28: LP faces 1, 2, 5, 7, 12 and 14 draw a standing slab
+# natively in both LOD modes (1648 px) that the guest's LP near outcode
+# drops (every corner SZ under the sector's near threshold).
+sunny_beach | pos=(30097, 21908, 44979) yaw=523 pitch=226
+# Gem close-up: terrain lies between the gem's back and front faces. The PSX
+# paints the back face over the terrain; true depth hides it, and the
+# additive front face adds onto the terrain behind.
+winter_tundra | pos=(62261, 102618, 45966) yaw=-7 pitch=143
+# A homeworld portal near the side edge of a 32:9 frame: the pass's depth gate
+# admits a record only inside a 45-degree cone about the view axis at vertex
+# 2, so a portal in the outer 32:9 band is rejected before the X outcode test.
+# The 16:9 row is the contrast leg.
+summer_forest | pos=(106616, 79875, 36925) yaw=-1522 pitch=154
+summer_forest@aspect32x9 | pos=(106616, 79875, 36925) yaw=-1522 pitch=154 | | --aspect 32:9
+# The cone-widened band admits a far portal whose outline overlaps the near
+# arch; the near inner rim must hold inside the far outline.
+summer_forest@aspect32x9 | pos=(106616, 79875, 36925) yaw=-1650 pitch=154 | | --aspect 32:9
+# A rolled view (roll 228, about 20 degrees): the freecam stores the roll the
+# game's camera builder needs for a true view roll, so the horizon tilts.
+glimmer | pos=(55630, 29629, 25462) yaw=974 pitch=243 roll=-228
+# A wall moby (55 triangles) standing on a floor sector: the game keys each
+# moby face once into its record's local bucket array and splices that array
+# into the world ordering table below the floor's bucket, so the wall paints
+# over the floor; a per-triangle key ties the floor's bucket and a 733-px
+# floor wedge draws over the wall's bottom edge. Blessed pre-fix.
+fracture_hills | pos=(160297, 144885, 34144) yaw=1543 pitch=112
+# The Earthshaper at the right edge of the 16:9 field: a large moby that
+# stops drawing while its body is still inside the frame. Blessed pre-fix.
+fracture_hills | pos=(111293, 143960, 32528) yaw=-450 pitch=66
+# A Bonebuilder at the left edge of the 16:9 field: its shadow stops drawing
+# while the shadow is still inside the frame. Blessed pre-fix.
+skelos_badlands | pos=(79872, 75897, 31120) yaw=164 pitch=188
+# Two gems resting on a stone step: the step's near lip paints over their
+# lower halves (native and the ordering-table reference alike) although
+# the gems sit on top of it. Blessed pre-fix.
+glimmer | pos=(37180, 45817, 12643) yaw=-59 pitch=238
+# Lava past the game's draw range stops undulating at extended LOD while
+# the near lava keeps moving: a seam between near and far lava.
+# Blessed pre-fix.
+magma_cone | pos=(93407, 88746, 41508) yaw=-1999 pitch=236
+# Lava in Crush's Dungeon from near to far: the far lava stops undulating
+# at extended LOD. Blessed pre-fix.
+crushs_dungeon | pos=(-1501, 29835, 47171) yaw=17 pitch=563
+# Crush's Dungeon lava ring split half near (animated) and half far
+# (frozen at extended LOD). Blessed pre-fix.
+crushs_dungeon | pos=(3080, 30039, 31217) yaw=29 pitch=548
+# A whirlwind of particle-pool records (classes 1 and 3) in the left 16:9
+# band: the particle routine stamps and appends a record only inside the 4:3
+# window (x in (0, 512)), so the band showed none of them. The player pose
+# places Spyro where the emitter spawns them. Blessed pre-fix.
+glimmer | pos=(94737, 111480, 10196) yaw=-1053 pitch=-72 | | --player-pose pos=(94780,109001,9575)
+# a life orb's (class 0x71) star hidden over half its area by the orb's own
+# faces (the star took its pool record's view-Z, the orb's origin); the player
+# placed beside the orb. Blessed pre-fix.
+summer_forest@glintdepth | pos=(51616, 47022, 44485) yaw=0 pitch=224 | 1467 | --player-pose 52316,48800,44300,1024
+# Water under extended LOD on a fog level: the water surface draws near-white
+# with a dark lattice and no per-pixel fog, where original LOD fogs it.
+mystic_marsh | pos=(83131, 19147, 32066) yaw=1043 pitch=506
+# The row under each pinned --fog form at both LODs: @fogorig gives
+# extended LOD with original fog (original LOD repeats the plain row),
+# @fogpp original LOD with per-pixel fog (extended repeats the plain
+# row), @fogoff both LODs without fog.
+mystic_marsh@fogorig | pos=(83131, 19147, 32066) yaw=1043 pitch=506 | | --fog original
+mystic_marsh@fogpp | pos=(83131, 19147, 32066) yaw=1043 pitch=506 | | --fog per-pixel
+mystic_marsh@fogoff | pos=(83131, 19147, 32066) yaw=1043 pitch=506 | | --fog off
+# A moby whose idle animation does not interpolate correctly between ticks:
+# the pufferfish's clip switch at VBL 2475 changes the vertex count and the
+# header scale, and the held pose draws at twice its size there. Start 2425
+# puts the intermediate leg on 2475.
+mystic_marsh | pos=(73309, 40590, 5758) yaw=-1074 pitch=244 | 2425
+# Water with animated textures under extended LOD: the per-pixel fog and
+# the second-walk water draw do not reach it. The far waterfall is an
+# additive face on the game's far model in a sector past the game's LOD
+# envelope, where the CLUT ladder does not run; it fades to nothing in full
+# fog. @fogorig is the same pose under the original fog form.
+mystic_marsh | pos=(81530, 30903, 15232) yaw=-160 pitch=145
+mystic_marsh@fogorig | pos=(81530, 30903, 15232) yaw=-160 pitch=145 | | --fog original
+# An active whirlwind (particles only) beyond the game's particle depth
+# bound: extended LOD should draw it at full quality at every distance.
+# Spyro is placed near it, since its update runs only within 16384 units
+# of Spyro.
+glimmer | pos=(70764, 121159, 26861) yaw=-310 pitch=319 | | --player-pose pos=(94565,109322,9300)
+# Reported defect: a portal's cyclorama draws on the right of the screen,
+# outside any portal aperture (seen at --fov 95).
+summer_forest | pos=(80565, 87547, 69619) yaw=607 pitch=278
+# Reported defect: the castle shows doubled spires, low-poly geometry drawn
+# beside the high-poly towers, also under --lod extended (seen at --fov 95).
+summer_forest | pos=(79025, 84035, 72838) yaw=875 pitch=313
+# Reported defect: low frame rate at extended LOD facing a wall. The extended
+# reveal queues 115 simple mobys behind the wall that the
+# occlusion cull never rejects; the picture is identical at both LODs, so the
+# tile carries the pose and the defect is measured by moby record counts.
+colossus | pos=(47666, 60635, 12089) yaw=78 pitch=41
+# Reported defect: the pool seen from above draws its far water texture at
+# extended LOD, the same picture as original LOD. Its two second-walk
+# sectors (66, 157) have every face past the walk's near split, and that
+# walk's far model keeps the far tile at both LODs where the surrounding
+# terrain takes the near tile. Blessed pre-fix.
+summer_forest | pos=(99823, 31898, 44036) yaw=-707 pitch=992
+# Reported defect: the Short Idol's shield front (six triangles, flag bit 5,
+# material word 0x90000000, mode 1) draws flat gray where the game draws it
+# textured from the special-material page with generated environment
+# coordinates. Blessed pre-fix.
+idol_springs | pos=(79159, 53926, 16006) yaw=-1450 pitch=36
+# Reported defect: two Short Idols (class 0x116) beyond the corridor lip are
+# not drawn, natively or on the reference. The camera's 2048-unit cell of the
+# game's precomputed visibility tree lists their sector (77) as hidden, and
+# the moby cull drops every moby whose sector byte is zero; 100 units nearer
+# (the next cell) the sector is listed and both draw. Blessed pre-fix.
+idol_springs | pos=(104793, 86713, 16325) yaw=1961 pitch=246
+# sunny_beach porthole: the additive glass dome (sector 0, slot term 4) loses
+# its left facets to the frame bevel (sector 43) by OT key, about 2500 px,
+# though true depth puts the glass in front. Blessed pre-fix.
+sunny_beach | pos=(67066, 32020, 29757) yaw=943 pitch=-15
+# sunny_beach porthole across a PVS cell boundary: the glass (sector 0) is in
+# view at both poses and the game's verdict never lists it; the filled rule's
+# opposite-pair test admits it from cell y=17 (@porthole-y17) and drops it
+# from cell y=18 (@porthole-y18), where three single neighbour cells list it.
+sunny_beach@porthole-y17 | pos=(90723, 36814, 29868) yaw=1663 pitch=-29
+sunny_beach@porthole-y18 | pos=(90529, 37016, 29862) yaw=1633 pitch=-27
+# hurricos fan: three blade mobys of class 0x046 with colour-word bit 30 set
+# compose 12-bit angles from the colour word; their rotation holds for the
+# whole tick on sub-tick presents. Blessed pre-fix.
+hurricos | pos=(41500, 91104, 30875) yaw=-2027 pitch=992
+# sunny_beach duck: the duck enemy on its inner tube; the duck's body and the
+# tube clip through each other in many places (user report).
+sunny_beach | pos=(23777, 47772, 23999) yaw=-766 pitch=28
+# The same pose at VBL 2433, during the duck's animation: a whole body face
+# covers the tube at this tick (2600-3100 px against the per-pixel crossing).
+sunny_beach@pop | pos=(23777, 47772, 23999) yaw=-766 pitch=28 | 2433
+# glimmer@sphere4x3: at 4:3 the sector sphere cull's unfloored double test
+# rejects sector 89 by under one unit where the game's integer test admits it,
+# leaving a hole in the wall at the right edge. Blessed before the fix.
+glimmer@sphere4x3 | pos=(29329, 38785, 9174) yaw=1183 pitch=249 | | --aspect 4:3
+# skelos_badlands@wizardfx: the Fire Wizard (class 0x028) carries small flame
+# chips as vertices of its own mesh, collapsed at the head in one keyframe and
+# full-size lower in the next; the intermediate leg draws them along the
+# game's own keyframe blend between the two.
+skelos_badlands@wizardfx | pos=(95730, 55975, 28402) yaw=86 pitch=69
+# skelos_badlands Lava Toad seen from below the ledge it stands on: the moby's
+# base draws over the ledge's top face, which true depth puts in front;
+# OPENPETE_TERRAIN_OT_BIAS=0 hides it.
+skelos_badlands@toad-below | pos=(125074, 73399, 28646) yaw=-1806 pitch=-177
+# autumn_plains@notch: at the corner of the paved aqueduct's tan rim a stone
+# wall face farther from the camera (view-Z 4126) hides the nearer rim face
+# (view-Z 3691-3891), cutting a notch into the rim; the PSX paints the same
+# notch by ordering-table order. Blessed pre-fix.
+autumn_plains@notch | pos=(105146, 109794, 31699) yaw=-1937 pitch=160 | | --aspect 4:3
+# autumn_plains@doorkey: looking up at the door beside the Fracture Hills
+# portal, the door's faces (terrain sector 134) and the nearer ceiling arch
+# (sector 153) are decided by ordering key on some pixels and by depth on
+# their neighbours, so the door's outline against the arch is jagged. The
+# door is closed from a level start and the contest is present there too.
+# Blessed pre-fix.
+autumn_plains@doorkey | pos=(101952, 143650, 32010) yaw=-1055 pitch=-275 | | --aspect 4:3
+# icy_speedway igloo: the igloo (a moby, 38 textured faces) close up; 27 of
+# its faces have a vertex inside the GTE divide-overflow regime, whose screen
+# position is the GTE's capped divide pinned to the 1024 window while the
+# vertex keeps its true view Z as the perspective divisor, so the texture
+# bends across the face (playtest report). Blessed pre-fix.
+icy_speedway | pos=(62236, 86740, 17376) yaw=2548 pitch=111
+# The camera against the summer_forest life orb (class 0x71, a simple
+# moby): every vertex of the orb lies within the GTE's
+# divide-overflow regime at the draw's own GTE depth (half world units), so
+# each face is drawn as its near-clipped view-space shape and selected on its
+# true facing, as the animated models' are.
+summer_forest | pos=(52301, 47195, 44105) yaw=-946 pitch=303
+# The camera a few units above the Glimmer ground: large ground faces cross
+# the near plane and are drawn clipped at it, never cut farther out.
+glimmer | pos=(94780, 109001, 9635) yaw=0 pitch=197
+# The camera low over the Metropolis round platform (a moby the player stands
+# on), before it moves: its faces near the camera hold their shape as the
+# view pans.
+metropolis | pos=(96562, 73200, 41786) yaw=2019 pitch=214
+# The camera on the Metropolis round platform with its near wedges crossing
+# the near plane: they are drawn clipped in view space, whole and unbent.
+metropolis | pos=(93600, 73185, 41300) yaw=2048 pitch=300
+# The camera very close over the Metropolis round platform at two positions a
+# hundred units apart: the platform is drawn down to the near plane at both.
+metropolis | pos=(92900, 73185, 40800) yaw=2048 pitch=250
+metropolis | pos=(92800, 73185, 40800) yaw=2048 pitch=250
+# --lod extended: the water loses its texture as it nears the boundary between
+# the high-poly and low-poly terrain tiers
+ocean_speedway | pos=(51802, 81753, 36334) yaw=-160 pitch=356
+# water follows the fog setting (second-walk faces under each fog form)
+ocean_speedway@fogorig | pos=(51802, 81753, 36334) yaw=-160 pitch=356 | | --fog original
+ocean_speedway@fogpp | pos=(51802, 81753, 36334) yaw=-160 pitch=356 | | --fog per-pixel
+ocean_speedway@fogoff | pos=(51802, 81753, 36334) yaw=-160 pitch=356 | | --fog off
+# Metropolis across the pool: the hole-fill pass draws back-facing low-detail faces the world pass drops.
+metropolis@fillcull | pos=(47022, 108954, 39776) yaw=-211 pitch=81
+# Sky hole at 4:3: the game's sky PVS draws 3 of the 46 sky sectors here, so
+# the archway shows the background colour where the dome is. Pinned to 4:3: a
+# wider view draws every sky sector.
+autumn_plains@sky4x3 | pos=(99150, 161980, 32725) yaw=1546 pitch=160 | | --aspect 4:3
+
+# @tcforce: rows with the retained terrain cache forced on
+# (OPENPETE_TERRAIN_CACHE_FORCE=1; on the software rasteriser terrain otherwise
+# draws through the CPU walk) and the first-touch bake budget off (a wall-time
+# budget makes the walked set differ between runs), so the sectors in view draw
+# from the cache on every leg. Each row is the twin of the plain row at the
+# same pose: a change to the cache path moves the @tcforce tiles and not the
+# plain ones. With the @tcforce rows of presentation-corpus.manifest they cover,
+# per game, a hub or portal view, extended-LOD low-poly sectors, near-clipped
+# sectors, the largest retained sector counts, a flight or speedway level and a
+# moving camera.
+sunny_beach@tcforce | pos=(30097, 21908, 44979) yaw=523 pitch=226 | | OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=off
+canyon_speedway@tcforce | pos=(66451, 83321, 27812) yaw=1839 pitch=0 | | OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=off
+metropolis@tcforce | pos=(115904, 59478, 40916) yaw=1696 pitch=160 | | OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=off
+autumn_plains@tcforce | pos=(89729, 42806, 34729) yaw=1009 pitch=113 | | OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=off
+winter_tundra@tcforce | pos=(51217, 30497, 40037) yaw=752 pitch=160 | | OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=off
+# Sector visibility: each pair is one pose under two sector visibility modes at
+# one commit, the tiles the mode separates. A leak control pairs frustum with
+# filled: frustum draws geometry the level's PVS lists from no cell near the
+# camera (single-sided shells seen from behind), filled must not. A hole row
+# pairs game with filled: the game's PVS omits a sector its neighbour cells
+# list (sky through the floor or a wall), filled draws it. Poses are the camera
+# at the press tick of tester reports, read from the report's RAM.
+# Leak control: the castle behind the ridge (frustum draws its far interior;
+# the original draws sky).
+summer_forest@sv-frustum | pos=(117227, 81537, 43219) yaw=1973 pitch=-9 | | --sector-visibility frustum
+summer_forest@sv-filled | pos=(117227, 81537, 43219) yaw=1973 pitch=-9 | | --sector-visibility filled
+# Leak control: Zephyr from the bean area (the moby-in-sky report).
+zephyr@sv-frustum | pos=(150534, 57763, 12276) yaw=760 pitch=159 | | --sector-visibility frustum
+zephyr@sv-filled | pos=(150534, 57763, 12276) yaw=760 pitch=159 | | --sector-visibility filled
+# Hole: the ground below the aqueduct bridge.
+autumn_plains@sv-game | pos=(73569, 68331, 31694) yaw=-357 pitch=160 | | --sector-visibility game
+autumn_plains@sv-filled | pos=(73569, 68331, 31694) yaw=-357 pitch=160 | | --sector-visibility filled
+# Sky hole at 4:3: the game's sky PVS draws 3 of the 46 sky sectors here, so
+# the archway shows the background colour where the dome is; filled and
+# frustum draw the dome. Pinned to 4:3: a wider view draws every sky sector in
+# any mode.
+autumn_plains@sv-sky-game | pos=(99150, 161980, 32725) yaw=1546 pitch=160 | | --sector-visibility game --aspect 4:3
+autumn_plains@sv-sky-filled | pos=(99150, 161980, 32725) yaw=1546 pitch=160 | | --sector-visibility filled --aspect 4:3
+autumn_plains@sv-sky-frustum | pos=(99150, 161980, 32725) yaw=1546 pitch=160 | | --sector-visibility frustum --aspect 4:3
+# Hole: the tunnel to the Cloud Temples portal.
+winter_tundra@sv-game | pos=(84101, 63118, 37633) yaw=464 pitch=207 | | --sector-visibility game
+winter_tundra@sv-filled | pos=(84101, 63118, 37633) yaw=464 pitch=207 | | --sector-visibility filled
+# Hole: the sky patch behind the wall.
+metropolis@sv-game | pos=(83022, 120517, 31700) yaw=-968 pitch=160 | | --sector-visibility game
+metropolis@sv-filled | pos=(83022, 120517, 31700) yaw=-968 pitch=160 | | --sector-visibility filled
+# Hole: the underside of the rock arch over the water is missing.
+ocean_speedway | pos=(170430, 102142, 29299) yaw=1790 pitch=36
+# Hole: the tower faces at the right edge are missing.
+metro_speedway | pos=(84554, 109149, 16797) yaw=746 pitch=207
+# moby drop shadow drawn through nearer terrain below its plane, camera under the plane (user 2026-12-02)
+scorch@shadow-below | pos=(131043, 58700, 15482) yaw=-1340 pitch=-6
+# Moby drop shadows seen near or under the fan's plane: a low camera up a
+# tilted slope, a plateau camera over a crest (guard), a camera below a moby
+# at a ledge lip.
+winter_tundra@shadow-slope-low | pos=(56052, 40045, 38620) yaw=-1288 pitch=-54
+winter_tundra@shadow-crest | pos=(54058, 35403, 39290) yaw=850 pitch=118
+scorch@shadow-lip | pos=(130500, 57600, 15430) yaw=-1314 pitch=-8
+# far-model semi-transparent face (window inside the dome) pops at the LOD envelope instead of fading through fog (user 2026-12-02); @fogpop-ctl one step before it
+shady_oasis@fogpop | pos=(44843, 80631, 29828) yaw=156 pitch=255 | | --aspect 16:9
+shady_oasis@fogpop-ctl | pos=(44789, 80618, 29851) yaw=156 pitch=255 | | --aspect 16:9
+# skelos_badlands@staffparts: the Bonebuilders' staff particles rise near the
+# camera and stay at their spawn point past the extended-LOD boundary and
+# outside the 4:3 window at 16:9 (user 2026-12-10). Blessed before the fix.
+skelos_badlands@staffparts | pos=(103834, 70051, 31763) yaw=-866 pitch=67

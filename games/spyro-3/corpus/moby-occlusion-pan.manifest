@@ -1,0 +1,18 @@
+# Moby occlusion pan rows (tests/harness/check_moby_occlusion.sh): a bk2 that
+# turns the camera, replayed windowed under Xvfb with the occlusion audit on.
+# Rows: <name> | <bk2> | <frame limit, VBL> | <checks>
+# checks, space-separated:
+#   runs=N      replay the bk2 N times (a windowed run's present timing, and
+#               with it the age of each cached rect, differs run to run)
+#   pan_max=N   at most N PAN-class wrong culls summed over the runs: a cached
+#               rect the camera turn carried past its own-motion inflation
+#               while the cull still judged it hidden
+#   nonpan_max=N, refreshed_max=N, simple_max=N
+#               at most N wrong culls of that class summed over the runs
+#   refused_min=N
+#               engagement: at least N audit queries refused and rechecked
+#               against a later grid, summed over the runs
+#   unresolved_frac=F
+#               at most F times the refused queries left unanswered by every
+#               grid of the next 16 VBLs
+sunrise_spring_pan | games/spyro-3/bk2/sunrise-spring-camera-pan.bk2 | 8500 | runs=3 pan_max=0 nonpan_max=0 refreshed_max=0 simple_max=0 unresolved_frac=0.10

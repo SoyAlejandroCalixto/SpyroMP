@@ -1,0 +1,258 @@
+# Presentation-golden corpus manifest (the fanned-out bk2 set).
+#
+# presentation-corpus.sh captures, for each bk2, a canonical leg (VBL-keyed) and
+# an intermediate leg (deterministic alpha=0.5) on the native -vk path under
+# llvmpipe, at 16:9, across both LOD modes.
+#
+# Fields (pipe-separated):
+#   name      bk2 basename under games/spyro-1/bk2/ (its .args sidecar is
+#             auto-spliced by the binary, so --skip-to-level etc. need not be
+#             repeated here; the corpus overrides aspect/LOD explicitly),
+#             optionally followed by `@<variant>`. The whole name is the file
+#             key, so a variant row's tiles are
+#             <name>@<variant>__canon__<f>-vk.png and never collide with the
+#             plain row's; the bk2 is everything before the first `@`, so a
+#             variant reuses the same movie under a different `launch` field.
+#   start     first VBL frame to sample: the first frame %interval==0 AFTER the
+#             level finishes loading + the fade settles. Every row here is a
+#             --skip-to-level movie, and those all settle by ~f1700 (the level
+#             loads ~f1197, GS_Playing ~f1584, fade clears by ~f1650), so 1700 is
+#             the shared start. A slower-loading scene overrides it per row.
+#             A start at or past the movie end samples the game running on
+#             without input; the row's length is then its last pin.
+#   interval  optional base VBL spacing (default 100).
+#   freeze    optional 4th field: any non-empty value (e.g. "freeze") marks a
+#             bk2 that reaches a pause / flight-results / level-exit state or a
+#             retained-framebuffer screen. A label only: every headless capture
+#             keeps the frozen-world backdrop those screens draw behind them.
+#   pins      optional 5th field: comma-separated frames that are ALWAYS sampled, on
+#             top of the evenly-spaced grid and never subsampled away. The grid is
+#             derived from movie length, so it lands where the arithmetic puts it and
+#             routinely misses the frame a defect was actually observed at; a pin names
+#             that frame. A pin is captured on BOTH legs at the SAME frame (canon@F and
+#             inter@F), unlike a grid sample whose intermediate sits at F+interval/2.
+#             Pins are additive - the grid's own samples keep the numbers they have, so
+#             adding one leaves every existing golden tile untouched.
+#   launch    optional 6th field: whitespace-separated tokens applied to every
+#             leg (canon, inter, ident) of this row and to no other row. A token
+#             spelled KEY=VALUE with an upper-case key is an environment entry;
+#             every other token is a command-line argument appended to the run.
+#             It holds a mode the plain row cannot reach - a renderer option, or
+#             an env knob a capture needs - so the row measures that mode's own
+#             pixels. Rows without the field launch byte-identically to before.
+#             PRESENTATION_LEG_TIMEOUT=N is the harness's token: it raises the
+#             row's per-leg bound to N seconds for a row that outruns the
+#             default under a full corpus's load, and is not passed to the run.
+#
+# The frame-limit and both sample grids are DERIVED from the bk2's own length (the
+# input-frame count in its Input Log.txt). The base grid steps by `interval` from
+# `start`, extended one point past the movie end; it is then subsampled to at most
+# OPENPETE_MAX_SAMPLES (default 5) EVENLY-SPACED canonical frames so the golden
+# stays broad across bk2s without a dense per-bk2 grid. The intermediate leg
+# mirrors the kept canonical frames + interval/2.
+#
+# The rows below cover every --skip-to-level bk2 whose movie is long enough
+# for the shared 1700 start (movie > 1800 frames). UI-only / cutscene / demo /
+# TAS bk2s that need a bespoke start are not in this list.
+#
+# name                                     | start | int. | freeze | pins | launch
+alban-rescue                             | 1700  | 100  |        | 1756,1760
+# @heldfx: held presents where glow and sparkle drew tick N's set (or none)
+# instead of tick N-1's. Blessed pre-fix.
+alban-rescue@heldfx                      | 2500  | 100  |        | 2574
+# @heldpart: held presents where g_Particles drew tick N's set instead of
+# tick N-1's. Blessed pre-fix.
+alban-rescue@heldpart                    | 1300  | 100  |        | 1394
+artisans-balloonist                      | 1700  | 100  | freeze | 3130,3520
+artisans-balloonist@heldfx               | 2900  | 100  | freeze | 2996
+artisans-bridge                          | 1700  | 100  |        | 1701,2000
+artisans-bridge-hq                       | 1700  | 100  |        | 2320
+artisans-bridge-hq@vpint                 | 1700  | 100  |        | 2320 | --vertex-precision integer
+# @res1, @res2vp: the scene composed at --resolution 1 and 2 (512x224 and
+# 1024x448 at 4:3, widened at 16:9) and resampled to the capture; @res2vp
+# with integer vertex precision, whose implicit pixelation is inert under N.
+artisans-bridge-hq@res1                  | 1700  | 100  |        | 2320 | --resolution 1
+artisans-bridge-hq@res2vp                | 1700  | 100  |        | 2320 | --resolution 2 --vertex-precision integer
+artisans-distant-water-gaps              | 1700  | 100  |        | 2600,2650
+artisans-distant-water-gaps-2            | 1700  | 100  |        | 2680,2730
+artisans-lp-waterfall                    | 1700  | 100  |        | 1784,1792
+artisans-water-platform-missing-polys    | 1700  | 100  |        | 2160
+# A life orb on the grass loses its lower half and blue ring to the floor at
+# 2950 (og draws it whole); the clip flickers or holds across ticks.
+artisans-life-orb                        | 1700  | 100  |        | 2930,2950,2970
+beast-makers-distant-portal              | 1700  | 100  |        | 2022
+beast-makers-wild-flight-text            | 1700  | 100  |        | 3310
+beast_makers_wall                        | 1700  | 100  |        | 1828
+camera-rotate-taps                       | 1700
+chest-destruction                        | 1700  | 100  |        | 2332,2610
+chest-saturation                         | 1700  | 100  |        | 1763,1929
+cliff-town-specular                      | 1700  | 100  |        | 1792
+cliff-town-vista                         | 1700  | 100  |        | 1783,2000
+cliff-town-vista@vpint                   | 1700  | 100  |        | 1783,2000 | --vertex-precision integer
+cyclorama-portal                         | 1700  | 100  |        | 1905,2075
+dark-hollow-shadow                       | 1700  | 100  |        | 2700
+dark-hollow-shadow-2                     | 1700  | 100  |        | 2050,2068
+dream-weavers-crash                      | 1700  | 100  |        | 1657
+# egg 3587: the egg-tally burst lines (g_Particles sel 4), overlapping in one
+# ordering-table bucket over the world, under the HUD egg sprites.
+egg                                      | 1700  | 100  |        | 3015,3587,3603
+exit-level                               | 1700  | 100  | freeze | 1689,1800
+fairy-kiss                               | 1700
+flame                                    | 1700  | 100  |        | 1655,1667
+glide-flutter                            | 1700
+gnasty_gnorc_attack                      | 1700  | 100  |        | 1796,1808
+hq-texture-switch                        | 1700  | 100  |        | 2260
+key                                      | 1700  | 100  |        | 2435,2441,3579
+level-transition                         | 1700  | 100  |        | 1850,2050
+level-transition-framebuffer             | 1700
+level-transition-gems                    | 1700  | 100  |        | 2440,2800
+level-transition-gems@heldfx            | 5000  | 100  |        | 5002
+low-fps                                  | 1700  | 100  |        | 3000
+magic-crafters-balloonist                | 1700  | 100  |        | 3580
+magic-crafters-balloonist@heldpart       | 3400  | 100  |        | 3452
+magic-crafters-portal-cyclorama          | 1700  | 100  |        | 2075,2945
+# magic-crafters-portal-cyclorama@heldfade: a present of the held-fade loop
+# (isbg=0, one subtractive quad per VBL over the held picture).
+magic-crafters-portal-cyclorama@heldfade | 3955  | 100  | freeze | 3957
+moby-crossfade                           | 1700  | 100  |        | 1802,1808
+moving-terrain                           | 1700  | 100  |        | 2263,2438
+nestor                                   | 1700  | 100  |        | 1710,1875
+particle-circling-stars                  | 1700
+pause-menu-text-moby-swim                | 1700  | 100 | freeze
+pause-menu-text-moby-swim@vpint          | 1750  | 100  | freeze | 1750 | --vertex-precision integer OPENPETE_TERRAIN_CACHE_FORCE=1 PRESENTATION_LEG_TIMEOUT=900 OPENPETE_TC_BAKE_BUDGET_US=off
+# pause-unpause@rpcache: unpause with only cache-drawn terrain in the scene
+# (terrain, Spyro and the 2D layer selected, 4:3, cache forced on): the pause
+# freeze stayed up because cache-owned terrain did not count as world.
+# Blessed pre-fix.
+pause-unpause@rpcache                    | 1700  | 100  |        | 1760,1800,2060 | --no-card --aspect 4:3 --render-paths terrain,spyro,ui OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=off
+# pause-unpause@spyrofirst: a render that captures before its first feed, after a render no present showed (Spyro feeds first under these paths), VBL 1753.
+pause-unpause@spyrofirst                 | 1700  | 100  |        | 1753 | --no-card --aspect 4:3 --render-paths terrain,spyro,ui
+# @tcbudget0: the first-touch bake budget at 0 (one sector baked per tick), pinned
+# through bake-in, where deferred sectors are drawn by the CPU walk beside
+# retained ones; a change at that seam moves these tiles. The other
+# cache-forced rows turn the budget off, since a wall-time budget makes the
+# walked set differ between runs.
+pause-unpause@tcbudget0|1667|100||1667,1753|--no-card --aspect 4:3 --render-paths terrain,spyro,ui OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=0
+peace-keepers-terrain-culling            | 1700  | 100  |        | 3230,3238
+portal-cyclorama-cull                    | 1700  | 100  |        | 2000,2156
+portal-ground-disocclusion               | 1700  | 100  |        | 2440,2444
+roll-animation                           | 1700  | 100  |        | 1674
+rotation                                 | 1700  | 100  |        | 2140
+specular-flame                           | 1700  | 100  |        | 2620
+spyro-dragon-pedastal-depth              | 1700  | 100  |        | 3635
+spyro-shadow-wall-disocclusion           | 1700  | 100  |        | 2700,3450
+# Same-moby self-interpenetration: two faces of one moby that cross in 3D
+# show their crossing contour under true depth, where the PSX paints each face
+# whole in OT order. The same-moby rank applies the game's paint order
+# between such faces only. Foreground dragon in the new-game intro at 1614.
+start-new-game                           | 1609  | 10   |        | 1614
+stone-hill-distant-terrain               | 1700  | 100  |        | 3020,3090
+# Gem in front of Spyro rendered partly behind his head at 1896: the gem's
+# facets lose the depth test to the player although closer in 3D.
+stone-hill-gem-spyro-occlusion           | 1700  | 100  |        | 1896
+# Same-moby self-interpenetration (as start-new-game): Lindar's neck
+# through the mouth at 2374.
+stone-hill-lindar-rescue                 | 2369  | 10   |        | 2374
+sunny-flight-exit                        | 1700  | 100  | freeze | 2466
+# sunny-flight-wall-punch: the Artisans waterfall pool at VBL 2700, a green
+# wedge under the rim's inner edge between rim and water; drawn by both
+# renderers on v0.3.0 and main, pinned as is.
+sunny-flight-wall-punch                  | 1700  | 100  |        | 2700
+toasty-moving-terrain-z-fighting         | 1700  | 100  |        | 3111
+# Toasty lowered wall 1 drawn under the grass (disappears); freecam at VBL 3650.
+toasty-defeat@w1a                        | 3660  | 10   |        | 3665 | OPENPETE_FREECAM_AT_VBL=3650 OPENPETE_FREECAM_POSE=100084,130751,23620,8,758
+# Toasty lowered wall 1 z-fighting the grass (interpenetrates); freecam at VBL 3650.
+toasty-defeat@w1b                        | 3660  | 10   |        | 3665 | OPENPETE_FREECAM_AT_VBL=3650 OPENPETE_FREECAM_POSE=101912,130057,21099,554,555
+# Toasty lowered wall 1 z-fighting the grass, drawn by the GPU terrain cache; freecam at VBL 3650.
+toasty-defeat@w1b-tcache                 | 3660  | 10   |        | 3665 | OPENPETE_FREECAM_AT_VBL=3650 OPENPETE_FREECAM_POSE=101912,130057,21099,554,555 OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=off
+# The same pose with every arena primary sized at 32768 elements
+# (OPENPETE_TC_INITIAL_CAP), so the arenas grow mid-level: a coverage row of the
+# arena-growth path, whose image must match @w1b-tcache.
+toasty-defeat@w1b-tcsqueeze              | 3660  | 10   |        | 3665 | OPENPETE_FREECAM_AT_VBL=3650 OPENPETE_FREECAM_POSE=101912,130057,21099,554,555 OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_INITIAL_CAP=32768 OPENPETE_TC_BAKE_BUDGET_US=off
+# Toasty lowered wall 2 drawn under the grass (disappears); freecam at VBL 3650.
+toasty-defeat@w2a                        | 3660  | 10   |        | 3665 | OPENPETE_FREECAM_AT_VBL=3650 OPENPETE_FREECAM_POSE=111273,125857,24236,-719,803
+# Toasty lowered wall 2 z-fighting the grass (interpenetrates); freecam at VBL 3650.
+toasty-defeat@w2b                        | 3660  | 10   |        | 3665 | OPENPETE_FREECAM_AT_VBL=3650 OPENPETE_FREECAM_POSE=111554,126370,21037,-924,501
+# Toasty lowered wall 3 z-fighting the grass; freecam at VBL 3650.
+toasty-defeat@w3                         | 3660  | 10   |        | 3665 | OPENPETE_FREECAM_AT_VBL=3650 OPENPETE_FREECAM_POSE=113350,119478,20814,-1809,115
+town-square-delvin-rescue                | 1700  | 100  |        | 2574,2621
+town-square-delvin-rescue@heldpart       | 2300  | 100  |        | 2376
+town-square-nils-rescue                  | 1700  | 100  |        | 2590
+town-square-portal-entry                 | 1700  | 100  |        | 2200,2767
+widescreen-culling                       | 1700
+# The Artisans hub medallion at the attract demo's VBL 1170: the central
+# platform's centre fan, whose faces are degenerate quads (i2 == i3); the
+# olive ring drew grey until the near-tier triangle subdivide. Plain boot, no
+# bk2.
+attract-demo-medallion                   | 1169  | 2    |        | 1170
+# The intro cutscene, VBL 4123-4126: path actor 801d1180 (class 0x005) crosses
+# a 49630-unit waypoint segment that func_8002BFE0 interpolates over two ticks;
+# a distance bound held it at tick N-1 on the sub-tick view. Blessed pre-fix.
+intro-cutpath-long-segment|4120|2||4123,4124,4125,4126|--skip-to-cutscene intro
+# The intro cutscene, VBL 4250-4254: the sampler switches its path actors to
+# the next animation block every 240 VBLs; at the 4252 switch the actor's
+# shape snapped to the new block while its position kept blending (801d14f0
+# 26.7 px off the straight blend at alpha 0.25). Blessed pre-fix.
+intro-cutpath-block-switch|4246|2||4250,4252,4254|--skip-to-cutscene intro
+# attract-collect-hud-jump: classes 0x15a/0x15b project their position to
+# screen space in place on state 1 -> 2 (a placement); a distance bound held
+# or lerped it on the sub-tick view. Blessed pre-fix.
+attract-collect-hud-jump|13058|2||13060,13061,13062,13063,13064
+# attract-scene-*: the attract demo at seven draw-ticks, each row keyed at the
+# VBL that presents its tick (tick 1001 = VBL 2001, 2194 = 4000, 2694 = 5000,
+# 4888 = 9001, 7581 = 14000, 9775 = 18001, 10275 = 19001). Plain boot, no bk2.
+# Tick 1001: the title screen, logo and PRESS START over the mountains.
+attract-scene-title|2001|2||2001
+# Tick 2194: a grass level inside castle walls, two robed gnorcs ahead.
+attract-scene-grass|4000|2||4000
+# Tick 2694: the same grass level beside a stone arch, a gnorc up close.
+attract-scene-grass-arch|5000|2||5000
+# Tick 4888: a sunset canyon, a red armoured gnorc and a blue gem at Spyro.
+attract-scene-canyon|9001|2||9001
+# Tick 7581: a flight over water under a stone bridge, blue dusk cliffs.
+attract-scene-flight|14000|2||14000
+# Tick 9775: a dark-green cave hall on a checkered floor, a sparkle trail.
+attract-scene-cave|18001|2||18001
+# Tick 10275: the cave hall's teal water walls and a dragon statue.
+attract-scene-cave-water|19001|2||19001
+# settings-menu: the settings menu (OPENPETE_MENU_DEMO opens it at boot)
+# drawn into the capture by --screenshot-overlays, over Artisans. Its rows
+# are the menu's row table; the SETTINGS save row's removal diverges it.
+# Blessed pre-fix.
+settings-menu|1700|100||1760|--skip-to-level artisans OPENPETE_MENU_DEMO=1 --screenshot-overlays docs:playing/settings-menu#rows
+# docs-look: images for the User docs (tests/harness/docs-shot-pairs.py). One
+# freecam pose over Artisans' ground at a pinned VBL; the plain row is the
+# shipped default and the /before side of every pair, each variant changes one
+# setting and is its pair's /after side. The pair check fails when a setting
+# stops changing the image.
+docs-look|1800|100||1900|--skip-to-level artisans --freecam-pose 84992,45582,9948,1024,160 docs:graphics/retro-look#wobble/before docs:graphics/retro-look#pixelation/before docs:graphics/retro-look#texture-warp/before docs:graphics/retro-look#dither/before docs:graphics/quality#level-of-detail/before
+docs-look@wobble|1800|100||1900|--skip-to-level artisans --freecam-pose 84992,45582,9948,1024,160 --vertex-precision integer --raster-quantize 0 docs:graphics/retro-look#wobble/after
+docs-look@pixelation|1800|100||1900|--skip-to-level artisans --freecam-pose 84992,45582,9948,1024,160 --raster-quantize 1 docs:graphics/retro-look#pixelation/after
+docs-look@affine|1800|100||1900|--skip-to-level artisans --freecam-pose 84992,45582,9948,1024,160 --texture-mapping affine docs:graphics/retro-look#texture-warp/after
+docs-look@dither|1800|100||1900|--skip-to-level artisans --freecam-pose 84992,45582,9948,1024,160 --dither 1 docs:graphics/retro-look#dither/after
+docs-look@lodext|1800|100||1900|--skip-to-level artisans --freecam-pose 84992,45582,9948,1024,160 --lod extended docs:graphics/quality#level-of-detail/after
+# Cutscene letterbox bars growing 4 PSX rows per tick (VBL 1697-1709): the
+# intermediate leg must show them between the two ticks. Blessed pre-fix.
+artisans-letterbox|1697|2||1699,1705|--skip-to-level artisans --player-pose pos=(84992,52224,9486)yaw=2048
+# @subtickdome: sub-tick presents of a derived portal dome (extended-LOD forced
+# dome, 16:9 strip reveal), which held tick N's camera rotation.
+portal-cyclorama-cull@subtickdome        | 1640  | 100  |        | 1648,1660,1664 |
+# @handover: a 16:9 left-strip portal on the tick the game's portal leaf first takes it (feed key 1913): at alpha 1/16 the leaf replay's 4:3 game rect is empty and the portal draws nothing.
+portal-handover|1700|100||1913|--skip-to-level artisans --freecam-path ticks=120;88288,57471,8925,1818,22;88288,57471,8925,1218,22 OPENPETE_INTERMEDIATE_ALPHA=0.0625
+
+# @tcforce: rows with no @tcforce twin in freecam-corpus.manifest, with the
+# retained terrain cache forced on (OPENPETE_TERRAIN_CACHE_FORCE=1; on the
+# software rasteriser terrain otherwise draws through the CPU walk) and the
+# first-touch bake budget off, as the @tcforce rows there. A row named after a
+# row above is that row's twin. crystal-flight-skip-entry@tcforce has no plain
+# twin: it boots into the level with no input and samples the start view, since
+# the crystal_flight freecam rows look down from beyond the original-LOD draw
+# distance and draw no terrain on the original-LOD leg.
+gnasty_gnorc_attack@tcforce|1700|100||1796,1808|OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=off
+crystal-flight-skip-entry@tcforce|1700|2||1700|--skip-to-level crystal_flight OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=off
+
+# stone-hill-skip-fadein: the first gameplay renders after --skip-to-level.
+# At VBL 1583 the title exit leaves D_80075950.post unwritten, so the first
+# gameplay draw skips its VSync wait and the next tick renders in the same
+# VBL: key 1584 is the present where both renders reach the native scene.
+stone-hill-skip-fadein|1584|2||1584|--skip-to-level stone_hill

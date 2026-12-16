@@ -1,0 +1,16 @@
+# Per-row caps of tests/harness/check_cache_walk_ab.sh: the most pixels the
+# fp32 retained cache may differ from the CPU walk at the row's pose and
+# pinned VBL on llvmpipe, and the edge/face split of those pixels
+# (tools/terrain_hole_census.py split) at the count the cap holds.
+# A row whose count falls prints TIGHTEN; lower its cap to the new count.
+# game	row	cap	edge	face	maxdelta
+spyro-1	dream_weavers-9dace6	0	0	0	0
+spyro-1	gnastys_loot-ca95bd	0	0	0	0
+spyro-1	magic_crafters-fa5245	0	0	0	0
+spyro-2	crushs_dungeon-f167d0	0	0	0	0
+spyro-2	crushs_dungeon-5feea7-inter	0	0	0	0
+spyro-2	metro_speedway-464858-inter	0	0	0	0
+spyro-2	mystic_marsh-6241c8	0	0	0	0
+spyro-3	molten_crater-43eca3	0	0	0	0
+spyro-3	sunny_villa-b803cb-inter	0	0	0	0
+spyro-3	spooky_swamp-be04ca-inter	0	0	0	0

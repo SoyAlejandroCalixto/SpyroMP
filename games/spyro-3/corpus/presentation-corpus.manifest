@@ -1,0 +1,476 @@
+# Presentation-golden corpus manifest for Spyro 3 (fields as in
+# games/spyro-1/corpus/presentation-corpus.manifest: name|start|interval|freeze|pins).
+# The level loads by VBL ~1414 under --skip-to-level and gameplay is live by
+# ~1773; 2073 leaves the fade settled.
+# The pin holds VBL 2073 on the sub-tick leg as well as the canonical one: the
+# grid's intermediate samples land at +interval/2, so the pose the player walk
+# was measured against had no __inter__ tile of its own.
+# 3133 pins the camera inside the portal (VBLs 3117-3162), where the
+# destination's preview picture fills the screen.
+# 3273 pins the level transition past the grid's last sample: the movie's
+# inputs end at 3162 and the run continues, so the sub-tick leg there is
+# the transition gamestate, where the re-extract draws the cyclorama and the
+# player and every other producer returns empty. The grid's own 3223
+# intermediate sample covers the transition's start; 3273 covers it 50 VBLs
+# further in, where the canonical frame no longer moves between ticks.
+# 2239: Bianca's trail effect blends toward dark where the PSX blends toward
+# light; blessed pre-fix.
+sunrise-spring-sunny-villa-portal-entry|2073|100||2073,2239,3133,3273
+# @tcache / @tcsqueeze: the retained terrain cache forced on (llvmpipe refuses it
+# otherwise) across a level edge; @tcsqueeze also sizes every arena primary at
+# 32768 elements (OPENPETE_TC_INITIAL_CAP) so the arenas grow mid-level. Coverage
+# rows of the arena-growth path: the image must match the unsqueezed run.
+sunrise-spring-sunny-villa-portal-entry@tcache|2073|100||2073,3273|OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=off
+# @tcbudget0: the first-touch bake budget at 0 (one sector baked per tick), pinned
+# through bake-in, where deferred sectors are drawn by the CPU walk beside
+# retained ones; a change at that seam moves these tiles. The other
+# cache-forced rows turn the budget off, since a wall-time budget makes the
+# walked set differ between runs.
+sunrise-spring-sunny-villa-portal-entry@tcbudget0|577|200||577,1577|OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=0
+sunrise-spring-sunny-villa-portal-entry@tcsqueeze|2073|100||2073,3273|OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_INITIAL_CAP=32768 OPENPETE_TC_BAKE_BUDGET_US=off
+
+# sunrise-spring-surface-swim arms the player draw's water-plane split.
+# g_Spyro+0x28 is zero on every frame of the other three bk2s and of the whole
+# 20k attract demo (six levels); it is non-zero from VBL 2462 to this movie's
+# end, with animationState 0x2B (SWIM_MOVE_SURFACE) and movementState 0x0A
+# (SWIM_SURFACE), so the split's classification, its depth cue and its cut have
+# no other row in the corpus.
+sunrise-spring-surface-swim|2473|150||2473,2573,2773
+# sunrise-spring-surface-swim@heldfade: a present of the held-fade loop after
+# the loading screen (isbg=0, one subtractive quad per VBL over the held picture).
+sunrise-spring-surface-swim@heldfade|1554|100|freeze|1556
+# sunrise-spring-surface-swim@entry: the level-entry loading screen, where the
+# game keeps its picture in VRAM (isbg=0) and draws only the progress strip.
+# No freeze field: the headless capture keeps the retained backdrop on its own.
+sunrise-spring-surface-swim@entry|1500|100||1500
+# sunrise-spring-surface-swim@simplebase: the camera follows the swim past the
+# simple-moby gems (class 0x0C8) at the right of the frame. A simple moby's cull
+# record holds its camera-relative position truncated to 4 world units
+# (mobydraw.s:81,87,94), and the residue the truncation drops changes every
+# tick the camera moves. Over VBLs 2473-2591 the gem at 0x8018DD0C has the
+# largest step between the end of one tick's sub-tick run and the start of the
+# next, 0.42 px, at this VBL; the sub-tick tile shows the gem half a tick in.
+sunrise-spring-surface-swim@simplebase|2541|100||2541
+
+# icy-peak-reflective-mirror arms the player draw's mirrored copy.
+# g_Spyro+0x2C is the avatar's height above a material-class-4 surface; of the
+# 37 levels only Icy Peak, Midday Gardens, Frozen Altars and Bugbot Factory
+# carry a class-4 material at all, and the word is zero on every frame of the
+# other four bk2s and of the whole 20k attract demo. Icy Peak spawns beside
+# such a surface: idle to VBL 1873, then Up + Circle (charge) with a 60-frame
+# Right every 400 to hold the rink, and the word is non-zero from VBL 2431 to
+# this movie's end, so the reflection's matrix negation, its inverted
+# back-face test and its ordering bias have no other row in the corpus. The
+# pins are the frames where the copy is least occluded by the surface above
+# it: 5011 to 7167 pixels of the frame move when the reflection is suppressed,
+# against 588 to 1421 on the grid samples after 2598.
+icy-peak-reflective-mirror|2473|150||2473,2494,2523,2534,2573,2574
+# icy-peak-reflective-mirror@1856: the same movie at the tick that shows
+# Spyro's reflection on the ice (VBL 2429), before the row above starts; the
+# player colour-block swap is measured here.
+icy-peak-reflective-mirror@1856|2429|600||2429
+# icy-peak-reflective-mirror@1864: the same movie where the player shadow fan,
+# cast onto the reflective floor's plane, lands on the ice ramp that stands
+# above that plane; the decal's raised-occluder test is measured here.
+icy-peak-reflective-mirror@1864|2437|600||2437,2443
+# icy-peak-reflective-mirror@wall: Spyro's mirrored copy in front of the
+# reflected ice wall; native drew only the tail tip, the copy pushed
+# behind the reflected wall in depth. Blessed pre-fix.
+icy-peak-reflective-mirror@wall|2703|600||2703
+# an-evil-plot-unfolds-egg-edge: the opening cutscene under 16:9; animated-model
+# mobys inside the cull's distance box that fail its 4:3 lateral arm get no
+# widened-view re-admission, so two eggs are absent from the right band at 1779
+# and 1783. The left egg's disappearance between 1781 and 1782 is the game
+# moving it (its 4:3 staging, kept).
+an-evil-plot-unfolds-egg-edge|1773|10||1773,1779,1783,1793|--skip-to-cutscene an_evil_plot_unfolds
+# a-powerful-villain-emerges-throne: the throne record switches clip at VBL 5641
+# after a static span; the interp store's dedupe stretches its pair across the
+# span, the COUNTSW hold re-derives the previous pose from a header the game
+# has rewritten, and the throne vanishes on intermediate presents 5643-5731.
+a-powerful-villain-emerges-throne|5653|10||5667|--skip-to-cutscene a_powerful_villain_emerges
+# no-hard-feelings-sheila-portal: the Sheila's Alp portal (record level 16)
+# opens in this cutscene; its picture is baked from Sunny Villa's sky, not its
+# destination's, so the destination-sky extension leaves the 16:9 left band
+# showing the flat backdrop. VBL 3304 is openpete_frame 2731 under this boot.
+no-hard-feelings-sheila-portal|3304|10||3304|--skip-to-cutscene no_hard_feelings
+# no-hard-feelings-sheila-portal@heldcut: the cutscene's second camera cut
+# lands on the tick at VBL 2513 (openpete_frame 1941), from a shot with the
+# portal in view to one of Spyro without it. The intermediate present at 2513
+# holds tick 2511's camera across the cut and lost the portal's previews,
+# which it took from tick 2513's capture. 2511 is the last canonical tick
+# before the cut. Blessed pre-fix.
+no-hard-feelings-sheila-portal@heldcut|2513|10||2511,2513|--skip-to-cutscene no_hard_feelings
+# the-end-shell-gateway: the end credits, scene 1 (Seashell Shore terrain);
+# the right inner edge of the pink shell gateway flickers at VBL 5912
+# (openpete_frame 5339 after the 573-VBL fast boot). Blessed pre-fix.
+the-end-shell-gateway|5905|2||5905,5907,5909,5911,5912,5913,5915,5917|--skip-to-cutscene the_end
+# the-end-portal-rim: scene 1, the bottom-left outer rim of the octagonal
+# portal seen from above flickers at VBL 7046 (openpete_frame 6473).
+the-end-portal-rim|7039|2||7041,7043,7045,7046,7047,7049,7051|--skip-to-cutscene the_end
+# the-end-icy-peak-pop: scene 2 (Icy Peak terrain), a cliff-band triangle at
+# the right edge of the 16:9 frame (x 756-789, y 175-191 of 853x432) changes
+# between the ticks around VBL 7910 (openpete_frame 7337) at --lod extended.
+the-end-icy-peak-pop|7901|2||7905,7907,7909,7910,7911,7913|--skip-to-cutscene the_end
+# the-end-haunted-tomb-archway: scene 9 (Haunted Tomb terrain), a side face
+# of the archway shows through the wall left of its top at VBL 20570
+# (openpete_frame 19997); the -og reference shows it too.
+the-end-haunted-tomb-archway|20565|2||20567,20569,20570,20571|--skip-to-cutscene the_end
+
+# sunrise-spring-camera-swing holds R2 from VBL 2073 so the camera orbits the
+# player while two animated mobys and the simple-model gems, baskets and
+# chest stay in view. The pins hold sub-tick presents mid-swing, where an
+# animated record replayed in the tick camera's view space is displaced from
+# the interpolated camera by half a tick of rotation.
+# 2333 and 2573 pin the swing's distant-band poses, where the far world is HP
+# geometry under --lod extended and the sub-tick re-extract has the most to
+# lose. They cover the pose, not the sector-occlusion class itself: the
+# occluder depth grid is a GPU readback and headless holds none, so a headless
+# tile cannot see a cull verdict change. That class is measured windowed, per
+# walk.
+# 2329 (lod extended canonical): the terrain feed of the world draw used the
+# previous tick's portal openings while this tick's portal pass captured a
+# different set; a sliver shows through the arch edge. Blessed pre-fix.
+# 2400, 2440, 2480, 2540: the camera moves 38 units per tick on average here
+# (VBLs 2380-2569) past mobys resting on terrain, so the sub-tick tiles hold
+# moby-against-terrain contact under a moving camera.
+sunrise-spring-camera-swing|2073|100||2091,2092,2093,2113,2133,2329,2333,2400,2440,2480,2540,2573
+# sunrise-spring-camera-swing@glintdepth: the same movie under a fixed freecam
+# pose engaged at VBL 2100, a gem's near star close to the camera. The star
+# took its pool record's view-Z, which lies inside the gem, so the gem's own
+# front faces hid part of it (2111) and the ground beneath cut its lower
+# spikes (2271). The row above pins 2113, where a crest nearer than the gem
+# still hides the star. Blessed pre-fix.
+sunrise-spring-camera-swing@glintdepth|2271|600||2111,2271|OPENPETE_FREECAM_AT_VBL=2100 OPENPETE_FREECAM_POSE=33676,23337,16122,0,224
+
+# 2073 pins the opening dialogue, complete and static from 2067: a large
+# semi-transparent text box whose corners are semi-transparent textured quads.
+# sheilas-alp-sheila-water-invisible: Sheila, the playable moby, turns invisible
+# in the water at VBL 5129; that pin holds the present on both legs. The 5093 pin
+# holds a sub-tick present while she moves through the world under a moving
+# camera: her own motion must interpolate as her camera-relative motion does.
+# 5067, 5071, 5081, 5085 and 5101 hold sub-tick presents while Sheila and the
+# NPCs beside her blend into their next animations.
+sheilas-alp-sheila-water-invisible|4973|100||2073,5067,5071,5081,5085,5093,5101,5129
+
+# icy-peak-ice-crystal-destruction: an ice crystal shot at VBL ~2243 shatters on the
+# PSX and its model stays on screen natively; the pins bracket the shatter.
+icy-peak-ice-crystal-destruction|2073|100||2233,2247,2263
+# title-demo: the plain boot with no movie; the title screen's rhynoc animates
+# under a fixed camera. 1083 pins the frame the jitter was reported at, on the
+# canonical and the sub-tick leg alike. 2783 pins the present where particles
+# streak on the intermediate leg: a primitive lerped from a previous-tick
+# record that is not its own.
+title-demo|1073|20||1083,2783
+# title-demo-early: the title screen at VBL 663 (user report 2026-10-08):
+# terrain polys of the left building missing, the purple clear colour shows
+# through. Blessed pre-fix.
+title-demo-early|633|20||663
+
+# open-options and open-atlas are the corpus rows for the 2D UI layer: they are
+# the only movies whose frames carry its classes inside the visible band. At
+# the pins open-options draws the options panel (3 semi-transparent POLY_F4,
+# PSX box x 192..320 y 76..172), its 30 SPRT glyphs (x 208..308 y 80..152) and
+# 5 HUD-class POLY_FT4 (x 128..384 y 65..193); open-atlas draws the whole atlas
+# screen as 290 POLY_FT4 covering x 1..512 y 12..228. The in-game HUD sprites
+# sit at y -28..2 - retracted above the visible band - on every frame of every
+# other movie in this corpus, so no row shows the HUD extended yet.
+# Both rows are freeze-marked. From VBL 1442 the loading screen suppresses the
+# framebuffer clear, and from VBL 1738 so does open-options' save prompt: the
+# game draws no world and the last rendered frame is the backdrop of the 1473
+# pin on both movies and of open-options 1773 and 1873. That backdrop comes
+# from the capture-time snapshot, which only a freeze-marked row maintains.
+# open-atlas 1573, 1773 and 1873 sit on cleared frames and are byte-identical
+# with the flag and without it.
+# The atlas pages at 1773 and 1873 hold vertical seams between the page's
+# POLY_FT4 tiles (a black column at 16:9 x 163 and fainter ones about 52 px
+# apart, each ending in a black dot) that the PSX does not draw.
+# 1815: a blurred centered rectangle around the options panel outside its
+# semi-transparent box, and the box corners darker than the box; PsyCross
+# shows the same, the PSX does not. Blessed pre-fix.
+# 1650: the pause menu over Sunrise Spring with the HUD extended, Continue
+# highlighted (Start at VBL 1630, Down at 1655).
+open-options|1473|100|freeze|1650,1773,1815,1873
+# open-options@terrain: the same window under --render-paths terrain,ui; the
+# window composes the copied scene, whose textures and CLUTs lie in the page
+# the copy overwrites. Blessed pre-fix.
+open-options@terrain|1473|100|freeze|1815|--render-paths terrain,ui
+# open-atlas 1873: the guest draws Sparx over the atlas page beside the
+# highlighted world; native draws the page with no Sparx. Blessed pre-fix.
+# open-atlas 1697 and 1698: one repeat present (no table drawn) inside the
+# game's held-frame fade to black before the atlas loads; the PSX shows black.
+open-atlas|1473|100|freeze|1697,1698,1773,1873
+
+# open-atlas-turn-pages holds the atlas page-turn animation: the turning
+# sheet is a skewed per-vertex-shaded quad (POLY_GT4) covering up to half the
+# screen for 8 to 17 drawn ticks per turn, the only POLY_GT4 in the corpus.
+# The pins bracket four turns: 1817/1825/1841/1849 (forward 1),
+# 1893/1901/1917/1925 (forward 2), 2073/2083 (reverse 1) and 2097/2105
+# (reverse 2), each a turning tick where the sheet covers the most screen.
+open-atlas-turn-pages|1813|100|freeze|1817,1825,1841,1849,1893,1901,1917,1925,2073,2083,2097,2105
+# open-atlas-turn-pages@stress: the same movie with debug-flags' "Atlas page
+# stress" row, which, while the atlas is open, sets the Sorceress-defeated
+# byte and writes synthetic progress no save reaches (9999999 gems and an
+# 0xFF egg mask in every level), so every atlas number widens. The first
+# turn (VBL ~1818-1852) then links ~1076 and ~1026 2D triangles per tick
+# against ~900 on the fresh save. 1835, 1839 and 1845 sit inside that turn,
+# 1867 on the settled Sunrise Spring page; on the intermediate leg the
+# turning sheet's last row ("Buzz's Dungeon") loses its last glyphs while
+# the canonical leg draws it whole. Blessed pre-fix.
+open-atlas-turn-pages@stress|1835|100|freeze|1835,1839,1845,1867|PRESENTATION_MOD=debug-flags:test.apply_tick=1,test.apply_only=Atlas
+
+# title-demo-tracers: the attract demo's tracer ribbons, the only geometry the
+# ribbon producer (func_8002FB68) emits anywhere in the corpus (VBL 5060-5108).
+title-demo-tracers|5053|20||5074
+
+# title-demo-zap: the attract demo's jittered beams, the only geometry the
+# ribbon producer (func_8002F5B4) emits anywhere in the corpus: the live byte
+# at +0x1C of the eight records of D_80072430 reads zero on all six gameplay
+# rows and on open-atlas, and one live record on the plain boot from VBL 5474
+# to VBL 5495. The 5473 grid sample sits before that window, so the row carries
+# its own negative.
+title-demo-zap|5473|10||5483
+#
+# crystal-islands-flame: a flame breath over the water in Crystal Islands with
+# the HUD fully extended. The flame's primitives are written at VBL 1639-1663
+# (peak 1651); 1653 is an intermediate leg inside the breath.
+crystal-islands-flame|1633|200||1647,1651,1653,1659
+
+# spikes-arena: the fight with Spike opens at ~VBL 4673. From 4693 the guest
+# draws the boss health bar at the bottom right, a green-to-red gradient
+# beside the boss icon; the pins 4713 and 4731 hold it on both legs.
+spikes-arena|4673|100||4713,4731
+
+# title-demo-camcut: the attract demo's third segment ends at VBL 6425 with the
+# camera stepping 76110 world units in one tick, and every record the tick drew
+# carries a previous tick of its own. The intermediate leg there shows the
+# previous tick for the whole interval; the canonical leg is unaffected. Its own
+# row rather than a pin on title-demo, whose 20-VBL grid would otherwise fan out
+# over the 3600 VBLs between them.
+title-demo-camcut|6373|100||6425
+# title-demo-hold-player / -particles: held presents on attract-demo camera
+# cuts with the player (7703-7704) and particles (11052-11053) on screen; a
+# held cut draws tick N-1's sets under tick N-1's camera. Blessed pre-fix.
+# -particles is freeze-marked: at its 10973 sample the game is in gamestate 5
+# with DRAWENV isbg=0, retaining the last rendered frame, which only the
+# capture-time snapshot maintains; 11052, 11053 and 11073 are byte-identical
+# with the flag and without it.
+title-demo-hold-player|7673|100||7703,7704
+# title-demo-bubbles: attract-demo bubbles that do not interpolate between
+# ticks at VBL 16569 (openpete_frame 15996 after the 573-VBL fast boot);
+# the intermediate leg carries the defect.
+title-demo-bubbles|16519|100||16569
+# title-demo-bubbles@tracernear: two tracer ribbon segments enter from the
+# bottom edge with one end behind the near plane; the cut end's position sets
+# the width taper along the whole visible segment (about 500-670 px at 13453
+# and 13455).
+title-demo-bubbles@tracernear|13453|2||13453,13455
+# title-demo-ninja-hold: a class-0x1A2 ninja parked hidden and placed in
+# view at VBL 5001 (openpete_frame ~4428 after the 573-VBL fast boot); the
+# intermediate presents at 5000/5001 draw it at its undrawn parking pose.
+title-demo-ninja-hold|4990|10||5000,5001
+# enchanted-towers-intro-dialogue: after the dialogue the "PRESS TRIANGLE
+# TO TALK" letter mobys appear at VBL ~1904 and rise up through the
+# ground on the intermediate presents; the pins span the first ticks.
+enchanted-towers-intro-dialogue|1898|50||1901,1902,1903,1904,1905
+title-demo-hold-particles|10973|100|freeze|11052,11053
+# title-demo-segment-fade / -2: attract-demo segment changes, where the
+# loading image fades in on ticks with no 3D producer; the canonical present
+# drew the previous presented scene and its fade. Blessed pre-fix.
+title-demo-segment-fade|3573|100||3669,3673,3697
+title-demo-segment-fade-2|15073|100||15094
+# sunny-villa @heldfx: held presents where glint and tracers drew tick N's
+# set (or none) instead of tick N-1's. Blessed pre-fix.
+sunrise-spring-sunny-villa-portal-entry@heldfx|2473|100||2500,3004,3066
+# the_second_warning cutscene, VBL 1866-1874: Bianca interpolates wrongly on
+# the sub-tick view just before she steps out from behind the tree (native).
+second-warning-bianca-tree|1862|2||1866,1868,1870,1871,1872,1873,1874|--skip-to-cutscene the_second_warning
+# the_second_warning cutscene, VBL 2358-2366: Hunter interpolates wrongly on
+# the sub-tick view (native).
+second-warning-hunter|2354|2||2358,2360,2361,2362,2363,2364,2366|--skip-to-cutscene the_second_warning
+# attract-projectile-jump: class 0x1a2 copies a source moby's position into
+# a hidden record on state 30 -> 4 (a placement). Blessed pre-fix.
+attract-projectile-jump|4997|2||4999,5000,5001,5002,5003
+# second-warning-hunter-cut: an authored camera cut at VBL 1924 while Hunter
+# steps one 1639-unit sampler key; the held cut keeps the camera at tick N-1
+# while his record interpolated. Blessed pre-fix.
+second-warning-hunter-cut|1920|2||1922,1923,1924,1925,1926|--skip-to-cutscene the_second_warning
+# second-warning-held-particles: held camera cuts at VBL 2372 and 2636 where
+# tick N-1 drew particles and tick N captured none, and 2562 where tick N-1
+# captured none; a held present draws exactly tick N-1's set. Blessed pre-fix.
+second-warning-held-particles|2372|264||2372,2562,2636|--skip-to-cutscene the_second_warning
+
+# cloud-spires-game-over: the game-over reload. The game-over image is read
+# through the synchronous reader with loadStage already 2; deferring that
+# read's completion hangs the reader's no-VSync spin (watchdog exit at VBL
+# 5916). 5973 is the game-over screen, 7873 the reloaded level live. 5940,
+# 6020 and 6100 follow the player across the game-over picture: entering
+# from the left, over the tower, and at rest on the wall ledge; the game
+# draws the picture under the player.
+cloud-spires-game-over|5973|1000||5940,5973,6020,6100,7873
+#
+# s3-create-save: a new game on a blank card in slot 1 (provisioned formatted
+# by the binary in the leg's directory) creates and writes its save. 1678 and
+# 2341 are presents where the game draws nothing: the display shows the last
+# image drawn into the buffer it shows, the world under the card dialogue.
+s3-create-save|1678|663||1678,2341|--card1 {legdir}/card1.mcr --no-card2
+
+# spooky-swamp-area-1-respawn-clear: the respawn fade (game.state 3) ends at
+# a subtraction of 240, then each tick DrawOTags an empty OT into a buffer
+# whose DRAWENV auto-clears to black. 2900 and 3000 show the cleared buffer,
+# where the area's last scene showed under its kept fade before.
+spooky-swamp-area-1-respawn-clear|2900|100||2900,3000
+
+# sunrise_spring-load-exit: the level-load exit after the loading screen's
+# fade to black. The game puts DRAWENV 0,12 with isbg (8,8,8) under a
+# subtractive fade of 255 and draws an empty OT, then shows that buffer;
+# next it fills buffer 0,240 with the level's clear (82,186,68) and draws an
+# empty OT, ClearImages both buffers black, and only then shows 0,240. The
+# PSX shows black throughout; 1571 and 1572 are sub-tick presents of the
+# empty scene, which composed the buffer it shows as the level's clear. The
+# 1569 capture takes the canonical capture of the 0,12 draw, which a live
+# present takes every tick. Blessed pre-fix.
+sunrise_spring-load-exit|1569|4||1569,1571,1572|--skip-to-level sunrise_spring
+
+# credits-cheat: the pause-menu credits cheat from Sunrise Spring. The credits
+# overlay emits one subtractive full-width quad of grey D_8006C598 << 4 per
+# tick while D_8006C598 != 0: the fade-in from black at VBL 2013-2043 and the
+# fade through black at each scene change (3695-3757). 2025, 3708 and 3720
+# are fade presents; 3690 precedes the fade. 2256 and 2600 are sub-tick
+# presents with credits letters flying in and departing: the draw compacts
+# the CreditsLetter records in states 1-3 into consecutive moby slots, so a
+# departing or reused record moves every later letter to another slot.
+credits-cheat|2013|200||2025,2256,2600,3690,3708,3720
+# big-head-cheat: the pause-menu big head cheat from Sunrise Spring (Up R1
+# x3, Circle x4; paused at VBL 1850, code entered 1900-1993, unpaused 2050)
+# sets g_CheatFlags+6; the player draw scales the head matrix by the vector
+# at g_CheatFlags+8 (0x2000 each, 2.0) (spyrodraw.s 0x8003D288).
+big-head-cheat|2200|100||2100,2200
+# flat-cheat: the pause-menu flat cheat from Sunrise Spring (Left Right Left
+# Right L1 R1 L1 R1 Square Circle) sets g_CheatFlags+7; the player draw scales
+# the body matrix's first column by 0x200 (spyrodraw.s 0x8003D1AC).
+flat-cheat|2200|100||2100,2200
+#
+# sunny-villa-level-entry: the level entry from Sunrise Spring into Sunny
+# Villa, ending on the loading screen's treasure tally (VBL ~4240-4720; the
+# gems fly 4320-4470). The movie ends at 3949 and the row samples the game
+# running on without input. In builder state 3 (D_8006FBC8) the loading
+# overlay rebuilds the moby array every tick: one class-1 moby per active
+# tally record (*D_8006C764, stride 8, active byte +4), then the counter gem
+# (+0x0C 0x154, +0x14 0xC00), then the total gem (+0x0C 0xB4). 4370 and 4430
+# are sub-tick presents with gems in flight: a spawn or a landing moves every
+# later gem to another slot.
+sunny-villa-level-entry|4300|200||4370,4430
+# Cutscene letterbox bars growing 2 PSX rows per tick (VBL 1605-1627): the
+# intermediate leg must show them between the two ticks. Blessed pre-fix.
+agent_9s_lab-letterbox|1605|2||1607,1617|--skip-to-level agent_9s_lab
+# @res1, @res2vp: the letterbox bars drawn into a --resolution 1 and 2 base
+# (512x216 and 1024x432 at 4:3, widened at 16:9), resampled to the capture;
+# @res2vp with integer vertex precision, whose implicit pixelation is inert
+# under N.
+agent_9s_lab-letterbox@res1|1605|2||1607,1617|--skip-to-level agent_9s_lab --resolution 1
+agent_9s_lab-letterbox@res2vp|1605|2||1607,1617|--skip-to-level agent_9s_lab --resolution 2 --vertex-precision integer
+# spooky-swamp-mole-glow-edge: Spooky Swamp sub-area 2 under a fixed freecam
+# pose (engaged at VBL 2600). At VBL 2800 the left mole's lamp glow centre is
+# at x -32 of the 512-wide frame, inside the 16:9 left band; the glow routine's
+# lateral cull (the 4:3 frame plus a fixed margin, mobyfunc.s 8002EE58) drops
+# the record and the native fan was absent from VBL ~2765. The movie is the
+# first 2800 VBLs of a Cross-every-20-VBLs movie. Blessed pre-fix.
+spooky-swamp-mole-glow-edge|2800|2||2800|OPENPETE_FREECAM_AT_VBL=2600 OPENPETE_FREECAM_POSE=68908,122952,5424,624,17,9
+# dino-mines-dino-reveal: Dino Mines sub-area 3 under a freecam path (engaged
+# at VBL 2600, one pose per tick). At VBL 2915 a dinosaur beyond the stock draw
+# distance passes the game's cull box, which rounds the camera-relative delta
+# as (cam - pos) >> 2 on Y and Z; the extended-LOD reveal's mirror rounded
+# -((pos - cam) >> 2) and dropped it for one tick. The movie is the first 2930
+# VBLs of a Cross-every-20-VBLs movie. Blessed pre-fix.
+dino-mines-dino-reveal|2920|2||2909,2915|OPENPETE_FREECAM_AT_VBL=2600 --freecam-path @games/spyro-3/corpus/paths/dino-mines-dino-reveal.path
+# sheilas-alp-glint-flash: Sheila's Alp under a freecam path (engaged at VBL
+# 2064, one pose per tick) with every moby updating (OPENPETE_D1=1), so far gems
+# spawn glints. OPENPETE_VIDEO_ZOE_NEAR=1 (the checkpoint fairy held near, a
+# gameplay change) brings the far gems into the cross path; without it VBL 2377
+# draws no stray cross. At 2377 five far gem crosses drew raw for one present,
+# through walls, on both LOD legs: the near/far verdict, taken on fractional
+# MACs, disagreed with the routine's on its floored integer MACs. 2379 is the
+# next tick, which draws no stray cross. The movie is the first 2400 VBLs of a
+# Cross-every-20-VBLs movie. Blessed pre-fix.
+sheilas-alp-glint-flash|2377|600||2377,2379|OPENPETE_D1=1 OPENPETE_VIDEO_ZOE_NEAR=1 OPENPETE_FREECAM_AT_VBL=2064 --freecam-path @games/spyro-3/corpus/paths/sheilas-alp-glint-flash.path
+# seashell-shore-rhynoc-barrel-key: Seashell Shore under a fixed freecam pose
+# (engaged at VBL 2600), the barrel-lifting Rhynocs (class 0x101) and their
+# barrels (class 0x166, a moby of its own). The barrel's m_DepthOffset keys it
+# about 500 world in front of its true depth, so a barrel 64-400 world behind a
+# Rhynoc's hand and head painted over them. The movie is the first 2929 VBLs of
+# a Cross-every-20-VBLs movie. Blessed pre-fix.
+seashell-shore-rhynoc-barrel-key|2929|2||2929|OPENPETE_FREECAM_AT_VBL=2600 OPENPETE_FREECAM_POSE=111992,56040,23420,569,-1,-14
+# haunted-tomb-coffin-pillar: Haunted Tomb coffins (class 0x1db) beside the
+# pillars, fixed freecam pose engaged at VBL 2600. Each coffin stands 1,100 or
+# more world in front of the pillar base it covers. The movie is the first
+# 2717 VBLs of a Cross-every-20-VBLs movie.
+haunted-tomb-coffin-pillar|2717|2||2717|OPENPETE_FREECAM_AT_VBL=2600 OPENPETE_FREECAM_POSE=46484,30528,17464,60,6,0
+# haunted-tomb-sunk-sphere: Haunted Tomb from --skip-to-level, fixed freecam
+# pose engaged at VBL 1800, no movie. The class 0x22A sphere (m_DepthOffset 4)
+# rests with about a third of its footprint behind the ground in true depth;
+# the game inserts it four slots nearer and paints it whole over the ground,
+# native cut its lower part along the true intersection. Blessed pre-fix.
+haunted-tomb-sunk-sphere|1900|2||1900|--skip-to-level haunted_tomb OPENPETE_FREECAM_AT_VBL=1800 OPENPETE_FREECAM_POSE=86565,48496,14900,580,-2,0
+# bamboo-terrace-stilts-hedge: Bamboo Terrace sub-area 1, fixed freecam pose
+# engaged at VBL 2600. The bamboo stilts under the umbrella Rhynocs' huts are
+# terrain and paint through the hedge-covered crest in front of them. The movie
+# is the first 2829 VBLs of a Cross-every-20-VBLs movie. Blessed pre-fix.
+bamboo-terrace-stilts-hedge|2829|2||2829|OPENPETE_FREECAM_AT_VBL=2600 OPENPETE_FREECAM_POSE=135376,96500,18404,807,0,-1
+# sunrise-spring-surface-swim@glintstill: the camera held still from VBL 1845
+# (scripted freecam engage at the follow camera's pose) with gem glints in
+# view, near stars and far crosses (100-240 px painted at 1851-1861). The
+# routine's truncations put each star corner 0-1.3 px off its exact position
+# by an amount that changes every tick, so a spinning star's shape changes at
+# each tick by more than its spin while the camera is still. Blessed pre-fix.
+sunrise-spring-surface-swim@glintstill|1855|2||1855,1857|OPENPETE_FREECAM=1 OPENPETE_FREECAM_AT_VBL=1845
+# settings-menu: the settings menu (OPENPETE_MENU_DEMO opens it at boot)
+# drawn into the capture by --screenshot-overlays, over sunrise_spring. Its text is
+# the credits font's glyph models, read from WAD.WAD on the disc
+# (text_moby.c, GAME_FONT_WAD_MODEL).
+settings-menu|2073|100||2073|--skip-to-level sunrise_spring OPENPETE_MENU_DEMO=1 --screenshot-overlays
+
+# fireworks-factory-agent-9: the ninja challenge's counter panel, an opaque
+# gouraud fill and four flat border lines linked before the icon and the
+# digits, which draw over it. 2400 and 3200 show the panel with the icon and
+# "100".
+fireworks-factory-agent-9|2400|10000||2400,3200
+
+# Level-entry rows: the level reached by --skip-to-level with no input, one pin
+# where the level is resident and running (currentLevel = the level, loadStage
+# resident). The story and speedway levels open on an NPC speech box over the
+# start (game.state 1), which waits for Cross; the Sparx levels open in
+# top-down play with the HUD out (game.state 0).
+mushroom-speedway-skip-entry|2073|2||2073|--skip-to-level mushroom_speedway
+country-speedway-skip-entry|2073|2||2073|--skip-to-level country_speedway
+honey-speedway-skip-entry|2073|2||2073|--skip-to-level honey_speedway
+crawdad-farm-skip-entry|2073|2||2073|--skip-to-level crawdad_farm
+spider-town-skip-entry|1773|2||1773|--skip-to-level spider_town
+# spider-town-sparx-sprint: Sparx sprints (Square) through four headings. The
+# ribbon the tracer routine trails behind him links at its bucket less two and
+# appends after the moby faces, Sparx's faces at theirs less his depth offset
+# of three, so the table paints a face over the ribbon wherever the ribbon
+# segment's view-Z is not in a nearer bucket than the face's: his body covers
+# the ribbon's head at 1877 and 1913 canonical, 1878 and 1914 on the sub-tick
+# leg, where the ribbon lies up to 110 world nearer in true depth.
+spider-town-sparx-sprint|1877|1000||1877,1878,1913,1914
+starfish-reef-skip-entry|1773|2||1773|--skip-to-level starfish_reef
+bugbot-factory-skip-entry|1773|2||1773|--skip-to-level bugbot_factory
+frozen-altars-skip-entry|2073|2||2073|--skip-to-level frozen_altars
+charmed-ridge-skip-entry|2073|2||2073|--skip-to-level charmed_ridge
+buzzs-dungeon-skip-entry|2073|2||2073|--skip-to-level buzzs_dungeon
+scorchs-pit-skip-entry|2073|2||2073|--skip-to-level scorchs_pit
+sorceresss-lair-skip-entry|2073|2||2073|--skip-to-level sorceresss_lair
+sgt-byrds-base-skip-entry|2073|2||2073|--skip-to-level sgt_byrds_base
+bentleys-outpost-skip-entry|2073|2||2073|--skip-to-level bentleys_outpost
+
+# @tcforce: rows with no @tcforce twin in freecam-corpus.manifest, with the
+# retained terrain cache forced on (OPENPETE_TERRAIN_CACHE_FORCE=1; on the
+# software rasteriser terrain otherwise draws through the CPU walk) and the
+# first-touch bake budget off, as the @tcforce rows there. A row named after a
+# row above is that row's twin.
+enchanted-towers-intro-dialogue@tcforce|1898|50||1901,1902,1903,1904,1905|OPENPETE_TERRAIN_CACHE_FORCE=1 OPENPETE_TC_BAKE_BUDGET_US=off
+
+# sunny-villa-skip-scene-split: two game renders reach the native scene in
+# one VBL at the boot logo (VBL 0, key 573) and on the --skip-to-level route
+# (VBL 996, key 1570, ticks 491 to 493).
+sunny-villa-skip-scene-split|573|2||573,1570|--skip-to-level sunny_villa

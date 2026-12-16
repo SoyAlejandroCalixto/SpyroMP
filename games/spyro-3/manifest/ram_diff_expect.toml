@@ -1,0 +1,108 @@
+# games/spyro-3/manifest/ram_diff_expect.toml - what a whole-RAM diff against
+# the DuckStation reference is expected to show at this game's anchors
+# (scripts/check_ram_diff.sh, tools/ram_diff.py).
+#
+# A range leaves this file only by a fix that makes the bytes agree, never
+# by a re-bless. Every listed class is capped at 25% of RAM by the tool.
+
+map = "games/spyro-3/spyro-3/build/psx.map"
+
+[disc]
+id = "SCUS-94467"
+
+[openpete]
+args = []
+
+[reference]
+# Same configuration as Spyro 2: no card on either side.
+card = "none"
+# The reference module's configuration these baselines were taken under:
+# SCPH-1001 BIOS with the regtest host's fast-boot patch, NTSC-U disc, analog
+# controller in port 1. A changed setting moves the kernel and bios_stack
+# baselines; state the change here when it happens.
+bios      = "SCPH-1001"
+fast_boot = true
+
+[anchors]
+# first: entry of the function issuing the game's first CdRead
+# (ra 0x80050650); no load has been issued on either side at hit 1.
+first = 0x80050578
+# loop: func_80055400, the first call of each main-loop iteration in
+# func_8001200C (init, then { func_80055400; func_8001E638 } forever).
+loop  = 0x80055400
+
+# psyq_internal ratchet: differing bytes, ranges, a digest of the differing
+# offsets and the hit, measured inside the PSYQ extents when this file was
+# written; the tool fails on any change in either direction (a drop tightens
+# the baseline in the same change as its fix) and refuses another hit. A
+# hex-spelled anchor needs its own row, keyed by that spelling.
+[psyq_internal_baseline]
+first = { bytes = 203, ranges = 26, digest = "d5f0fa86381c802a", hit = 1 }
+# Hit 1 is the only loop hit aligned on both sides before the first load's
+# in-load read; from hit 5 on the reference has bytes in flight. The 9
+# unexpected ranges and the libcd mirror byte this anchor also shows are
+# outside the ratchet and are classified by the region-manifest work.
+loop  = { bytes = 1233, ranges = 89, digest = "855d4a41bc90d355", hit = 1 }
+
+[bios_stack]
+low = 0x801FFB50
+
+# PSYQ library sections, from the decomp link map (spyro-3/build/psx.map).
+[[psyq_internal]]
+start  = 0x80069EFC
+length = 0x24B4
+source = "psx.map:7275 .data psyq.data.o"
+
+[[psyq_internal]]
+start  = 0x8006C7F4
+length = 0x4
+source = "psx.map:7793 .sbss psyq.sbss.o"
+
+[[psyq_internal]]
+start  = 0x800725EC
+length = 0x1CE4
+source = "psx.map:8642 .bss psyq.bss.o"
+
+# Named ranges at the loop anchor, hit 1 (the only pre-load hit aligned on
+# both sides: from hit 5 on the reference has bytes in flight).
+#
+# No load_timing or vbl_count range remains: the counters the title loop
+# advances while the reference's 13 pre-anchor reads are in flight
+# (D_8006C644, D_8006E484, D_8006C7CC and the title overlay's copies), the
+# VSync(-1) readings the draw loop stores (D_8006C5D4, D_8006C5D8) and the
+# title overlay's event-handle table converge under the oracle consumer's
+# replay of the reference's schedule (its boot rows, callback registrations
+# and BIOS event slots).
+
+# No pad_model range remains: openpete's pad answers as the reference's
+# DualShock (analog mode, 0x80 stick centres, two actuators, libpad's
+# command sequences, an empty second port).
+
+# libcd's state block: the bytes its translated getters read, written by the
+# shared CD thunks. A differing byte here is a defective mirror.
+[[populated]]
+start  = 0x8006B574
+length = 0x1
+name   = "libcd block 0x8006B568 CD status (CdStatus)"
+
+[[populated]]
+start  = 0x8006B580
+length = 0x3
+name   = "libcd block 0x8006B568 last CdlSetloc position (CdLastPos), minute/second/sector"
+
+[[populated]]
+start  = 0x8006B584
+length = 0x2
+name   = "libcd block 0x8006B568 mode and last command (CdMode, CdLastCom)"
+
+# Words the crt0 and InitHeap write on the way to main: the heap base and
+# size, and the BIOS return address the crt0 stores.
+[[populated]]
+start  = 0x80069F00
+length = 0x8
+name   = "heap base and size (crt0, InitHeap)"
+
+[[populated]]
+start  = 0x8006C7F4
+length = 0x4
+name   = "BIOS Exec return address stored by the crt0"

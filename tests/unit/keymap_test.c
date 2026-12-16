@@ -1411,12 +1411,8 @@ static void test_capture_v22(void) {
     CHECK(tap_btn("start") == KM_EDIT_REFUSED, "plain pad:start onto menu refused");
     CHECK(binding_is(OPK_MENU, "Escape,hold:pad:start"), "menu unchanged");
 
-    /* hold:pad:back onto screenshot strips devui's only pad source. */
+    /* hold:pad:start onto screenshot strips menu's only pad source. */
     editor_reset();
-    begin(OPK_SCREENSHOT, -1, 1);
-    CHECK(tap_btn("back") == KM_EDIT_REFUSED, "hold:pad:back onto screenshot refused");
-    CHECK(strstr(g_edit.reason, "devui") != NULL, "names devui: %s", g_edit.reason);
-    /* hold:pad:start onto screenshot strips menu's. */
     begin(OPK_SCREENSHOT, -1, 1);
     CHECK(tap_btn("start") == KM_EDIT_REFUSED, "hold:pad:start onto screenshot refused");
     CHECK(strstr(g_edit.reason, "menu") != NULL, "names menu: %s", g_edit.reason);
@@ -1433,11 +1429,10 @@ static void test_resolve_hold_rule(void) {
     CHECK(openpete_keymap_resolve() == 0, "a stock resolve logs no warning");
     CHECK(report_has("host.menu + pad.start - intentional: a tap reaches the game"),
           "menu/pad.start collected with the hold reason");
-    CHECK(report_has("host.devui + pad.select - intentional: a tap reaches the game"),
-          "devui/pad.select collected with the hold reason");
 
-    /* A plain pad:back on a host action is a real pair. */
+    /* A plain pad:back on a host action is a real pair with a devui hold of it. */
     editor_reset();
+    CHECK(set1("host", "devui", "hold:pad:back", 100, "global") == 0, "devui hold:pad:back");
     CHECK(set1("host", "screenshot", "pad:back", 100, "global") == 0, "screenshot pad:back");
     CHECK(openpete_keymap_resolve() > 0, "devui hold:pad:back + screenshot pad:back warns");
     CHECK(report_has("host.devui + host.screenshot  <-- unintended"), "reported as a pair");

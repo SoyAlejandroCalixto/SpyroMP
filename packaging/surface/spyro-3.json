@@ -12690,8 +12690,8 @@
    "kind": "digital",
    "dev": false,
    "devbuild": false,
-   "def": "M,hold:pad:back",
-   "suggested": "M,hold:pad:back",
+   "def": "M",
+   "suggested": "M",
    "row": null,
    "op": "ui_nav"
   },

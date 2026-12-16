@@ -167,12 +167,12 @@ typedef enum {
 #define OPENPETE_KEYMAP_HOST_ACTIONS(X)                                        \
   /* --- overlays ----------------------------------------------------- */     \
   /* Guide is no PSX input, so the settings menu takes it whole. The dev
-   * overlay's pad source is a hold of Back: every other button is a PSX
-   * input, and a tap of Back still reaches the game as select. */             \
+   * overlay has no pad source by default (SpyroMP 2: a hold of Back opened
+   * it in front of players); bind "hold:pad:back" to get it back. */          \
   X(MENU, "menu", KM_DIGITAL, KM_CTX_ALWAYS, KM_REQUIRED, NULL, KM_OP_UI_NAV,  \
         "Escape,hold:pad:start", "open/close the settings menu")                    \
   X(DEVUI, "devui", KM_DIGITAL, KM_CTX_ALWAYS, KM_LEVEL, NULL, KM_OP_UI_NAV,   \
-        "M,hold:pad:back", "open/close the dev config overlay (closes on release)") \
+        "M", "open/close the dev config overlay (closes on release)") \
   /* Dev overlay pad navigation, read while the overlay is open and fed to
    * imgui as its gamepad keys. Pad sources only: the keyboard drives the
    * overlay through imgui's own keyboard navigation. */                       \

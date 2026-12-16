@@ -70,7 +70,8 @@ controller; `pad2:` ... `pad4:` name the others. Inside `[keys.pad2]`, a bare
 ### Holding
 
 `hold:` before a key or button source makes it act only once it has been
-held for half a second: `devui = ["M", "hold:pad:back"]`. It binds the
+held for half a second: `devui = ["M", "hold:pad:back"]` (the dev overlay
+binds only `M` by default). It binds the
 actions of `[keys.host]` that a press triggers; the PlayStation pad tables,
 the axes and the mouse wheel do not take it.
 

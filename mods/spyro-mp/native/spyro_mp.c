@@ -493,7 +493,7 @@ static void title_text(const openpete_present_ctx_t* ctx, float y, float cap, in
 static void draw_title_entries(const openpete_present_ctx_t* ctx) {
     const int view = s_title_view;
     if (view == TITLE_STARTUP || view == TITLE_LAUNCH) {
-        if (s_title_started || view == TITLE_LAUNCH) title_text(ctx, .15f, .046f, 1, "LOADING...");
+        if (view == TITLE_LAUNCH) title_text(ctx, .15f, .046f, 1, "LOADING...");
         return;
     }
     if (view == TITLE_WAIT || view == TITLE_ERROR || view == TITLE_TIMEOUT) {

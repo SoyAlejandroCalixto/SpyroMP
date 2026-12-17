@@ -61,7 +61,8 @@
  *   37 x u16 Moneybags paid flags (see merge_payments)
  * Gems per level take the larger value and the total (0x800670CC) goes up by
  * the same amount, except for the level we are in (n = [0x80066F54]: its
- * gems come through 'G' and 'L', merging them too would count them twice); orb flags are OR'ed and the orb total (0x8006702C) goes up
+ * gems are merged by collected moby, including the durable 'B' summary);
+ * orb flags are OR'ed and the orb total (0x8006702C) goes up
  * by the new bits; talismans are OR'ed.
  *
  * Debug server: {"cmd":"mod_cmd","name":"world","args":"status"}
@@ -93,8 +94,14 @@
 #define W_SUMMARY     120          /* frames between level summaries (2 s) */
 #define W_PROGRESS    60           /* frames between progress messages (1 s) */
 #define W_LEVELS      32
+#define W_LEVEL_INDEX 0x80066F54u  /* n of the current level */
 #define W_LEVEL_GEMS  0x8006AC04u  /* + 4n: gems of level n */
 #define W_TOTAL_GEMS  0x800670CCu
+#define W_GEM_VALUES  0x80064428u  /* 1, 2, 5, 10, 25 by colour */
+#define W_GEM_BYTES   32
+#define W_GEM_KEYS    (8 * W_GEM_BYTES)
+#define W_GEM_BITS    0x8006AC84u  /* + W_GEM_BYTES * n */
+#define W_NO_COLOUR   UINT8_MAX
 #define W_LEVEL_ORBS  0x80069FD0u  /* + n: orb flags of level n */
 #define W_TOTAL_ORBS  0x8006702Cu  /* byte */
 #define W_TALISMANS   0x8006B264u  /* + n: 1 = talisman of level n */
@@ -111,6 +118,7 @@ static unsigned s_sum_sent, s_sum_recv, s_sum_gems;
 static uint8_t s_desp_done[W_MAX_MOBYS];  /* despawned here or told; announced */
 static unsigned s_desp_sent, s_desp_applied;
 static uint8_t s_gem_done[W_MAX_MOBYS];   /* gem picked up here or announced */
+static uint8_t s_gem_colour[W_GEM_KEYS]; /* fixed loose gems and gem-bearing containers */
 static unsigned s_frame;
 static unsigned s_gems_sent, s_gems_recv;
 static unsigned s_stat_sent, s_stat_recv, s_stat_applied, s_gone_sent, s_gone_recv, s_gone_applied;
@@ -163,8 +171,10 @@ static void scan(uint32_t base, uint16_t level) {
         if (in_ram(p)) ptrs[np++] = p;
     }
     qsort(ptrs, (size_t)np, sizeof(ptrs[0]), cmp_u32);
+    memset(s_gem_colour, W_NO_COLOUR, sizeof s_gem_colour);
     for (int i = 0; i < s_count; ++i) {
-        const uint32_t p = psx_mod_read_word(base + (uint32_t)i * W_MOBY);
+        const uint32_t m = base + (uint32_t)i * W_MOBY;
+        const uint32_t p = psx_mod_read_word(m);
         uint32_t len = 0;
         if (in_ram(p) && !(p & 3)) {
             /* Up to the next block of the fixed array. The last one has no
@@ -185,6 +195,17 @@ static void scan(uint32_t base, uint16_t level) {
         s_gem_done[i] = 0;
         s_desp_done[i] = 0;
         s_sent_n[i] = s_applied_n[i] = s_kept_n[i] = 0;
+        /* This is the native level loader's map for revaluing saved bits.
+         * Take it from our level before applying any live moby updates. */
+        if (i < W_GEM_KEYS && psx_mod_read_byte(m + 0x3B) == 0x7D) {
+            const uint8_t value = psx_mod_read_byte(m + 0x50);
+            for (uint8_t colour = 0; colour < 5; ++colour) {
+                if (value == psx_mod_read_byte(W_GEM_VALUES + colour)) {
+                    s_gem_colour[i] = colour;
+                    break;
+                }
+            }
+        }
     }
     /* The mobys spawned while the level was set up, between the fixed array
      * and the array's end marker (+0x48 = 0xFF): parts of fixed objects,
@@ -309,18 +330,22 @@ static int despawned_i(int i) {
  * the spawned array's free list and AI block allocator; the bucket unlink is
  * ours (Despawn's walk never ends on a moby missing from its list) and
  * +0x34 = -1 tells Despawn to skip its own. */
+static void despawn_spawned(uint32_t m) {
+    const int16_t bucket = (int16_t)(psx_mod_read_word(m + 0x34) & 0xFFFF);
+    if (bucket >= 0) unlink_bucket(m, bucket);
+    psx_mod_write_word(m + 0x34, (psx_mod_read_word(m + 0x34) & 0xFFFF0000u) | 0xFFFFu);
+    CPUState* c = s_cpu;
+    const uint32_t a0 = c->a0, a1 = c->a1, a2 = c->a2, a3 = c->a3, v0 = c->v0, v1 = c->v1;
+    c->a0 = m;
+    g_mp_api->call(c, W_DESPAWN_FN);
+    c->a0 = a0; c->a1 = a1; c->a2 = a2; c->a3 = a3; c->v0 = v0; c->v1 = v1;
+}
+
 static void despawn_local(int i) {
     const uint32_t m = s_base + (uint32_t)i * W_MOBY;
     if (i >= s_count) {
         if (!tracked(i) || gone_byte(m) || !s_cpu) return;
-        const int16_t bucket = (int16_t)(psx_mod_read_word(m + 0x34) & 0xFFFF);
-        if (bucket >= 0) unlink_bucket(m, bucket);
-        psx_mod_write_word(m + 0x34, (psx_mod_read_word(m + 0x34) & 0xFFFF0000u) | 0xFFFFu);
-        CPUState* c = s_cpu;
-        const uint32_t a0 = c->a0, a1 = c->a1, a2 = c->a2, a3 = c->a3, v0 = c->v0, v1 = c->v1;
-        c->a0 = m;
-        g_mp_api->call(c, W_DESPAWN_FN);
-        c->a0 = a0; c->a1 = a1; c->a2 = a2; c->a3 = a3; c->v0 = v0; c->v1 = v1;
+        despawn_spawned(m);
         s_desp_done[i] = 1;
         ++s_desp_applied;
         return;
@@ -369,15 +394,11 @@ static void announce_gems(void) {
 }
 
 /* Puts gem i on our Spyro: the game picks it up the normal way. */
-#define W_LEVEL_INDEX  0x80066F54u  /* n of the current level (gems at W_LEVEL_GEMS + 4n) */
-#define W_GEM_VALUES   0x80064428u  /* byte per gem colour (moby +0x49): 1, 2, 5, 10, 25 */
-#define W_TOTAL_GEMS   0x800670CCu
 #define W_GEMS_PICKED  0x800670B0u  /* count; colour ring at W_GEM_RING + (count & 31) */
 #define W_GEM_RING     0x80078218u
 #define W_LEVEL_TARGET 0x800647F4u  /* byte per level: all its gems = 100 * this */
 #define W_ORB_TARGET   0x800648D4u  /* byte per level: its orb flags when all are found */
 #define W_ALL_GEMS_MSG 0x800676B8u  /* 0x78 = "all gems" message */
-#define W_GEM_BITS     0x8006AC84u  /* + 32n: level n's collected gems, bit per moby index */
 
 /* MarkCollected (0x8004C3D4) */
 static void mark_collected(int i) {
@@ -389,44 +410,55 @@ static void mark_collected(int i) {
     psx_mod_write_word(W_COLLECT_SUM, psx_mod_read_word(W_COLLECT_SUM) + (psx_mod_read_byte(m + 0x53) & 0x7Fu));
 }
 
-/* Another player picked up gem i: count it here the way the game's AddGem
- * (0x80039678) does and remove the gem, without the pickup itself (moving the
- * gem onto our Spyro made the game float its value over OUR Spyro). Left out
- * of AddGem: the value number (0x80038F90). */
-/* The counting part of AddGem for a gem of the given colour (moby +0x49);
- * k is the fixed-array index it counts as collected for (the gem itself or
- * the container it came out of). Returns 0 outside a level. */
-static int count_gem(uint8_t colour, int k) {
+/* AddGem uses the same durable bit for a loose gem and a container's child.
+ * The summary counts historic pickups silently, without queueing sounds. */
+static int count_gem(uint8_t colour, int key, int live) {
     const uint32_t n = psx_mod_read_word(W_LEVEL_INDEX);
-    if (n >= W_LEVELS) return 0;
+    if (n >= W_LEVELS || colour >= 5) return 0;
+    if (key >= 0 && key < s_count && key < W_GEM_KEYS) {
+        const uint32_t a = W_GEM_BITS + W_GEM_BYTES * n + 4u * (uint32_t)(key >> 5);
+        const uint32_t bit = 1u << (key & 31);
+        const uint32_t have = psx_mod_read_word(a);
+        if (have & bit) return 0;
+        psx_mod_write_word(a, have | bit);
+        mark_collected(key);
+    }
     const uint32_t value = psx_mod_read_byte(W_GEM_VALUES + colour);
     const uint32_t lg = W_LEVEL_GEMS + 4u * n;
     psx_mod_write_word(lg, psx_mod_read_word(lg) + value);
     psx_mod_write_word(W_TOTAL_GEMS, psx_mod_read_word(W_TOTAL_GEMS) + value);
-    const uint32_t picked = psx_mod_read_word(W_GEMS_PICKED);
-    psx_mod_write_byte(W_GEM_RING + (picked & 31u), colour);
-    psx_mod_write_word(W_GEMS_PICKED, picked + 1);
-    if (psx_mod_read_word(lg) == 100u * psx_mod_read_byte(W_LEVEL_TARGET + n) &&
-        (psx_mod_read_byte(W_LEVEL_ORBS + n) != psx_mod_read_byte(W_ORB_TARGET + n) ||
-         psx_mod_read_byte(W_TALISMANS + n) == 0))
-        psx_mod_write_word(W_ALL_GEMS_MSG, 0x78);
-    if (k < 0 || k >= s_count) return 1;
-    mark_collected(k);
-    const uint32_t bits = W_GEM_BITS + 32u * n + 4u * (uint32_t)(k >> 5);
-    psx_mod_write_word(bits, psx_mod_read_word(bits) | (1u << (k & 31)));
+    if (live) {
+        const uint32_t picked = psx_mod_read_word(W_GEMS_PICKED);
+        psx_mod_write_byte(W_GEM_RING + (picked & 31u), colour);
+        psx_mod_write_word(W_GEMS_PICKED, picked + 1);
+        if (psx_mod_read_word(lg) == 100u * psx_mod_read_byte(W_LEVEL_TARGET + n) &&
+            (psx_mod_read_byte(W_LEVEL_ORBS + n) != psx_mod_read_byte(W_ORB_TARGET + n) ||
+             psx_mod_read_byte(W_TALISMANS + n) == 0))
+            psx_mod_write_word(W_ALL_GEMS_MSG, 0x78);
+    }
     return 1;
 }
 
-static void pick_gem(int i) {
+/* We may have broken the container locally and left its child unpicked. */
+static void remove_gem_source(int key) {
+    despawn_local(key);
+    if (s_setup_type[key] == 1 || !s_cpu) return;
+    for (int i = s_count; i < W_MAX_MOBYS; ++i) {
+        const uint32_t m = s_base + (uint32_t)i * W_MOBY;
+        if (!in_ram(m + 0x57) || psx_mod_read_byte(m + 0x48) == 0xFF) break;
+        if (!gone_byte(m) && moby_type(m) == 1 && psx_mod_read_byte(m + 0x3A) == key)
+            despawn_spawned(m);
+    }
+}
+
+static int pick_gem(int i) {
     const uint32_t m = s_base + (uint32_t)i * W_MOBY;
     s_gem_done[i] = 1;
     /* A gem from a container counts as the container (+0x3A: its index). */
     const uint8_t owner = psx_mod_read_byte(m + 0x3A);
-    if (!count_gem(psx_mod_read_byte(m + 0x49), owner != 0xFF ? owner : i)) return;
-    /* What Despawn (0x8004132C) does; a free gem is in no bucket (+0x34 < 0). */
-    const int16_t bucket = (int16_t)(psx_mod_read_word(m + 0x34) & 0xFFFF);
-    if (bucket >= 0) unlink_bucket(m, bucket);
-    psx_mod_write_byte(m + 0x48, (uint8_t)W_DESPAWNED);
+    const int counted = count_gem(psx_mod_read_byte(m + 0x49), owner != 0xFF ? owner : i, 1);
+    despawn_local(i);
+    return counted;
 }
 
 /* Spawned gems: a gem that comes out of a basket, a vase, ... is a moby
@@ -439,7 +471,8 @@ static void pick_gem(int i) {
  *   u8 'H', u8 colour, u16 level, u32 moby array address, u8 container
  *   index (0xFF = none), u8 0, u16 serial
  * Messages are unreliable, so each is sent W_DYN_SENDS times, a few frames
- * apart; the receiver counts a (sender, serial) once. */
+ * apart; live-only gems are keyed by (sender, serial), and container gems
+ * are also keyed by their durable collected bit. */
 #define W_DYN_PENDING 32
 #define W_DYN_SENDS   4
 #define W_DYN_SEEN    64
@@ -599,9 +632,12 @@ static void merge_payments(const uint8_t* theirs) {
         const uint32_t e = W_PAY_TABLE + 4u * (uint32_t)k;
         const int16_t price = (int16_t)rd16(e);
         if (!paid || rd16(e + 2) || price <= 0) continue;
-        wr16(e + 2, paid);
+        /* The durable gem summary can arrive after this progress packet.
+         * Retry with the next progress packet once its price can be debited. */
         const uint32_t total = psx_mod_read_word(W_TOTAL_GEMS);
-        psx_mod_write_word(W_TOTAL_GEMS, total > (uint32_t)price ? total - (uint32_t)price : 0);
+        if (total < (uint32_t)price) continue;
+        wr16(e + 2, paid);
+        psx_mod_write_word(W_TOTAL_GEMS, total - (uint32_t)price);
         s_pay_live[k] = 1;
         ++s_pay_merged;
     }
@@ -672,11 +708,11 @@ static int popcount8(unsigned v) { int c = 0; for (; v; v &= v - 1) ++c; return 
  * player entered the level (one player 161 gems there, the other 251). So
  * both go out every W_BITS_EVERY frames and are OR'ed in:
  *   u8 'B', u8 0, u16 0, W_LEVELS bytes visited, W_LEVELS x 32 bytes gem bits
- * Not the bits of the level we are in: 'G', 'H' and 'L' count its gems and
- * set their bits as they come (a bit set early would make them skip a gem). */
+ * In the active level, apply only missing bits with a local gem mapping.
+ * The same bit is checked by the live messages before adding value. */
 #define W_VISITED     0x8006B084u   /* byte per level index: 1 = visited */
 #define W_BITS_EVERY  120
-#define W_BITS_LEN    (4 + W_LEVELS + 32 * W_LEVELS)
+#define W_BITS_LEN    (4 + W_LEVELS + W_GEM_BYTES * W_LEVELS)
 static unsigned s_bits_sent, s_bits_recv, s_bits_merged;
 
 static void send_bits(void) {
@@ -699,23 +735,29 @@ static void merge_bits(const uint8_t* msg) {
             psx_mod_write_byte(W_VISITED + (uint32_t)n, msg[4 + n]);
             ++s_bits_merged;
         }
-        if ((uint32_t)n == here) continue;
-        for (int j = 0; j < 8; ++j) {
-            const uint32_t a = W_GEM_BITS + 32u * (uint32_t)n + 4u * (uint32_t)j;
-            uint32_t theirs; memcpy(&theirs, msg + 4 + W_LEVELS + 32 * n + 4 * j, 4);
+        for (int j = 0; j < W_GEM_BYTES / 4; ++j) {
+            const uint32_t a = W_GEM_BITS + W_GEM_BYTES * (uint32_t)n + 4u * (uint32_t)j;
+            uint32_t theirs;
+            memcpy(&theirs, msg + 4 + W_LEVELS + W_GEM_BYTES * n + 4 * j, 4);
             const uint32_t mine = psx_mod_read_word(a);
-            if (theirs & ~mine) { psx_mod_write_word(a, mine | theirs); ++s_bits_merged; }
+            const uint32_t missing = theirs & ~mine;
+            if (!missing) continue;
+            if ((uint32_t)n != here) {
+                psx_mod_write_word(a, mine | theirs);
+                ++s_bits_merged;
+                continue;
+            }
+            for (int bit = 0; bit < 32; ++bit) {
+                const int key = j * 32 + bit;
+                if (!(missing & (1u << bit)) || s_gem_colour[key] == W_NO_COLOUR) continue;
+                if (count_gem(s_gem_colour[key], key, 0)) {
+                    if (s_setup_type[key] == 1) s_gem_done[key] = 1;
+                    remove_gem_source(key);
+                    ++s_bits_merged;
+                }
+            }
         }
     }
-}
-
-/* Gem i of the level we are in is already counted here: its bit is set (a
- * gem that came out of a container is checked by the 'G' logic instead). */
-static int gem_counted(int i) {
-    const uint32_t m = s_base + (uint32_t)i * W_MOBY;
-    const uint32_t n = psx_mod_read_word(W_LEVEL_INDEX);
-    if (n >= W_LEVELS || psx_mod_read_byte(m + 0x3A) != 0xFF) return 0;
-    return (psx_mod_read_word(W_GEM_BITS + 32u * n + 4u * (uint32_t)(i >> 5)) >> (i & 31)) & 1;
 }
 
 static void merge_progress(const uint8_t* msg) {
@@ -809,7 +851,10 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         uint16_t level, serial; uint32_t base;
         memcpy(&level, msg + 2, 2); memcpy(&base, msg + 4, 4); memcpy(&serial, msg + 10, 2);
         if (level != s_level || base != s_base || dyn_seen(from, serial)) return;
-        if (count_gem(msg[1], msg[8] != 0xFF ? msg[8] : -1)) ++s_dyn_recv;
+        const int key = msg[8] != 0xFF ? msg[8] : -1;
+        if (count_gem(msg[1], key, 1)) ++s_dyn_recv;
+        if (msg[1] < 5 && key >= 0 && s_gem_colour[key] != W_NO_COLOUR)
+            remove_gem_source(key);
         return;
     }
     if (len == 13 && msg[0] == 'T' && test_mode()) {
@@ -829,10 +874,8 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         const uint8_t* desp = gems + bytes;
         for (int i = 0; i < s_count; ++i) {
             const uint32_t m = s_base + (uint32_t)i * W_MOBY;
-            if (((gems[i >> 3] >> (i & 7)) & 1) && !s_gem_done[i] && moby_type(m) == 1 && !gem_picked(m) && !gem_counted(i)) {
-                pick_gem(i);
-                ++s_sum_gems;
-            }
+            if (((gems[i >> 3] >> (i & 7)) & 1) && !s_gem_done[i] && moby_type(m) == 1 && !gem_picked(m))
+                s_sum_gems += (unsigned)pick_gem(i);
             if (((desp[i >> 3] >> (i & 7)) & 1) && moby_type(m) != 1) despawn_local(i);
         }
         return;
@@ -854,9 +897,8 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         memcpy(&level, msg + 2, 2); memcpy(&base, msg + 4, 4); memcpy(&idx, msg + 8, 2);
         if (level != s_level || base != s_base || idx >= s_count || s_gem_done[idx]) return;
         const uint32_t m = s_base + (uint32_t)idx * W_MOBY;
-        if (moby_type(m) != 1 || gem_picked(m) || gem_counted(idx)) return;
-        pick_gem(idx);
-        ++s_gems_recv;
+        if (moby_type(m) != 1 || gem_picked(m)) return;
+        s_gems_recv += (unsigned)pick_gem(idx);
         return;
     }
     if (len < 8 || msg[0] != 'W') return;
@@ -1019,7 +1061,9 @@ static void debug_log(void) {
         }
     }
     if (!f || s_frame % 60) return;
-    fprintf(f, "gems=%d/%d/%d s%u r%u ", rd(0x800670CCu), rd(0x80067660u), rd(0x8006AC08u), s_gems_sent, s_gems_recv);
+    const uint32_t level_index = psx_mod_read_word(W_LEVEL_INDEX);
+    const int level_gems = level_index < W_LEVELS ? rd(W_LEVEL_GEMS + 4u * level_index) : 0;
+    fprintf(f, "gems=%d/%d/%d s%u r%u ", rd(W_TOTAL_GEMS), rd(0x80067660u), level_gems, s_gems_sent, s_gems_recv);
     fprintf(f, "collected=%d bits=%08x ", rd(W_COLLECT_SUM), psx_mod_read_word(W_COLLECTED));
     fprintf(f, "snap n%u big%u rms%.0f max%.0f ", s_snap_n, s_snap_big, s_snap_n ? sqrt((double)s_snap_sum / s_snap_n) : 0.0, sqrt((double)s_snap_max));
     fprintf(f, "prog idol=%d orbs2=%02x tal2=%u total gems=%d orbs=%u r%u m%u ", rd(W_LEVEL_GEMS + 8), psx_mod_read_byte(W_LEVEL_ORBS + 2),

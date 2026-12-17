@@ -37,6 +37,8 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   extraction, captures, and test runs. Move anything worth keeping out of it.
   `.local/cleanup-review/` holds material retained from the cleanup for review.
   `PLAN.md` is local and gitignored.
+- Update `PLAN.md` as work progresses. Record completed work, verification
+  results and any follow-up still pending.
 - See [the development reference](scripts/dev/README.md) for WSL setup,
   troubleshooting, and optional in-process tests.
 

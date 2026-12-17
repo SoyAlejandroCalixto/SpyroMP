@@ -3,7 +3,7 @@ id       = "spyro-mp"
 name     = "Spyro online"
 version  = "0.1.0"
 game     = "spyro-2"
-api      = 15
+api      = 17
 sim_mutative = true
 # state and runahead are left undeclared on purpose: the network makes every
 # tick depend on other players, so rewind and runahead stay off while the mod

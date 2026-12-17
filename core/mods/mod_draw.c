@@ -57,6 +57,7 @@
 typedef struct {
     float       x, y, cap_h;
     uint32_t    rgb;
+    int         centered;
     const char* owner;   /* mod id of the hook that submitted this text */
     char        str[DRAW_STR_MAX];
 } cmd_text_t;
@@ -258,7 +259,7 @@ static void note_text_unsupported(const char* owner) {
 }
 
 void openpete_mods_draw_text(float x, float y, float cap_h, uint32_t rgb,
-                             const char* str) {
+                             const char* str, int centered) {
     if (!str || !str[0]) return;
     if (!openpete_mods_game_desc()->text_emit) {
         note_text_unsupported(openpete_imgui_guard_hook_owner());
@@ -276,6 +277,7 @@ void openpete_mods_draw_text(float x, float y, float cap_h, uint32_t rgb,
         return;
     }
     t->x = x; t->y = y; t->cap_h = cap_h; t->rgb = rgb;
+    t->centered = centered;
     /* The hook dispatch publishes the running mod for attribution; a
      * draw from anywhere else has no owner to name. */
     t->owner = openpete_imgui_guard_hook_owner();
@@ -336,6 +338,15 @@ static int emit_buf(const cmd_buf_t* b, int n) {
                   ? text_fn(t->str, t->x, t->y, t->cap_h, t->rgb,
                               &s_verts[n], avail)
                   : 0;
+        if (wrote > 0 && t->centered) {
+            float left = s_verts[n].x, right = left;
+            for (int j = n + 1; j < n + wrote; ++j) {
+                if (s_verts[j].x < left) left = s_verts[j].x;
+                if (s_verts[j].x > right) right = s_verts[j].x;
+            }
+            const float dx = t->x - (left + right) * 0.5f;
+            for (int j = n; j < n + wrote; ++j) s_verts[j].x += dx;
+        }
         n += wrote;
         if (wrote > 0) { emitted_any = 1; continue; }
         if (emitted_any) warn_glyph_overflow(t->owner);

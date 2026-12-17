@@ -616,6 +616,40 @@ static void draw_quit(const Ui* u, float unit) {
     centered(u->cursor ? "> Yes <      No  " : "  Yes      > No <", WHITE);
 }
 
+static void draw_guide_controls(float unit, ImU32 ink) {
+    const float line = ImGui_GetTextLineHeight();
+    const float gap = unit * .15f, group_gap = unit * .55f;
+    const float arrows = unit * .64f, triangle = unit * .36f;
+    const char* change = "Change world";
+    const char* back = "Back";
+    const float width = arrows + gap + ImGui_CalcTextSize(change).x + group_gap
+                      + triangle + gap + ImGui_CalcTextSize(back).x;
+    const float available = ImGui_GetContentRegionAvail().x;
+    ImGui_SetCursorPosX(ImGui_GetCursorPosX() + (available - width) * .5f);
+    ImDrawList* dl = ImGui_GetWindowDrawList();
+    ImVec2 p = ImGui_GetCursorScreenPos();
+    p.y += line * .5f;
+    const float half = unit * .13f, inset = unit * .21f;
+    ImDrawList_AddTriangleFilled(dl, p, (ImVec2){p.x + inset, p.y - half},
+                                (ImVec2){p.x + inset, p.y + half}, ink);
+    ImDrawList_AddTriangleFilled(dl, (ImVec2){p.x + arrows, p.y},
+                                (ImVec2){p.x + arrows - inset, p.y + half},
+                                (ImVec2){p.x + arrows - inset, p.y - half}, ink);
+    ImGui_Dummy((ImVec2){arrows, line});
+    ImGui_SameLineEx(0, gap);
+    colored(ink, change);
+    ImGui_SameLineEx(0, group_gap);
+    p = ImGui_GetCursorScreenPos();
+    p.y += line * .5f;
+    ImDrawList_AddTriangleEx(dl, (ImVec2){p.x + triangle * .5f, p.y - triangle * .46f},
+                            (ImVec2){p.x, p.y + triangle * .40f},
+                            (ImVec2){p.x + triangle, p.y + triangle * .40f},
+                            IM_COL32(0, 121, 79, 255), unit * .045f);
+    ImGui_Dummy((ImVec2){triangle, line});
+    ImGui_SameLineEx(0, gap);
+    colored(ink, back);
+}
+
 static void draw_guide(const Ui* u, float unit) {
     const ImU32 ink = IM_COL32(58, 31, 51, 255);
     const ImU32 muted = IM_COL32(112, 78, 70, 255);
@@ -637,8 +671,11 @@ static void draw_guide(const Ui* u, float unit) {
              u->total_gems, u->total_orbs, u->talismans);
     centered(line, accent);
     ImGui_Separator();
-    if (ImGui_BeginTable("spyro-mp-guide", 5, ImGuiTableFlags_SizingStretchProp)) {
+    if (ImGui_BeginTable("spyro-mp-guide", 5, ImGuiTableFlags_SizingStretchSame)) {
         const char* headers[] = {"Level", "Done", "Gems", "Orbs", "Talisman"};
+        const float weights[] = {34, 13, 19, 13, 21};
+        for (int i = 0; i < 5; ++i)
+            ImGui_TableSetupColumnEx(headers[i], ImGuiTableColumnFlags_WidthStretch, weights[i], 0);
         ImGui_TableNextRow();
         for (int i = 0; i < 5; ++i) {
             ImGui_TableNextColumn();
@@ -678,8 +715,10 @@ static void draw_guide(const Ui* u, float unit) {
         }
         ImGui_EndTable();
     }
+    const float footer = ImGui_GetContentRegionAvail().y - ImGui_GetTextLineHeight() - unit * .25f;
+    if (footer > 0) ImGui_SetCursorPosY(ImGui_GetCursorPosY() + footer);
     ImGui_Separator();
-    centered("Left / Right    Change world       Triangle    Back", muted);
+    draw_guide_controls(unit, muted);
 }
 
 static void draw_save(const Ui* u, float unit) {
@@ -734,30 +773,37 @@ static void ui_draw(const openpete_mod_ui_t* ui) {
     const Ui* u = &s_ui[r];
     if (u->view == V_CLOSED) return;
     const int guide = u->view == V_GUIDE;
+    const int main = u->view == V_MAIN;
+    const float panel_unit = guide ? fminf(unit, io->DisplaySize.x * .93f / 16.0f) : unit;
     ImGui_SetNextWindowPosEx((ImVec2){ io->DisplaySize.x * .5f, io->DisplaySize.y * (guide ? .16f : .5f) },
                              ImGuiCond_Always, (ImVec2){ .5f, guide ? 0 : .5f });
     if (guide)
-        ImGui_SetNextWindowSize((ImVec2){fminf(io->DisplaySize.x * .93f, unit * 16.0f), 0}, ImGuiCond_Always);
+        ImGui_SetNextWindowSize((ImVec2){panel_unit * 16.0f, panel_unit * 14.75f}, ImGuiCond_Always);
+    else if (main)
+        ImGui_SetNextWindowSize((ImVec2){fminf(io->DisplaySize.x * .93f, unit * 9.0f), unit * 8.0f}, ImGuiCond_Always);
     ImGui_SetNextWindowBgAlpha(guide ? .98f : .91f);
-    ImGui_PushStyleVar(ImGuiStyleVar_WindowRounding, unit * 0.3f);
-    ImGui_PushStyleVarImVec2(ImGuiStyleVar_WindowPadding, (ImVec2){ unit * 0.8f, unit * 0.5f });
-    ImGui_PushStyleVarImVec2(ImGuiStyleVar_CellPadding, (ImVec2){ unit * 0.35f, unit * 0.05f });
+    ImGui_PushStyleVar(ImGuiStyleVar_WindowRounding, panel_unit * 0.3f);
+    ImGui_PushStyleVarImVec2(ImGuiStyleVar_WindowPadding, (ImVec2){ panel_unit * 0.8f, panel_unit * 0.5f });
+    ImGui_PushStyleVarImVec2(ImGuiStyleVar_CellPadding, (ImVec2){ panel_unit * 0.16f, panel_unit * 0.05f });
+    if (guide || main)
+        ImGui_PushStyleVarImVec2(ImGuiStyleVar_ItemSpacing, (ImVec2){ panel_unit * .15f, panel_unit * .16f });
     ImGui_PushStyleColor(ImGuiCol_WindowBg, guide ? IM_COL32(242, 211, 163, 255) : IM_COL32(43, 23, 67, 255));
     ImGui_PushStyleColor(ImGuiCol_Border, IM_COL32(200, 160, 60, 200));
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                                    ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
-                                   ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
+                                   ImGuiWindowFlags_NoInputs |
                                    ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
-    if (ImGui_Begin("##spyro-mp-pause", NULL, flags)) {
-        ImGui_PushFontFloat(body_font(), unit * .78f);
+    const char* window = guide ? "##spyro-mp-guidebook" : main ? "##spyro-mp-pause" : "##spyro-mp-pause-dialog";
+    if (ImGui_Begin(window, NULL, flags | (guide || main ? ImGuiWindowFlags_NoScrollbar : ImGuiWindowFlags_AlwaysAutoResize))) {
+        ImGui_PushFontFloat(body_font(), panel_unit * (guide ? .70f : .78f));
         if (u->view == V_MAIN) draw_main(u, unit);
-        else if (u->view == V_GUIDE) draw_guide(u, unit);
+        else if (u->view == V_GUIDE) draw_guide(u, panel_unit);
         else if (u->view == V_QUIT) draw_quit(u, unit);
         else if (u->view >= V_SAVE) draw_save(u, unit);
         ImGui_PopFont();
     }
     ImGui_End();
     ImGui_PopStyleColorEx(2);
-    ImGui_PopStyleVarEx(3);
+    ImGui_PopStyleVarEx(guide || main ? 4 : 3);
 }
 OPENPETE_MOD_UI_SECTION_FLAGS(ui_draw, OPENPETE_MOD_UI_ALWAYS)

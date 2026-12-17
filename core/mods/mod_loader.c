@@ -4001,7 +4001,14 @@ static uint32_t gate_guest_addr(const void* host) {
 static void gate_draw_text(float x, float y, float cap_h, uint32_t rgb,
                            const char* str) {
     if (!mod_api_enter(NULL, "draw_text")) return;
-    openpete_mods_draw_text(x, y, cap_h, rgb, str);
+    openpete_mods_draw_text(x, y, cap_h, rgb, str, 0);
+    mod_api_leave();
+}
+
+static void gate_draw_text_centered(float x, float y, float cap_h, uint32_t rgb,
+                                    const char* str) {
+    if (!mod_api_enter(NULL, "draw_text_centered")) return;
+    openpete_mods_draw_text(x, y, cap_h, rgb, str, 1);
     mod_api_leave();
 }
 
@@ -4066,6 +4073,7 @@ static const openpete_mod_api_t s_api = {
     .notify        = api_notify,
     .config_str    = gate_config_str,
     .draw_text     = gate_draw_text,
+    .draw_text_centered = gate_draw_text_centered,
     .bus_call      = gate_bus_call,
     .bus_call_to   = gate_bus_call_to,
     MOD_API_GATED_ENTRIES(MOD_API_ROW)

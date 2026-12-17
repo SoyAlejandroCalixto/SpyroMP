@@ -781,7 +781,7 @@ typedef struct openpete_mod_cam_pose {
 typedef void (*openpete_mod_host_fn)(openpete_mod_t* self);
 
 /** @brief The api version this header describes. */
-#define OPENPETE_MOD_API_VERSION 16u
+#define OPENPETE_MOD_API_VERSION 17u
 
 /**
  * @brief Return value of an api entry whose surface the running game does not serve.
@@ -2386,6 +2386,10 @@ typedef struct openpete_mod_api {
      */
     int (*card_block_store)(openpete_mod_t* self, int slot, const char* name, const void* src,
                             const void* expected, uint32_t bytes);
+    /** Draw text like draw_text, placing the horizontal midpoint of its rendered glyphs at x.
+     * @since api 17
+     */
+    void (*draw_text_centered)(float x, float y, float cap_h, uint32_t rgb, const char* str);
     /** @} */
 } openpete_mod_api_t;
 

@@ -1373,7 +1373,7 @@ typedef int (*openpete_mods_text_emit_fn)(const char* str, float x, float y,
  * @param str the text, truncated to 95 characters; NULL or empty is
  *        ignored. */
 void openpete_mods_draw_text(float x, float y, float cap_h, uint32_t rgb,
-                             const char* str);
+                             const char* str, int centered);
 /** @brief Add a hook that runs once per present with that present's context.
  *
  * The hook starts disabled when the loader lists the owner and reports it

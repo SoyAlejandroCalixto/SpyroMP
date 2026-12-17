@@ -486,8 +486,7 @@ static void on_title_native_sprite(CPUState* cpu) {
 }
 
 static void title_text(const openpete_present_ctx_t* ctx, float y, float cap, int selected, const char* text) {
-    const float w = .65f * cap * (float)strlen(text);
-    g_mp_api->draw_text(ctx->aspect*.5f - w*.5f, y, cap, selected ? 0xA09020u : 0x665020u, text);
+    g_mp_api->draw_text_centered(ctx->aspect * .5f, y, cap, selected ? 0xA09020u : 0x665020u, text);
 }
 
 static void draw_title_entries(const openpete_present_ctx_t* ctx) {
@@ -712,8 +711,8 @@ static void poll_settings(void) {
 int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
     g_mp_api = api;
     g_self = self;
-    if (api->api_version < 16u) {
-        api->log(self, OP_MOD_LOG_ERROR, "needs mod api 16 (save files); this engine has %u", api->api_version);
+    if (api->api_version < 17u) {
+        api->log(self, OP_MOD_LOG_ERROR, "needs mod api 17; this engine has %u", api->api_version);
         return 1;
     }
     const char* e = getenv("SPYRO_MP_FAKE");

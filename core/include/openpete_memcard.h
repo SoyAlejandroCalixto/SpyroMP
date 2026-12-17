@@ -61,6 +61,11 @@ int openpete_memcard_rebind(int slot, const char* path);
 /** Bind a read-only session card, or return to the configured local card. */
 int openpete_memcard_session(int slot, const uint8_t* image, int active);
 
+/** Read or atomically create/update a single-block file for a host-side save UI. */
+int openpete_memcard_block_read(int slot, const char* name, void* dst, uint32_t bytes);
+int openpete_memcard_block_store(int slot, const char* name, const void* src,
+                                 const void* expected, uint32_t bytes);
+
 /** @brief Select an all-zero unformatted image instead of a formatted empty card when provisioning a card (--card-unformatted).
  *
  * Provisioning happens on first access when the image file is absent or

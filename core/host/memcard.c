@@ -499,17 +499,19 @@ static int mc_merge_file(int slot, size_t lo, size_t hi)
  * @param slot Card slot, 0 or 1.
  * @param lo First byte the write touches.
  * @param hi One past the last byte the write touches.
+ * @param strict Refuse when the existing image cannot be locked or reread.
  * @param lk Receives the lock handle.
  * @param locked Set to 1 when the lock is held and must be released.
  * @return MC_MERGE_OK, MC_MERGE_CLASH, or MC_MERGE_LOCKED_OUT when another process held the lock for the whole wait. */
-static int mc_merge_begin(int slot, size_t lo, size_t hi, intptr_t* lk, int* locked)
+static int mc_merge_begin(int slot, size_t lo, size_t hi, int strict,
+                          intptr_t* lk, int* locked)
 {
     char lp[sizeof s_path[0] + 8];
     snprintf(lp, sizeof lp, "%s.lock", s_path[slot]);
     *locked = 0;
     const int lr = openpete_paths_lock_wait(lp, lk, MC_LOCK_WAIT_MS, MC_LOCK_POLL_MS,
                                             NULL, NULL, NULL);
-    if (lr == -1) {
+    if (lr == -1 || (strict && lr < 0)) {
         s_mg.locked_out++;
         OPL_ERROR_F("memcard", "card %d: %s is held by another program; this save is refused",
                     slot, lp);
@@ -525,7 +527,8 @@ static int mc_merge_begin(int slot, size_t lo, size_t hi, intptr_t* lk, int* loc
         atexit(mc_merge_summary);
     }
     s_mg.flushes++;
-    return mc_reread_file(slot) ? mc_merge_file(slot, lo, hi) : MC_MERGE_OK;
+    if (mc_reread_file(slot)) return mc_merge_file(slot, lo, hi);
+    return strict ? MC_MERGE_CLASH : MC_MERGE_OK;
 }
 
 /** @brief Replace the slot's file with its card image atomically, the card lock already held.
@@ -559,7 +562,7 @@ static int mc_write_image(int slot)
  * @param lo First byte the caller wrote.
  * @param hi One past the last byte the caller wrote; equal to lo for none.
  * @return 0 when the image is on disk (or nothing was due), -1 when the write failed or was refused. */
-static int mc_flush_range(int slot, size_t lo, size_t hi)
+static int mc_flush_range_checked(int slot, size_t lo, size_t hi, int strict)
 {
     if (!s_loaded[slot]) return 0;
     if (mc_write_refused(slot)) {
@@ -569,12 +572,17 @@ static int mc_flush_range(int slot, size_t lo, size_t hi)
     if (mc_speculative_suppressed(slot)) return 0;
     intptr_t lk = 0;
     int locked = 0;
-    const int mg = mc_merge_begin(slot, lo, hi, &lk, &locked);
+    const int mg = mc_merge_begin(slot, lo, hi, strict, &lk, &locked);
     int rc = -1;
     if (mg == MC_MERGE_OK) rc = mc_write_image(slot);
     else memcpy(s_card[slot], s_disk[slot], MC_CARD_SIZE);
     if (locked) openpete_paths_unlock(lk);
     return rc;
+}
+
+static int mc_flush_range(int slot, size_t lo, size_t hi)
+{
+    return mc_flush_range_checked(slot, lo, hi, 0);
 }
 
 /** @brief Write the slot's card image as mc_flush_range does, with no byte range of its own.
@@ -607,7 +615,7 @@ static int mc_flush_frame(int slot, int frame)
     intptr_t lk = 0;
     int locked = 0;
     int rc = -1;
-    if (mc_merge_begin(slot, at, at + MC_SECTOR_SIZE, &lk, &locked) != MC_MERGE_OK) {
+    if (mc_merge_begin(slot, at, at + MC_SECTOR_SIZE, 0, &lk, &locked) != MC_MERGE_OK) {
         memcpy(s_card[slot] + at, s_disk[slot] + at, MC_SECTOR_SIZE);
     } else if (op_file_write_at(s_path[slot], (long)at, s_card[slot] + at, MC_SECTOR_SIZE) != 0) {
         rc = mc_write_image(slot);
@@ -1156,22 +1164,16 @@ int openpete_memcard_write(int chan, const char* name, const void* src_host,
     return rslt;
 }
 
-int openpete_memcard_create(int chan, const char* name, int blocks)
+/* Prepare the directory in RAM. The caller decides when to commit. */
+static int mc_prepare_file(int slot, const char* name, int blocks)
 {
-    int slot = (chan >> 4) & 1;
-    if (!s_present[slot]) return MC_ERR_CARD_NOT_EXIST;
-    mc_ensure_loaded(slot);
-    if (!mc_is_formatted(slot)) return MC_ERR_NOT_FORMAT;
-    if (blocks < 1) blocks = 1;
-    if (mc_find_file(slot, name) >= 0) return MC_ERR_ALREADY_EXIST;
-
     /* Gather `blocks` free blocks. */
     int chain[15], n = 0;
     for (int blk = 1; blk <= 15 && n < blocks; blk++) {
         uint32_t st = mc_frame_state(mc_dir_frame(slot, blk));
         if (st == 0xA0 || st == 0x00) chain[n++] = blk;
     }
-    if (n < blocks) return MC_ERR_BLOCK_FULL;
+    if (n < blocks) return -1;
 
     for (int i = 0; i < blocks; i++) {
         uint8_t* de = mc_dir_frame(slot, chain[i]);
@@ -1197,7 +1199,64 @@ int openpete_memcard_create(int chan, const char* name, int blocks)
         de[9] = (uint8_t)((next >> 8) & 0xFF);
         de[MC_SECTOR_SIZE - 1] = mc_frame_checksum(de);
     }
+    return chain[0];
+}
+
+int openpete_memcard_create(int chan, const char* name, int blocks)
+{
+    int slot = (chan >> 4) & 1;
+    if (!s_present[slot]) return MC_ERR_CARD_NOT_EXIST;
+    mc_ensure_loaded(slot);
+    if (!mc_is_formatted(slot)) return MC_ERR_NOT_FORMAT;
+    if (blocks < 1) blocks = 1;
+    if (mc_find_file(slot, name) >= 0) return MC_ERR_ALREADY_EXIST;
+    if (mc_prepare_file(slot, name, blocks) < 0) return MC_ERR_BLOCK_FULL;
     return mc_flush(slot) == 0 ? MC_ERR_NONE : MC_ERR_CARD_INVALID;
+}
+
+int openpete_memcard_block_read(int slot, const char* name, void* dst, uint32_t bytes)
+{
+    if (slot < 0 || slot > 1 || !s_present[slot] || !name || !dst ||
+        bytes == 0 || bytes > MC_BLOCK_SIZE) return -1;
+    mc_ensure_loaded(slot);
+    if ((!s_session_card[slot] && s_mem_only[slot]) || !mc_is_formatted(slot)) return -1;
+    const int block = mc_find_file(slot, name);
+    if (block < 0) return 1;
+    const uint8_t* dir = mc_dir_frame(slot, block);
+    const uint32_t size = dir[4] | (uint32_t)dir[5] << 8 |
+                          (uint32_t)dir[6] << 16 | (uint32_t)dir[7] << 24;
+    if (size != MC_BLOCK_SIZE || dir[8] != 0xff || dir[9] != 0xff) return -1;
+    memcpy(dst, s_card[slot] + block * MC_BLOCK_SIZE, bytes);
+    return 0;
+}
+
+int openpete_memcard_block_store(int slot, const char* name, const void* src,
+                                 const void* expected, uint32_t bytes)
+{
+    if (slot < 0 || slot > 1 || !s_present[slot] || s_session_card[slot] ||
+        openpete_speculative ||
+        !name || !name[0] || strlen(name) > MC_NAME_MAX || !src ||
+        bytes == 0 || bytes > MC_BLOCK_SIZE) return -1;
+    mc_ensure_loaded(slot);
+    if (!mc_is_formatted(slot) || mc_write_refused(slot)) return -1;
+    int block = mc_find_file(slot, name);
+    if (block < 0) {
+        if (expected || (block = mc_prepare_file(slot, name, 1)) < 0) return -1;
+        memset(s_card[slot] + block * MC_BLOCK_SIZE, 0, MC_BLOCK_SIZE);
+    } else {
+        const uint8_t* dir = mc_dir_frame(slot, block);
+        const uint32_t size = dir[4] | (uint32_t)dir[5] << 8 |
+                              (uint32_t)dir[6] << 16 | (uint32_t)dir[7] << 24;
+        if (size != MC_BLOCK_SIZE || dir[8] != 0xff || dir[9] != 0xff || !expected ||
+            memcmp(s_card[slot] + block * MC_BLOCK_SIZE, expected, bytes) != 0) return -1;
+    }
+    uint8_t* data = s_card[slot] + block * MC_BLOCK_SIZE;
+    memcpy(data, src, bytes);
+    /* Protect the directory and all referenced data if another process wrote
+     * the card since we last read it. Creation and data commit together. */
+    if (mc_flush_range_checked(slot, 0, MC_CARD_SIZE, 1) != 0) return -1;
+    openpete_modsave_card_store(slot, name, data, expected, bytes);
+    return 0;
 }
 
 int openpete_memcard_format(int chan)

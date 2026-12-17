@@ -15,8 +15,7 @@
  *   CARDREQ client->host  u16 count, count x u16 chunk (of the host's card)
  *   CARD    host->client  u16 chunk, u16 chunks (low byte) and active file + 1 (high byte), kCardChunk bytes
  *
- * Saves (as in sm64coopdx): the joiner plays on the host's save. Right after
- * joining it fetches the host's memory card 1 (128 KB, asked chunk by chunk
+ * Save data: Join to Server requests the host's memory card 1 (128 KB, asked chunk by chunk
  * until complete); the emulation thread installs it as a read-only image in
  * memory. The local card is restored only once the game has returned to the
  * title, so a change of room settings cannot re-enable saving remote progress.
@@ -189,6 +188,7 @@ int g_card_file = -1;
 int g_card_count = 0;                          /* joiner: chunks in */
 double g_card_exported = -1e9;                 /* host: when g_card was exported */
 std::atomic<int> g_card_state{0};              /* 0 no gate, 1 waiting, 2 complete, 3 loaded */
+std::atomic<bool> g_card_offer{false};
 std::atomic<bool> g_card_wanted{false};             /* host: a joiner asked for the card */
 
 void push_in(int from, const uint8_t* d, size_t n) {
@@ -687,11 +687,12 @@ void host_loop(sock_t s, int gen) {
                 } else if (idx >= 0 && type == CARDREQ && r.ok(2)) {
                     int count = r.u16();
                     g_card_wanted = true;   /* the tick refreshes g_card (spyro_mp_net_card_tick) */
-                    if (g_card_exported < 0) count = 0;   /* nothing exported yet: the joiner asks again */
+                    if (!g_card_offer || g_card_exported < 0) count = 0;   /* nothing exported yet: the joiner asks again */
                     for (int k = 0; k < count && k < 64 && r.ok(2); ++k) {
                         int c = r.u16();
                         if (c >= kCardChunks) continue;
-                        Buf b; b.head(CARD); b.u16((uint16_t)c); b.u16((uint16_t)(kCardChunks | ((g_card_file + 1) << 8)));
+                        const int file = g_card_file == SPYRO_MP_CARD_NEW_GAME ? 4 : g_card_file + 1;
+                        Buf b; b.head(CARD); b.u16((uint16_t)c); b.u16((uint16_t)(kCardChunks | (file << 8)));
                         b.raw(g_card.data() + c * kCardChunk, kCardChunk);
                         send_to(s, b, from, flen);
                     }
@@ -823,10 +824,17 @@ void client_loop(sock_t s, const sockaddr_storage& host, socklen_t hlen, int gen
                         sl.has_state = true;
                         sl.last_heard = t;
                     }
-                } else if (type == CARD && r.ok(4 + kCardChunk)) {
+                } else if (type == CARD && g_card_state == 1 && r.ok(4 + kCardChunk)) {
                     const int c = r.u16(), metadata = r.u16();
                     if ((metadata & 255) != kCardChunks) continue;
-                    if ((metadata >> 8) <= 3) g_card_file = (metadata >> 8) - 1;
+                    const int file = metadata >> 8;
+                    if (file > 4) continue;
+                    const int offered_file = file == 4 ? SPYRO_MP_CARD_NEW_GAME : file - 1;
+                    if (g_card_count && offered_file != g_card_file) {
+                        std::fill(g_card_have.begin(), g_card_have.end(), false);
+                        g_card_count = 0;
+                    }
+                    g_card_file = offered_file;
                     if (c < kCardChunks && !g_card_have[c]) {
                         r.raw(g_card.data() + c * kCardChunk, kCardChunk);
                         g_card_have[c] = true;
@@ -978,13 +986,6 @@ void net_main(int gen) {
     socklen_t hlen = (socklen_t)res->ai_addrlen;
     freeaddrinfo(res);
     std::fprintf(stdout, "spyro-mp: joining %s:%d\n", g_cfg.address.c_str(), g_cfg.port);
-    {   /* fetch the host's save (see the header comment) */
-        std::lock_guard<std::mutex> lk(g_mu);
-        std::fill(g_card_have.begin(), g_card_have.end(), false);
-        g_card_file = -1;
-        g_card_count = 0;
-        g_card_state = 1;
-    }
     client_loop(s, h, hlen, gen);
     sock_close(s);
 }
@@ -1138,10 +1139,6 @@ extern "C" void spyro_mp_net_status(char* out, int cap) {
     std::lock_guard<std::mutex> lk(g_mu);
     if (g_room_status.empty()) std::snprintf(out, (size_t)cap, "%s", g_status.c_str());
     else std::snprintf(out, (size_t)cap, "%s | %s", g_room_status.c_str(), g_status.c_str());
-    if (g_card_state != 0) {
-        const size_t n = std::strlen(out);
-        std::snprintf(out + n, (size_t)cap - n, " | card %d (%d/%d)", g_card_state.load(), g_card_count, kCardChunks);
-    }
 }
 
 extern "C" int spyro_mp_net_send_msg(const void* data, int len) {
@@ -1174,7 +1171,6 @@ extern "C" int spyro_mp_net_my_slot(void) {
 /* Emulation thread, once a frame (spyro_mp.c): loads the host's card once it
  * is complete, or binds the player's own card back after leaving. */
 static bool g_guest_card_bound;
-static unsigned g_guest_card_epoch;
 
 extern "C" int spyro_mp_net_is_join(void) {
     const char* mode = std::getenv("SPYRO_MP_MODE");
@@ -1185,8 +1181,18 @@ extern "C" int spyro_mp_net_guest_card(void) {
     return g_guest_card_bound;
 }
 
-extern "C" unsigned spyro_mp_net_card_epoch(void) {
-    return g_guest_card_epoch;
+extern "C" void spyro_mp_net_request_card(void) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (g_card_state == 1) return;
+    std::fill(g_card_have.begin(), g_card_have.end(), false);
+    g_card_count = 0;
+    g_card_file = -1;
+    g_card_state = 1;
+}
+
+extern "C" void spyro_mp_net_cancel_card(void) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_card_state = 0;
 }
 
 extern "C" int spyro_mp_net_card_ready(void) {
@@ -1202,25 +1208,34 @@ extern "C" void spyro_mp_net_card_tick(int safe_to_restore, int host_file) {
     if (spyro_mp_net_is_join() && !g_guest_card_bound &&
         spyro_mp_card_bind("@session", nullptr) == 0) {
         g_guest_card_bound = true;
-        ++g_guest_card_epoch;
     }
-    if (g_card_wanted.load()) {
+    const bool offer = !spyro_mp_net_is_join() && !g_guest_card_bound
+                    && (!safe_to_restore || host_file != -1);
+    if (!offer) g_card_offer = false;
+    if (offer && g_card_wanted.load()) {
         const double t = spyro_mp_net_now();
         std::lock_guard<std::mutex> lk(g_mu);
-        if (t - g_card_exported > 5.0) {
-            g_card_exported = t;
+        if (!g_card_offer || host_file != g_card_file || t - g_card_exported > 5.0) {
             g_card_file = host_file;
-            if (spyro_mp_card_copy(g_card.data()) != 0) std::memset(g_card.data(), 0, g_card.size());
+            if (host_file == SPYRO_MP_CARD_NEW_GAME)
+                std::fill(g_card.begin(), g_card.end(), 0);
+            else if (spyro_mp_card_copy(g_card.data()) != 0) {
+                g_card_offer = false;
+                g_card_exported = -1e9;
+                return;
+            }
+            g_card_exported = t;
+            g_card_offer = true;
         }
         g_card_wanted = false;
     }
     if (g_card_state == 2) {
         std::lock_guard<std::mutex> lk(g_mu);
         const char* blank = std::getenv("SPYRO_MP_CARD_TEST_BLANK");
-        const uint8_t* image = blank && *blank ? nullptr : g_card.data();
+        const uint8_t* image = (blank && *blank) || g_card_file == SPYRO_MP_CARD_NEW_GAME
+                             ? nullptr : g_card.data();
         if (spyro_mp_card_bind("@session", image) == 0) {
             g_guest_card_bound = true;
-            ++g_guest_card_epoch;
             g_card_state = 3;
             std::fprintf(stdout, "spyro-mp: playing on the host's read-only session card\n");
         }
@@ -1228,7 +1243,6 @@ extern "C" void spyro_mp_net_card_tick(int safe_to_restore, int host_file) {
     if (safe_to_restore && !spyro_mp_net_is_join() && g_guest_card_bound) {
         if (spyro_mp_card_bind("@local", nullptr) == 0) {
             g_guest_card_bound = false;
-            ++g_guest_card_epoch;
             std::fprintf(stdout, "spyro-mp: own memory cards back\n");
         }
     }

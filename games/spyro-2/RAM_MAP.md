@@ -157,3 +157,20 @@ The oracle recipe `oracle-card-full-save-clock.conf` documents the probe. In
 a two-instance multiplayer test, the only bytes changed on the second test
 card were within that frame, before the first normal emulation tick. The
 session card is installed during mod entry and allows this probe in memory.
+
+## PC save flow
+
+| Address or data | Use |
+|---|---|
+| 0x80067E04 = 1, 0x80067E0C = 13 | Idle PC title menu. The native title update at 0x8007A478 skips its card state table for substates >= 13; the native frame is still drawn. The native start animation reaches the card branch after the player presses Start. |
+| 0x8007644C, 0x800769BC, 0x800771FC | Title overlay reset, decode save record (a0 points to the 0x600-byte record), and start transition (a0 = 1 for the opening movie, a0 = 0 to resume the decoded level). Native New and Load call these from 0x8007AB00 and 0x8007BC68–0x8007BF08. |
+| 0x800145AC / 0x800176A4 / 0x80077E70 | Native pause draw, update, and save menu body in title overlay 34. With game state 4, substate 1, page 1, pause row 0 starts its CD load (0x80017BE4–0x80017C48). Row 1 waits and initializes the overlay, row 2 calls the save menu body at 0x80017C9C, and row 3 starts restoring the level overlay and VRAM. PC Save drives the same loader and replaces just the menu body; it hides native pause drawing. The separate 0x8004DE1C path loads another overlay and does not provide the save codec. |
+| 0x8007677C(record), 0x800766A0(record) | Save overlay serializes live progress and creates an empty, settings-only record respectively. Formats and checksums from the native calls at 0x80078E4C and 0x8007887C, plus `mods/mod_save_desc.c`. The native one-block file uses the 0x200-byte game header at 0x8006410C and 3 x 0x600-byte records. |
+
+The native story autosave at 0x800709FC exits before probing if
+0x80067E20 is clear or 0x80067E28 is negative (overlay assembly at 0x80070A38).
+PC Join leaves those values clear/negative after decoding. Local Load and Save
+populate the active slot and the three expected timestamps at 0x80067E54.
+The autosave check at 0x80076674 matches the selected timestamp to the record
+word at offset 0x0C. That word identifies the record, while 0x5A8 is the byte
+sum used to validate its contents.

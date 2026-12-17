@@ -1368,6 +1368,25 @@ void openpete_modsave_card_write(int slot, const char* name, const uint8_t* file
     }
 }
 
+void openpete_modsave_card_store(int slot, const char* name, const uint8_t* file,
+                                 const uint8_t* before, size_t bytes) {
+    const openpete_save_desc_t* d = desc();
+    if (!openpete_modsave_armed || !d || slot < 0 || slot >= MS_SLOTS ||
+        !name || !is_save_file(d, name))
+        return;
+    for (uint32_t i = 0; i < n_idx(); i++) {
+        const size_t lo = d->record_base + (size_t)i * d->record_size;
+        if (lo + d->record_size > bytes) break;
+        const uint8_t* rec = file + lo;
+        if (before && memcmp(rec, before + lo, d->record_size) == 0) continue;
+        if (d->is_empty(rec)) {
+            if (before) host_op(Q_DROP, slot, (int)i, NULL);
+        } else {
+            capture_record(slot, i, rec, 1);
+        }
+    }
+}
+
 /* ── asynchronous writes: issue, completion, failure ─────────────────── */
 
 /** @brief Find the pending entry of a port.

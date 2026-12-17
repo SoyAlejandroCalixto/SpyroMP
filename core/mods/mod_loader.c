@@ -3802,6 +3802,17 @@ static int api_card_bind(openpete_mod_t* self, int slot, const char* path, const
     return image ? openpete_memcard_image_restore(slot, image, 131072u) : 0;
 }
 
+static int api_card_block_read(openpete_mod_t* self, int slot, const char* name, void* dst, uint32_t bytes) {
+    (void)self;
+    return openpete_memcard_block_read(slot, name, dst, bytes);
+}
+
+static int api_card_block_store(openpete_mod_t* self, int slot, const char* name, const void* src,
+                                const void* expected, uint32_t bytes) {
+    (void)self;
+    return openpete_memcard_block_store(slot, name, src, expected, bytes);
+}
+
 /* Documented at openpete_mod_api::pad_filter. */
 static int api_pad_filter(openpete_mod_t* self, uint32_t press, uint32_t block, uint32_t ticks) {
     (void)self;
@@ -3904,7 +3915,9 @@ static int api_menu_open(openpete_mod_t* self, const char* page) {
     X(int, menu_open, api_menu_open, -1, (openpete_mod_t* self, const char* page), (self, page)) \
     X(int, pad_filter, api_pad_filter, -1, (openpete_mod_t* self, uint32_t press, uint32_t block, uint32_t ticks), (self, press, block, ticks)) \
     X(uint32_t, pad_unfiltered, api_pad_unfiltered, 0xFFFFu, (openpete_mod_t* self), (self)) \
-    X(int, moby_cull_append, api_moby_cull_append, -1, (openpete_mod_t* self, int on), (self, on))
+    X(int, moby_cull_append, api_moby_cull_append, -1, (openpete_mod_t* self, int on), (self, on)) \
+    X(int, card_block_read, api_card_block_read, -1, (openpete_mod_t* self, int slot, const char* name, void* dst, uint32_t bytes), (self, slot, name, dst, bytes)) \
+    X(int, card_block_store, api_card_block_store, -1, (openpete_mod_t* self, int slot, const char* name, const void* src, const void* expected, uint32_t bytes), (self, slot, name, src, expected, bytes))
 
 /* One gate_<member> per MOD_API_GATED_ENTRIES row. */
 #define MOD_API_GATED(ret, name, impl, refused, params, args)             \

@@ -135,6 +135,10 @@ void openpete_modsave_card_mounted(int slot, const char* image_path, int adopt);
 void openpete_modsave_card_write(int slot, const char* name, const uint8_t* file,
                                  size_t file_len, int ofs, int bytes, int flushed);
 
+/** Capture changed records after a synchronous compare-and-store commit. */
+void openpete_modsave_card_store(int slot, const char* name, const uint8_t* file,
+                                 const uint8_t* before, size_t bytes);
+
 /** @brief A frame write reached the slot; logged once as an outside edit when it lands in the save file's records with no write of the port pending.
  * @param slot Card slot.
  * @param frame Frame number. */

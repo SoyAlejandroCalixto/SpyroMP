@@ -87,11 +87,13 @@ int spyro_mp_net_recv_msg(void* out, int cap, int* from_slot);
  * card_tick runs on the emulation thread and restores local bindings only
  * when leaving join mode at a safe point in the title sequence. */
 void spyro_mp_net_card_tick(int safe_to_restore, int host_file);
+#define SPYRO_MP_CARD_NEW_GAME (-2)
 int spyro_mp_net_card_file(void);
 int spyro_mp_net_is_join(void);
 int spyro_mp_net_guest_card(void);
 int spyro_mp_net_card_ready(void);
-unsigned spyro_mp_net_card_epoch(void);
+void spyro_mp_net_request_card(void);
+void spyro_mp_net_cancel_card(void);
 
 /* Our slot (0 = host), -1 when not in a session. */
 int spyro_mp_net_my_slot(void);

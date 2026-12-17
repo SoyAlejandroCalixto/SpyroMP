@@ -781,7 +781,7 @@ typedef struct openpete_mod_cam_pose {
 typedef void (*openpete_mod_host_fn)(openpete_mod_t* self);
 
 /** @brief The api version this header describes. */
-#define OPENPETE_MOD_API_VERSION 15u
+#define OPENPETE_MOD_API_VERSION 16u
 
 /**
  * @brief Return value of an api entry whose surface the running game does not serve.
@@ -2374,6 +2374,18 @@ typedef struct openpete_mod_api {
      * @since api 15
      */
     int (*moby_cull_append)(openpete_mod_t* self, int on);
+    /** Read up to 8192 bytes from a named single-block card file. Returns 0
+     * on success, 1 if missing, -1 if unreadable. Emulation thread only.
+     * @since api 16
+     */
+    int (*card_block_read)(openpete_mod_t* self, int slot, const char* name, void* dst, uint32_t bytes);
+    /** Atomically store a named single-block card file. NULL expected creates
+     * a missing file; otherwise the first bytes must still match that buffer.
+     * Returns 0 or -1. Session cards are always refused. Emulation thread only.
+     * @since api 16
+     */
+    int (*card_block_store)(openpete_mod_t* self, int slot, const char* name, const void* src,
+                            const void* expected, uint32_t bytes);
     /** @} */
 } openpete_mod_api_t;
 

@@ -67,6 +67,11 @@ void openpete_modsave_card_write(int slot, const char* name, const uint8_t* file
     (void)slot; (void)name; (void)file; (void)file_len; (void)ofs; (void)bytes; (void)flushed;
 }
 /** @brief Stand-in: no save records. */
+void openpete_modsave_card_store(int slot, const char* name, const uint8_t* file,
+                                 const uint8_t* before, size_t bytes) {
+    (void)slot; (void)name; (void)file; (void)before; (void)bytes;
+}
+/** @brief Stand-in: no save records. */
 void openpete_modsave_card_frame_write(int slot, int frame) { (void)slot; (void)frame; }
 /** @brief Stand-in: no save records. */
 void openpete_modsave_card_format(int slot) { (void)slot; }
@@ -519,6 +524,46 @@ static int case_guard(void) {
     return rc;
 }
 
+/** @brief Verify compare-and-store against stale and isolated images. */
+static int case_block_store(void) {
+    char dir[600], path[700];
+    const char name[] = "BASCUS-94425SP2RR";
+    const uint8_t first[] = {1, 2, 3}, second[] = {4, 5, 6}, other[] = {7, 8, 9};
+    uint8_t data[sizeof first];
+    fresh_dir(dir, sizeof dir);
+    snprintf(path, sizeof path, "%s/card1.mcr", dir);
+    if (openpete_memcard_block_read(0, name, data, sizeof data) != 1 ||
+        openpete_memcard_block_store(0, name, first, NULL, sizeof first) != 0 ||
+        openpete_memcard_block_store(0, name, second, first, sizeof first) != 0)
+        return fail("block store: first save or overwrite failed");
+    if (openpete_memcard_block_store(0, name, first, first, sizeof first) == 0)
+        return fail("block store: accepted a stale expected record");
+
+    const pid_t remote = fork();
+    if (remote < 0) return fail("block store: fork failed");
+    if (remote == 0)
+        _exit(openpete_memcard_block_store(0, name, other, second, sizeof second) != 0);
+    int status;
+    if (waitpid(remote, &status, 0) < 0 || !WIFEXITED(status) || WEXITSTATUS(status))
+        return fail("block store: concurrent save failed");
+    if (openpete_memcard_block_store(0, name, first, second, sizeof first) == 0 ||
+        openpete_memcard_block_read(0, name, data, sizeof data) != 0 ||
+        memcmp(data, other, sizeof data) != 0)
+        return fail("block store: concurrent change was overwritten or not reloaded");
+
+    if (openpete_memcard_session(0, NULL, 1) != 0 ||
+        openpete_memcard_block_store(0, name, first, NULL, sizeof first) == 0 ||
+        openpete_memcard_session(0, NULL, 0) != 0)
+        return fail("block store: session binding failed or allowed a write");
+    if (openpete_memcard_block_read(0, name, data, sizeof data) != 0 ||
+        memcmp(data, other, sizeof data) != 0)
+        return fail("block store: session touched local data");
+    if (unlink(path) != 0 || openpete_memcard_block_store(0, name, first, other, sizeof first) == 0 ||
+        access(path, F_OK) == 0)
+        return fail("block store: silently recreated a removed backing image");
+    return 0;
+}
+
 /** @brief Run one case in a child process, since the card module's slot state is process-wide.
  * @return The case's result. */
 static int run_case(int (*fn)(void)) {
@@ -549,6 +594,7 @@ int main(int argc, char** argv) {
     rc |= run_case(case_folder);
     rc |= run_case(case_guard);
     rc |= run_case(case_merge);
+    rc |= run_case(case_block_store);
     printf(rc ? "memcard_test: FAILED\n" : "memcard_test: ok\n");
     return rc;
 }

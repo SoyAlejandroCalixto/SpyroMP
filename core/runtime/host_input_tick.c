@@ -319,6 +319,8 @@ static bool bk2_frame_in_range(bool active, int row, int count) {
  * host_input_latch_init. */
 static struct {
     bool prev_overlay_hold;        /* an overlay held the pad neutral on the previous iteration */
+    bool menu_return_pending;      /* wait for the first live pad sample after the menu */
+    uint16_t menu_held_buttons;    /* presses consumed by the menu until released */
     unsigned short bk2_last_bits;  /* the movie bits the bk2 transition log printed last */
     const bk2_movie_t* movie;      /* the movie replayed, for speculative stamps; NULL with none */
 } s_input_latch;
@@ -326,6 +328,8 @@ static struct {
 /* Documented at the declaration in host_input_tick.h. */
 void host_input_latch_init(void) {
     s_input_latch.prev_overlay_hold = false;
+    s_input_latch.menu_return_pending = false;
+    s_input_latch.menu_held_buttons = 0;
     s_input_latch.bk2_last_bits = 0xFFFF;
     s_input_latch.movie = NULL;
 }
@@ -351,7 +355,8 @@ void host_input_latch_init(void) {
  * @param prev_hold the previous iteration's hold, updated.
  * @return true when this call claimed the override channel. */
 static bool overlay_pad_stamp(bool bk2_active, bool bk2_in_range, bool* prev_hold) {
-    const bool hold = openpete_menu_is_open() ||
+    const bool menu_open = openpete_menu_is_open();
+    const bool hold = menu_open ||
                       openpete_devui_wants_keyboard() ||
                       openpete_devui_note_active() ||
                       openpete_devui_padnav_engaged() ||
@@ -359,11 +364,27 @@ static bool overlay_pad_stamp(bool bk2_active, bool bk2_in_range, bool* prev_hol
     const bool was = *prev_hold;
     *prev_hold = hold;
     if (hold && !bk2_in_range) {
+        if (menu_open) {
+            s_input_latch.menu_return_pending = true;
+            s_input_latch.menu_held_buttons = 0;
+        }
         pad_override_neutral(1);
         return true;
     }
     if (!hold && was && !bk2_active) pad_override_neutral(0);
     return false;
+}
+
+/** @brief Keep buttons held across the menu's handback out of the game until released. */
+static uint16_t menu_return_mask(uint16_t bits) {
+    const uint16_t pressed = (uint16_t)~bits;
+    if (s_input_latch.menu_return_pending) {
+        s_input_latch.menu_held_buttons = pressed;
+        s_input_latch.menu_return_pending = false;
+    } else {
+        s_input_latch.menu_held_buttons &= pressed;
+    }
+    return s_input_latch.menu_held_buttons;
 }
 
 /** @brief Suspend the hotkey sources the dev overlay owns this iteration.
@@ -583,9 +604,22 @@ static void input_pump_and_latch(bool split, host_iter_t* it) OP_REQUIRES(sim)
          * is undone once PsyCross has written the pad buffer, so the next
          * latch decodes live again and the press does not stick. */
         const host_input_ovr_t pre_inject = host_input_ovr_save();
+        int menu_masked = 0;
+        if (!it->ovr_claimed && (s_input_latch.menu_return_pending || s_input_latch.menu_held_buttons)) {
+            unsigned short bits;
+            unsigned char axes[4];
+            PsyX_Pad_DecodeP1(&bits, axes);
+            const uint16_t mask = menu_return_mask(bits);
+            if (mask) {
+                g_PsyX_Pad_InputOverride = (uint16_t)(bits | mask);
+                memcpy(g_PsyX_Pad_AnalogOverride, axes, sizeof axes);
+                g_PsyX_Pad_OverrideActive = 1;
+                menu_masked = 1;
+            }
+        }
         const int injected = openpete_pad_inject_stamp(1);
         PsyX_UpdateInput();
-        if (injected) host_input_ovr_restore(&pre_inject);
+        if (injected || menu_masked) host_input_ovr_restore(&pre_inject);
         return;
     }
     /* Under the thread split main owns the pump, the SDL-state
@@ -608,6 +642,12 @@ static void input_pump_and_latch(bool split, host_iter_t* it) OP_REQUIRES(sim)
     it->vbl.latch_seq  = it->ovr_claimed ? OP_PACE_LATCH_CLAIMED
                                          : openpete_host_input_latched_seq();
     it->vbl.latch_bits = openpete_host_input_latched_bits();
+    uint16_t menu_mask = 0;
+    if (!it->ovr_claimed && it->vbl.latch_seq != OP_PACE_LATCH_NONE) {
+        menu_mask = menu_return_mask(it->vbl.latch_bits);
+        g_PsyX_Pad_InputOverride |= menu_mask;
+        it->vbl.latch_bits |= menu_mask;
+    }
     /* Scripted presses merge over whichever writer stamped the channel
      * above; the parity check then skips the iteration, as the pad buffer
      * no longer equals the latched sample by design. The soak harness's
@@ -615,7 +655,7 @@ static void input_pump_and_latch(bool split, host_iter_t* it) OP_REQUIRES(sim)
     soak_menu_exit_latch();
     const int injected = openpete_pad_inject_stamp(1);
     PsyX_Pad_InternalPadUpdates();
-    openpete_host_input_parity_check(it->ovr_claimed || injected);
+    openpete_host_input_parity_check(it->ovr_claimed || injected || menu_mask);
 }
 
 /** @brief Stage pad slots 1-3 of this tick's input record: the latched devices, the movie's second player, and the synthetic stream.

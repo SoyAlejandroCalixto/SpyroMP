@@ -11,16 +11,15 @@
  *
  *   Continue      closes the menu.
  *   Guidebook     our own guidebook page (below), the game keeps running.
- *   Save Game     the host only (the joiner plays on the host's save). Opens
- *                 the game's pause on its Save Game page.
+ *   Save Game     choose a file and confirm any overwrite in the PC menu.
  *   Exit Level    only where the game's pause offers it (not in a
  *                 homeworld, not in Glimmer before Summer Forest was seen).
  *                 Calls the native level transition directly.
  *   Exit Game     after a Yes: back to the title screen, the way the game's
  *                 Quit Game does (0x8001A6F8).
  *
- * Save Game opens the native pause and selects its Save Game page after
- * the opening animation. Exit Level uses the same transition as row 5.
+ * Save Game uses the native format through the PC save controller.
+ * Exit Level uses the same transition as the game's row 5.
  *
  * Guidebook: the game's guidebook lists the levels by world (three pages,
  * counts at 0x80066E60, first entry at 0x80066E64, level indices in
@@ -39,6 +38,7 @@
 #include "mod_plugins.h"
 #include "spyro_mp_effects.h"
 #include "spyro_mp_net.h"
+#include "spyro_mp_save.h"
 #include <psx_runtime.h>
 #include <openpete_mod_ui.h>
 #include <openpete_imgui.h>
@@ -68,12 +68,7 @@ OPENPETE_MOD_IMGUI()
 #define G_BOSS_EXIT_A  0x8006991Cu
 #define G_BOSS_EXIT_B  0x800698FCu
 #define G_BOSS_EXIT_C  0x80066EECu
-#define G_PAUSE_OPEN   0x800175A4u
 #define G_QUIT_GAME    0x8001A6F8u
-#define G_PAUSE_SUB    0x800698F0u   /* substate: 0 opening, 1 main page, 2 closing */
-#define G_PAUSE_ROW    0x800698F4u
-#define G_PAUSE_PAGE   0x800698F8u   /* 0 main, 1 Save Game, 2 Options, 3 Sound, 4 Quit Game? */
-#define G_PAUSE_TIMER  0x800698ECu
 #define G_HOMEWORLD    0x80066EE4u   /* nonzero: the pause offers Quit Game, not Exit Level */
 #define G_VISITED      0x8006B084u
 #define G_LANGUAGE     0x80067118u
@@ -93,7 +88,7 @@ OPENPETE_MOD_IMGUI()
 #define GUIDE_PAGES    3
 #define GUIDE_ROWS     16
 
-enum { V_CLOSED, V_MAIN, V_GUIDE, V_QUIT };
+enum { V_CLOSED, V_MAIN, V_GUIDE, V_QUIT, V_SAVE, V_OVERWRITE, V_SAVING, V_SAVED, V_SAVE_ERROR };
 enum { I_CONTINUE, I_GUIDE, I_SAVE, I_EXIT_LEVEL, I_EXIT_GAME, I_COUNT };
 enum { A_NONE, A_SAVE, A_EXIT_LEVEL, A_EXIT_GAME };
 
@@ -113,6 +108,9 @@ typedef struct {
     int n_rows;
     Row rows[GUIDE_ROWS];
     int total_gems, total_orbs, talismans;
+    int save_slot, save_confirm;
+    SpyroMpSaveSlot save_slots[MP_SAVE_SLOTS];
+    char save_level[MP_SAVE_SLOTS][32];
 } Ui;
 
 static Ui s_ui[2];
@@ -120,18 +118,18 @@ static volatile int s_ui_ready = -1;   /* the snapshot the section may read */
 
 static int s_view = V_CLOSED, s_cursor, s_page, s_quit_yes;
 static int s_items[I_COUNT], s_n_items;
-static int s_action, s_action_step;
+static int s_action, s_save_slot, s_save_confirm, s_saving_frames;
+static SpyroMpSaveSlot s_save_slots[MP_SAVE_SLOTS];
 static uint32_t s_hold;   /* buttons held when the menu closed: kept from the game until released */
 
 static int in_gameplay(void) { return psx_mod_read_word(G_STATE) == 0; }
 
 static void build_items(void) {
-    const int slot = spyro_mp_net_my_slot();
     const uint32_t level = psx_mod_read_word(G_LEVEL);
     s_n_items = 0;
     s_items[s_n_items++] = I_CONTINUE;
     s_items[s_n_items++] = I_GUIDE;
-    if (slot <= 0 && !spyro_mp_net_guest_card()) s_items[s_n_items++] = I_SAVE;   /* the host, or no session */
+    if (spyro_mp_save_can_write()) s_items[s_n_items++] = I_SAVE;
     const int glimmer_first = level == 11 && !psx_mod_read_byte(G_VISITED);
     if (!psx_mod_read_word(G_HOMEWORLD) && !glimmer_first) s_items[s_n_items++] = I_EXIT_LEVEL;
     s_items[s_n_items++] = I_EXIT_GAME;
@@ -194,12 +192,44 @@ static void publish(CPUState* cpu) {
     memcpy(u->items, s_items, sizeof s_items);
     if (s_view == V_GUIDE) fill_guide(cpu, u);
     if (s_view == V_QUIT) u->cursor = s_quit_yes;
+    if (s_view >= V_SAVE) {
+        u->save_slot = s_save_slot;
+        u->save_confirm = s_save_confirm;
+        memcpy(u->save_slots, s_save_slots, sizeof u->save_slots);
+        for (int i = 0; i < MP_SAVE_SLOTS; ++i) {
+            u->save_level[i][0] = 0;
+            if (s_save_slots[i].state == MP_SAVE_VALID)
+                spyro_mp_save_level_name(s_save_slots[i].level, u->save_level[i], sizeof u->save_level[i]);
+        }
+    }
     s_ui_ready = w;
 }
 
 static void close_menu(uint32_t raw) {
     s_view = V_CLOSED;
     s_hold = raw;
+}
+
+static void open_save_list(int initial) {
+    if (spyro_mp_save_scan(s_save_slots) != 0) {
+        s_view = V_SAVE_ERROR;
+        return;
+    }
+    if (initial) {
+        s_save_slot = spyro_mp_save_active_slot();
+        if (s_save_slot < 0 || s_save_slot >= MP_SAVE_SLOTS) {
+            s_save_slot = 0;
+            for (int i = 0; i < MP_SAVE_SLOTS; ++i)
+                if (s_save_slots[i].state == MP_SAVE_EMPTY) { s_save_slot = i; break; }
+        }
+    }
+    s_view = V_SAVE;
+}
+
+static void queue_save(void) {
+    s_action = A_SAVE;
+    s_view = V_SAVING;
+    s_saving_frames = 10;
 }
 
 /* Once a tick from the pad read (after the game read the pad): runs the
@@ -211,7 +241,7 @@ int spyro_mp_menu_pad(uint32_t raw, uint32_t* block) {
     prev = raw;
     s_hold &= raw;
     *block = 0;
-    if (s_action) { *block = s_action_step < 2 ? P_ALL : 0; return 1; }
+    if (s_action || spyro_mp_save_busy()) { *block = P_ALL; return 1; }
     if (!in_gameplay()) {
         if (s_view != V_CLOSED) close_menu(raw);
         return 0;
@@ -230,8 +260,8 @@ int spyro_mp_menu_pad(uint32_t raw, uint32_t* block) {
             switch (s_items[s_cursor]) {
             case I_CONTINUE:   close_menu(raw); break;
             case I_GUIDE:      s_view = V_GUIDE; s_page = 0; break;
-            case I_SAVE:       s_action = A_SAVE; s_action_step = 0; close_menu(raw); break;
-            case I_EXIT_LEVEL: s_action = A_EXIT_LEVEL; s_action_step = 0; close_menu(raw); break;
+            case I_SAVE:       open_save_list(1); break;
+            case I_EXIT_LEVEL: s_action = A_EXIT_LEVEL; close_menu(raw); break;
             case I_EXIT_GAME:  s_view = V_QUIT; s_quit_yes = 0; break;
             }
         }
@@ -244,9 +274,29 @@ int spyro_mp_menu_pad(uint32_t raw, uint32_t* block) {
         if (edge & (P_LEFT | P_RIGHT | P_UP | P_DOWN)) s_quit_yes = !s_quit_yes;
         if (edge & (P_TRIANGLE | P_CIRCLE)) s_view = V_MAIN;
         if (edge & P_CROSS) {
-            if (s_quit_yes) { s_action = A_EXIT_GAME; s_action_step = 0; close_menu(raw); }
+            if (s_quit_yes) { s_action = A_EXIT_GAME; close_menu(raw); }
             else s_view = V_MAIN;
         }
+    } else if (s_view == V_SAVE) {
+        if (edge & (P_UP | P_LEFT)) s_save_slot = (s_save_slot + MP_SAVE_SLOTS - 1) % MP_SAVE_SLOTS;
+        if (edge & (P_DOWN | P_RIGHT)) s_save_slot = (s_save_slot + 1) % MP_SAVE_SLOTS;
+        if (edge & (P_TRIANGLE | P_CIRCLE)) s_view = V_MAIN;
+        else if (edge & (P_START | P_CROSS)) {
+            if (s_save_slots[s_save_slot].state == MP_SAVE_EMPTY) queue_save();
+            else { s_save_confirm = 0; s_view = V_OVERWRITE; }
+        }
+    } else if (s_view == V_OVERWRITE) {
+        if (edge & (P_LEFT | P_RIGHT | P_UP | P_DOWN)) s_save_confirm = !s_save_confirm;
+        if (edge & (P_TRIANGLE | P_CIRCLE)) s_view = V_SAVE;
+        else if (edge & (P_START | P_CROSS)) {
+            if (s_save_confirm) queue_save();
+            else s_view = V_SAVE;
+        }
+    } else if (s_view == V_SAVE_ERROR) {
+        if (edge & (P_TRIANGLE | P_CIRCLE)) s_view = V_MAIN;
+        else if (edge & (P_START | P_CROSS)) open_save_list(0);
+    } else if (s_view == V_SAVED && (edge & (P_START | P_TRIANGLE | P_CIRCLE | P_CROSS))) {
+        s_view = V_MAIN;
     }
     return 1;
 }
@@ -272,37 +322,20 @@ static void exit_level(CPUState* cpu) {
 }
 
 void spyro_mp_menu_tick(CPUState* cpu) {
-    if (s_action) {
-        const uint32_t state = psx_mod_read_word(G_STATE);
-        if (s_action_step == 0) {
-            if (state != 0) { s_action = A_NONE; }
-            else if (s_action == A_EXIT_GAME) {
-                g_mp_api->call(cpu, G_QUIT_GAME);
-                s_action = A_NONE;
-            } else if (s_action == A_EXIT_LEVEL) {
-                exit_level(cpu);
-                s_action = A_NONE;
-            } else {
-                g_mp_api->call(cpu, G_PAUSE_OPEN);
-                s_action_step = 1;
-            }
-        } else if (s_action_step == 1) {
-            if (state != 4) s_action = A_NONE;
-            else if (psx_mod_read_word(G_PAUSE_SUB) == 1) {
-                psx_mod_write_word(G_PAUSE_TIMER, 0);
-                psx_mod_write_word(G_PAUSE_ROW, 0);
-                psx_mod_write_word(G_PAUSE_PAGE, 1);
-                s_action_step = 2;   /* the player answers the save pages */
-            }
-        } else if (state != 4) {
-            s_action = A_NONE;   /* the pause is over */
-        } else if (s_action_step == 2 && psx_mod_read_word(G_PAUSE_PAGE) == 0 && psx_mod_read_word(G_PAUSE_SUB) == 1) {
-            /* back on the main page after saving: close the pause */
-            psx_mod_write_word(G_PAUSE_ROW, 0);
-            psx_mod_write_word(G_PAUSE_TIMER, 0);
-            psx_mod_write_word(G_PAUSE_SUB, 2);
-            s_action_step = 3;
+    if (spyro_mp_save_busy()) {
+        const int result = spyro_mp_save_tick();
+        if (result != 0) s_view = result > 0 ? V_SAVED : V_SAVE_ERROR;
+    } else if (s_action == A_SAVE) {
+        if (--s_saving_frames <= 0) {
+            s_action = A_NONE;
+            if (spyro_mp_save_begin(s_save_slot) != 0) s_view = V_SAVE_ERROR;
         }
+    } else if (s_action) {
+        if (in_gameplay()) {
+            if (s_action == A_EXIT_GAME) g_mp_api->call(cpu, G_QUIT_GAME);
+            else if (s_action == A_EXIT_LEVEL) exit_level(cpu);
+        }
+        s_action = A_NONE;
     }
     publish(cpu);
 }
@@ -649,6 +682,39 @@ static void draw_guide(const Ui* u, float unit) {
     centered("Left / Right    Change world       Triangle    Back", muted);
 }
 
+static void draw_save(const Ui* u, float unit) {
+    if (u->view == V_SAVING) { centered("SAVING...", GOLD); return; }
+    if (u->view == V_SAVED) {
+        centered("GAME SAVED", GOLD);
+        centered("Confirm to continue", DIM);
+        return;
+    }
+    if (u->view == V_SAVE_ERROR) {
+        centered("UNABLE TO SAVE GAME", GOLD);
+        centered("Confirm to retry   Back to return", DIM);
+        return;
+    }
+    if (u->view == V_OVERWRITE) {
+        char line[48];
+        snprintf(line, sizeof line, "Overwrite file %d?", u->save_slot + 1);
+        centered(line, GOLD);
+        centered(u->save_confirm ? "> Yes <      No  " : "  Yes      > No <", WHITE);
+        return;
+    }
+    centered("SAVE GAME", GOLD);
+    ImGui_Dummy((ImVec2){ 0, unit * .12f });
+    for (int i = 0; i < MP_SAVE_SLOTS; ++i) {
+        char line[80];
+        const char* detail = u->save_slots[i].state == MP_SAVE_EMPTY ? "Empty" :
+                             u->save_slots[i].state == MP_SAVE_INVALID ? "Unreadable" :
+                             u->save_level[i][0] ? u->save_level[i] : "Saved game";
+        snprintf(line, sizeof line, "%s File %d    %s", i == u->save_slot ? ">" : " ", i + 1, detail);
+        colored(i == u->save_slot ? WHITE : DIM, line);
+    }
+    ImGui_Dummy((ImVec2){ 0, unit * .12f });
+    centered("Confirm to select   Back to return", DIM);
+}
+
 void spyro_mp_menu_headings(const openpete_present_ctx_t* ctx) {
     if (atomic_load(&s_roster_open))
         g_mp_api->draw_text(ctx->aspect*.5f - .101f, .103f, .044f, 0xA09020u, "PLAYERS");
@@ -687,6 +753,7 @@ static void ui_draw(const openpete_mod_ui_t* ui) {
         if (u->view == V_MAIN) draw_main(u, unit);
         else if (u->view == V_GUIDE) draw_guide(u, unit);
         else if (u->view == V_QUIT) draw_quit(u, unit);
+        else if (u->view >= V_SAVE) draw_save(u, unit);
         ImGui_PopFont();
     }
     ImGui_End();

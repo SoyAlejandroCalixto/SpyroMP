@@ -3796,6 +3796,8 @@ static int api_card_image_copy(openpete_mod_t* self, int slot, uint8_t* dst, uin
 /* Documented at openpete_mod_api::card_bind. */
 static int api_card_bind(openpete_mod_t* self, int slot, const char* path, const uint8_t* image) {
     (void)self;
+    if (path && strcmp(path, "@session") == 0) return openpete_memcard_session(slot, image, 1);
+    if (path && strcmp(path, "@local") == 0) return openpete_memcard_session(slot, NULL, 0);
     if (openpete_memcard_rebind(slot, path) != 0) return -1;
     return image ? openpete_memcard_image_restore(slot, image, 131072u) : 0;
 }

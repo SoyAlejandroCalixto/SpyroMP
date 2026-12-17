@@ -90,6 +90,8 @@ static int     s_write_failed[2];
 static int     s_refuse_warned[2];
 static int     s_present[2]      = { 1, 1 };   /* both cards inserted by default */
 static int     s_loaded[2]       = { 0, 0 };
+static int     s_session_card[2];
+static int     s_session_previous_present[2];
 static int     s_new_card[2]     = { 1, 1 };   /* "new card" latch, clears on 1st probe */
 static char    s_path[2][1280];                /* resolved image path (once loaded) */
 static char    s_path_override[2][1024];       /* --card1 / --card2 */
@@ -883,6 +885,34 @@ int openpete_memcard_rebind(int slot, const char* path)
     return (s_mem_only[slot] || s_readonly[slot]) ? -1 : 0;
 }
 
+int openpete_memcard_session(int slot, const uint8_t* image, int active)
+{
+    if (slot != 0 && slot != 1) return -1;
+    if (active && !s_session_card[slot])
+        s_session_previous_present[slot] = s_present[slot];
+    if (!active && !s_session_card[slot]) return 0;
+    s_session_card[slot] = active != 0;
+    s_present[slot] = active || s_session_previous_present[slot];
+    s_loaded[slot] = active != 0;
+    s_mem_only[slot] = active != 0;
+    s_readonly[slot] = active != 0;
+    s_write_failed[slot] = 0;
+    s_refuse_warned[slot] = 0;
+    s_spec_dirty[slot] = 0;
+    s_new_card[slot] = 1;
+    if (active) {
+        s_path[slot][0] = '\0';
+        if (image) memcpy(s_card[slot], image, MC_CARD_SIZE);
+        else mc_format_image(s_card[slot]);
+        memcpy(s_disk[slot], s_card[slot], MC_CARD_SIZE);
+        OPL_INFO_F("memcard", "card %d: read-only session image in memory", slot);
+    } else {
+        if (s_present[slot]) mc_ensure_loaded(slot);
+        OPL_INFO_F("memcard", "card %d: restored local card binding", slot);
+    }
+    return 0;
+}
+
 void openpete_memcard_set_adopt(int on)
 {
     s_adopt = on ? 1 : 0;
@@ -1119,7 +1149,7 @@ int openpete_memcard_write(int chan, const char* name, const void* src_host,
     memcpy(&s_card[slot][blk * MC_BLOCK_SIZE + ofs], src_host, (size_t)bytes);
     const size_t lo = (size_t)blk * MC_BLOCK_SIZE + (size_t)ofs;
     int rslt = mc_flush_range(slot, lo, lo + (size_t)bytes) == 0 ? MC_ERR_NONE : MC_ERR_CARD_INVALID;
-    openpete_modsave_card_write(slot, name, &s_card[slot][blk * MC_BLOCK_SIZE],
+    if (!s_session_card[slot]) openpete_modsave_card_write(slot, name, &s_card[slot][blk * MC_BLOCK_SIZE],
                                 (size_t)(MC_CARD_SIZE - blk * MC_BLOCK_SIZE), ofs, bytes,
                                 rslt == MC_ERR_NONE);
     mc_latch(MC_FUNC_WRITE, rslt);
@@ -1270,7 +1300,14 @@ int openpete_memcard_write_frame(int chan, int frame, const void* src_host)
     mc_ensure_loaded(slot);
     memcpy(s_card[slot] + (size_t)frame * MC_SECTOR_SIZE, src_host,
            MC_SECTOR_SIZE);
-    openpete_modsave_card_frame_write(slot, frame);
+    if (s_session_card[slot] && frame == 63) {
+        /* Spyro probes card writability through the reserved system frame.
+         * Let the probe succeed against the isolated image. */
+        const size_t at = (size_t)frame * MC_SECTOR_SIZE;
+        memcpy(s_disk[slot] + at, s_card[slot] + at, MC_SECTOR_SIZE);
+        return 0;
+    }
+    if (!s_session_card[slot]) openpete_modsave_card_frame_write(slot, frame);
     return mc_flush_frame(slot, frame);
 }
 

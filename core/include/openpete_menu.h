@@ -75,6 +75,8 @@ typedef struct {
      * glyph builder places the X inside it; the emitted ink is published
      * back through openpete_menu_note_close_rect and is what the mouse
      * consumer tests, so the hit region is the pixels that were drawn. */
+    int header_back_row;   /* row activated by the corner arrow, -1 if absent */
+    float header_back_x;   /* left edge; shares the close button height */
     float close_x, close_y, close_cap_h;   /* top-left corner, side */
     /* The hint line: one centred line naming what the cursor row changes,
      * between the last settings row and the bottom-anchored EXIT row. */

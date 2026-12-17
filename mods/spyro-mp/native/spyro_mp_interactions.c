@@ -12,6 +12,8 @@
 #define LEVEL       0x80066F90u
 #define HEADBASH    0x8006468Au
 #define MOVE        0x800347A4u
+#define SET_ACTION  0x800351D8u
+#define BONK        0x0Du
 
 extern const openpete_mod_api_t* g_mp_api;
 
@@ -19,7 +21,7 @@ typedef struct { double x, y, z; } Vec;
 
 static Vec s_impulse;
 static uint32_t s_frame, s_attack_id;
-static int s_cooldown, s_reaction, s_reaction_fx, s_hit_started, s_last_action, s_bash_window;
+static int s_cooldown, s_reaction, s_reaction_fx, s_bonk_pending, s_bonk_played, s_hit_started, s_last_action, s_bash_window;
 static uint16_t s_level;
 static int s_slot = -1;
 static uint32_t s_contact_id[SPYRO_MP_MAX_PLAYERS];
@@ -119,17 +121,38 @@ static int contact(const SpyroMpPeer* peer, Vec target, Vec* force) {
     return fabs(delta.z) < 390 && along >= -220 && dot(delta, delta) <= 460*460;
 }
 
-int spyro_mp_interaction_roll(void) {
-    return s_reaction * (s_impulse.x < 0 ? -1 : 1);
+static void play_bonk(CPUState* cpu) {
+    const uint32_t group = player(0x58);
+    /* Bonk is a land movement state. Leave swimming, flying and gliding
+     * physics in charge until Spyro returns to a ground state. */
+    if ((group > 1 && player(0x50) != 0x0C) || player(0x50) == BONK) return;
+    const uint32_t a0 = cpu->a0, a1 = cpu->a1, a2 = cpu->a2, a3 = cpu->a3;
+    const uint32_t v0 = cpu->v0, v1 = cpu->v1;
+    cpu->a0 = BONK;
+    g_mp_api->call(cpu, SET_ACTION);
+    cpu->a0 = a0; cpu->a1 = a1; cpu->a2 = a2; cpu->a3 = a3;
+    cpu->v0 = v0; cpu->v1 = v1;
+    /* The wall recoil points along Spyro's old motion. The existing hit
+     * impulse supplies the recoil instead and points away from the attacker. */
+    psx_mod_write_word(SPYRO + 0x88, 0);
+    psx_mod_write_word(SPYRO + 0x8c, 0);
+    psx_mod_write_word(SPYRO + 0x94, 0);
+    psx_mod_write_word(SPYRO + 0x98, 0);
+    s_bonk_pending = 0;
+    s_bonk_played = 1;
 }
 
-void spyro_mp_interaction_tick(openpete_mod_t* self, SpyroMpSnapshot* me) {
+int spyro_mp_interaction_roll(void) {
+    return s_bonk_played ? 0 : s_reaction * (s_impulse.x < 0 ? -1 : 1);
+}
+
+void spyro_mp_interaction_tick(openpete_mod_t* self, SpyroMpSnapshot* me, CPUState* cpu) {
     me->frame = ++s_frame;
     const int slot = spyro_mp_net_my_slot();
     me->interactions = slot == 0 && g_mp_api->config_bool(self, "session.interactions", 1) != 0;
     const uint16_t level = me->game_state == 0 ? me->level : 0;
     if (slot != s_slot || level != s_level) {
-        s_cooldown = s_reaction = s_bash_window = s_last_action = s_hit_started = 0;
+        s_cooldown = s_reaction = s_bonk_pending = s_bonk_played = s_bash_window = s_last_action = s_hit_started = 0;
         memset(s_contact_id, 0, sizeof s_contact_id);
         memset(s_separated, 0, sizeof s_separated);
         s_level = level;
@@ -138,11 +161,12 @@ void spyro_mp_interaction_tick(openpete_mod_t* self, SpyroMpSnapshot* me) {
     if (slot < 0 || !level) return;
     if (s_cooldown) --s_cooldown;
     if (s_reaction) --s_reaction;
+    if (!s_reaction) s_bonk_pending = s_bonk_played = 0;
 
     me->in_water = in_water();
     me->can_hit = can_interact();
     if (!me->can_hit) {
-        s_reaction = s_bash_window = s_hit_started = s_last_action = 0;
+        s_reaction = s_bonk_pending = s_bonk_played = s_bash_window = s_hit_started = s_last_action = 0;
         return;
     }
     me->attack = attack(me);
@@ -173,7 +197,7 @@ void spyro_mp_interaction_tick(openpete_mod_t* self, SpyroMpSnapshot* me) {
         if (peers[i].slot == 0 && now - peers[i].cur_time < 0.25)
             me->interactions = peers[i].cur.interactions;
     if (!me->interactions) {
-        s_reaction = 0;
+        s_reaction = s_bonk_pending = s_bonk_played = 0;
         return;
     }
     const Vec target = position(me->block);
@@ -202,6 +226,7 @@ void spyro_mp_interaction_tick(openpete_mod_t* self, SpyroMpSnapshot* me) {
         s_contact_id[p->slot] = s->attack_id;
         s_cooldown = 24;
         s_reaction = 10;
+        s_bonk_pending = !me->in_water;
         s_reaction_fx = s->attack == MP_ATTACK_SWIM ? MP_FX_BUBBLES : MP_FX_SPARK;
         if (debug) {
             fprintf(stdout, "mp hit slot=%u attack=%u sparx=%u lives=%u\n",
@@ -210,6 +235,7 @@ void spyro_mp_interaction_tick(openpete_mod_t* self, SpyroMpSnapshot* me) {
         }
         break;
     }
+    if (s_bonk_pending) play_bonk(cpu);
     if (s_bash_window > 0) me->effect = MP_FX_WAVE << 4 | (9 - s_bash_window);
     else if (s_reaction > 0) me->effect = s_reaction_fx << 4 | (10 - s_reaction);
 }

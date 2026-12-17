@@ -15,18 +15,12 @@
  *                 the game's pause on its Save Game page.
  *   Exit Level    only where the game's pause offers it (not in a
  *                 homeworld, not in Glimmer before Summer Forest was seen).
- *                 Opens the game's pause and takes its Exit Level.
+ *                 Calls the native level transition directly.
  *   Exit Game     after a Yes: back to the title screen, the way the game's
  *                 Quit Game does (0x8001A6F8).
  *
- * Save Game and Exit Level go through the game's own pause so its code does
- * the work: the pause is opened (0x800175A4) and, once its main page is up
- * (substate 0x800698F0 = 1), what its cross handler does for that row is
- * written: the cursor 0x800698F4, the page 0x800698F8 (1 = Save Game) or
- * the closing substate 2 (Exit Level, row 5, then run by the closing code at
- * 0x80018360). Rows of the game's pause: 0 Continue, 1 Guidebook, 2 Save
- * Game, 3 Options, 4 Sound, 5 Exit Level (Quit Game in a homeworld, where
- * 0x80066EE4 is set).
+ * Save Game opens the native pause and selects its Save Game page after
+ * the opening animation. Exit Level uses the same transition as row 5.
  *
  * Guidebook: the game's guidebook lists the levels by world (three pages,
  * counts at 0x80066E60, first entry at 0x80066E64, level indices in
@@ -49,6 +43,7 @@
 #include <openpete_mod_ui.h>
 #include <openpete_imgui.h>
 
+#include <math.h>
 #include <stdio.h>
 #include <stdatomic.h>
 #include <string.h>
@@ -68,6 +63,11 @@ OPENPETE_MOD_IMGUI()
 
 #define G_STATE        0x800681C8u
 #define G_LEVEL        0x80066F90u
+#define G_EXIT_LEVEL   0x80019928u
+#define G_EXIT_BOSS    0x80019230u
+#define G_BOSS_EXIT_A  0x8006991Cu
+#define G_BOSS_EXIT_B  0x800698FCu
+#define G_BOSS_EXIT_C  0x80066EECu
 #define G_PAUSE_OPEN   0x800175A4u
 #define G_QUIT_GAME    0x8001A6F8u
 #define G_PAUSE_SUB    0x800698F0u   /* substate: 0 opening, 1 main page, 2 closing */
@@ -131,7 +131,7 @@ static void build_items(void) {
     s_n_items = 0;
     s_items[s_n_items++] = I_CONTINUE;
     s_items[s_n_items++] = I_GUIDE;
-    if (slot <= 0) s_items[s_n_items++] = I_SAVE;   /* the host, or no session */
+    if (slot <= 0 && !spyro_mp_net_guest_card()) s_items[s_n_items++] = I_SAVE;   /* the host, or no session */
     const int glimmer_first = level == 11 && !psx_mod_read_byte(G_VISITED);
     if (!psx_mod_read_word(G_HOMEWORLD) && !glimmer_first) s_items[s_n_items++] = I_EXIT_LEVEL;
     s_items[s_n_items++] = I_EXIT_GAME;
@@ -253,6 +253,24 @@ int spyro_mp_menu_pad(uint32_t raw, uint32_t* block) {
 
 /* Once a tick after the game's update: runs a chosen action and publishes
  * what the UI section draws. */
+static void exit_level(CPUState* cpu) {
+    const uint32_t level = psx_mod_read_word(G_LEVEL);
+    const uint32_t a0 = cpu->a0, a1 = cpu->a1, a2 = cpu->a2, a3 = cpu->a3;
+    const uint32_t v0 = cpu->v0, v1 = cpu->v1;
+    if (level % 10 == 6) {
+        cpu->a0 = level == 26 ? 5 : level == 46 ? 9 : 13;
+        g_mp_api->call(cpu, G_EXIT_BOSS);
+        psx_mod_write_word(G_BOSS_EXIT_A, 1);
+        psx_mod_write_word(G_BOSS_EXIT_B, 1);
+        psx_mod_write_word(G_BOSS_EXIT_C, 0);
+    } else {
+        cpu->a0 = UINT32_MAX;
+        g_mp_api->call(cpu, G_EXIT_LEVEL);
+    }
+    cpu->a0 = a0; cpu->a1 = a1; cpu->a2 = a2; cpu->a3 = a3;
+    cpu->v0 = v0; cpu->v1 = v1;
+}
+
 void spyro_mp_menu_tick(CPUState* cpu) {
     if (s_action) {
         const uint32_t state = psx_mod_read_word(G_STATE);
@@ -260,6 +278,9 @@ void spyro_mp_menu_tick(CPUState* cpu) {
             if (state != 0) { s_action = A_NONE; }
             else if (s_action == A_EXIT_GAME) {
                 g_mp_api->call(cpu, G_QUIT_GAME);
+                s_action = A_NONE;
+            } else if (s_action == A_EXIT_LEVEL) {
+                exit_level(cpu);
                 s_action = A_NONE;
             } else {
                 g_mp_api->call(cpu, G_PAUSE_OPEN);
@@ -269,16 +290,9 @@ void spyro_mp_menu_tick(CPUState* cpu) {
             if (state != 4) s_action = A_NONE;
             else if (psx_mod_read_word(G_PAUSE_SUB) == 1) {
                 psx_mod_write_word(G_PAUSE_TIMER, 0);
-                if (s_action == A_SAVE) {
-                    psx_mod_write_word(G_PAUSE_ROW, 0);
-                    psx_mod_write_word(G_PAUSE_PAGE, 1);
-                    s_action_step = 2;   /* the player answers the save pages */
-                } else {
-                    psx_mod_write_word(G_PAUSE_ROW, 5);
-                    psx_mod_write_word(G_PAUSE_PAGE, 0);
-                    psx_mod_write_word(G_PAUSE_SUB, 2);
-                    s_action_step = 3;
-                }
+                psx_mod_write_word(G_PAUSE_ROW, 0);
+                psx_mod_write_word(G_PAUSE_PAGE, 1);
+                s_action_step = 2;   /* the player answers the save pages */
             }
         } else if (state != 4) {
             s_action = A_NONE;   /* the pause is over */
@@ -377,6 +391,36 @@ void spyro_mp_room_names(void) {
     prev_lang = lang;
 }
 
+static ImFont* body_font(void) {
+    const ImVector_ImFontPtr* fonts = &ImGui_GetIO()->Fonts->Fonts;
+    for (int i = 0; i < fonts->Size; ++i)
+        if (strcmp(ImFont_GetDebugName(fonts->Data[i]), "Spyro MP Body") == 0)
+            return fonts->Data[i];
+    return NULL;
+}
+
+static void diamond(ImDrawList* dl, ImVec2 pos, float r, ImU32 color) {
+    const ImVec2 top = {pos.x, pos.y - r}, bottom = {pos.x, pos.y + r};
+    ImDrawList_AddTriangleFilled(dl, top, (ImVec2){pos.x - r, pos.y}, bottom, color);
+    ImDrawList_AddTriangleFilled(dl, top, bottom, (ImVec2){pos.x + r, pos.y}, color);
+}
+
+static void panel_rules(float unit, ImU32 color) {
+    const ImVec2 pos = ImGui_GetWindowPos(), size = ImGui_GetWindowSize();
+    ImDrawList* dl = ImGui_GetWindowDrawList();
+    const float inset = unit * .24f;
+    const float y[2] = {pos.y + inset, pos.y + size.y - inset};
+    for (int i = 0; i < 2; ++i) {
+        ImDrawList_AddLine(dl, (ImVec2){pos.x + inset, y[i]},
+                          (ImVec2){pos.x + size.x - inset, y[i]}, color);
+        diamond(dl, (ImVec2){pos.x + inset, y[i]}, inset * .38f, color);
+        diamond(dl, (ImVec2){pos.x + size.x - inset, y[i]}, inset * .38f, color);
+    }
+}
+
+static void colored(ImU32 col, const char* text);
+static void centered(const char* text, ImU32 col);
+
 static void draw_roster(float width, float height, float unit) {
     if (!atomic_load(&s_roster_open)) return;
     SpyroMpPeer peers[SPYRO_MP_MAX_PLAYERS];
@@ -385,11 +429,16 @@ static void draw_roster(float width, float height, float unit) {
     ImGui_SetNextWindowPosEx((ImVec2){ width * 0.5f, height * 0.16f }, ImGuiCond_Always,
                              (ImVec2){ 0.5f, 0 });
     ImGui_SetNextWindowSize((ImVec2){ unit * 10, 0 }, ImGuiCond_Always);
-    ImGui_SetNextWindowBgAlpha(0.90f);
+    ImGui_SetNextWindowBgAlpha(0.94f);
+    ImGui_PushStyleColor(ImGuiCol_WindowBg, IM_COL32(44, 24, 69, 255));
+    ImGui_PushStyleColor(ImGuiCol_Border, IM_COL32(197, 140, 70, 220));
+    ImGui_PushStyleVarImVec2(ImGuiStyleVar_WindowPadding, (ImVec2){unit * .56f, unit * .44f});
     if (ImGui_Begin("##spyro-mp-players", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
-        ImGui_PushFontFloat(NULL, unit * 0.56f);
-        if (ImGui_BeginTable("players", 2, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_RowBg)) {
+        ImGui_PushFontFloat(body_font(), unit * .65f);
+        panel_rules(unit, IM_COL32(211, 159, 83, 200));
+        const double now = spyro_mp_net_now();
+        if (ImGui_BeginTable("players", 2, ImGuiTableFlags_SizingStretchSame)) {
             for (int i = 0; i < count; ++i) {
                 const SpyroMpPeer* peer = &peers[i];
                 char level[32] = "";
@@ -399,16 +448,28 @@ static void draw_roster(float width, float height, float unit) {
                 }
                 ImGui_TableNextRow();
                 ImGui_TableNextColumn();
-                ImGui_TextUnformatted(peer->name[0] ? peer->name : "Spyro");
+                const ImVec2 marker = ImGui_GetCursorScreenPos();
+                const ImU32 status = peer->slot == spyro_mp_net_my_slot() || now - peer->cur_time < .5
+                    ? IM_COL32(133, 214, 162, 255) : IM_COL32(235, 177, 108, 255);
+                diamond(ImGui_GetWindowDrawList(), (ImVec2){marker.x + unit*.11f, marker.y + unit*.33f},
+                        unit * .08f, status);
+                ImGui_SetCursorPosX(ImGui_GetCursorPosX() + unit*.33f);
+                colored(WHITE, peer->name[0] ? peer->name : "Spyro");
+                if (peer->slot == 0) {
+                    ImGui_SameLine();
+                    colored(GOLD, "Host");
+                }
                 ImGui_TableNextColumn();
-                ImGui_TextUnformatted(peer->cur.game_state == 0x0B ? "Title screen" :
-                                      level[0] ? level : "Loading");
+                colored(IM_COL32(218, 196, 228, 255), peer->cur.game_state == 0x0B ? "Title screen" :
+                        level[0] ? level : "Loading");
             }
             ImGui_EndTable();
         }
         ImGui_PopFont();
     }
     ImGui_End();
+    ImGui_PopStyleVar();
+    ImGui_PopStyleColorEx(2);
 }
 
 static void draw_chat(const openpete_mod_ui_t* ui, float width, float height, float unit) {
@@ -432,18 +493,35 @@ static void draw_chat(const openpete_mod_ui_t* ui, float width, float height, fl
     ImGui_SetNextWindowPosEx((ImVec2){ unit * 0.35f, height - unit * 0.45f }, ImGuiCond_Always,
                              (ImVec2){ 0, 1 });
     ImGui_SetNextWindowSize((ImVec2){ width * 0.44f, 0 }, ImGuiCond_Always);
-    ImGui_SetNextWindowBgAlpha(editing ? 0.90f : 0.0f);
+    const double newest = count ? now - lines[count - 1].time : 0.0;
+    const float opacity = editing || newest < 7.0 ? 1.0f : (float)((9.0 - newest) / 2.0);
+    ImGui_PushStyleColor(ImGuiCol_WindowBg, IM_COL32(37, 22, 58, 255));
+    ImGui_PushStyleColor(ImGuiCol_FrameBg, IM_COL32(75, 43, 102, 255));
+    ImGui_PushStyleColor(ImGuiCol_FrameBgHovered, IM_COL32(94, 58, 118, 255));
+    ImGui_PushStyleColor(ImGuiCol_FrameBgActive, IM_COL32(94, 58, 118, 255));
+    ImGui_PushStyleColor(ImGuiCol_NavCursor, IM_COL32(222, 164, 83, 255));
+    ImGui_PushStyleColor(ImGuiCol_Border, IM_COL32(202, 145, 71, (int)(opacity * 215.0f)));
+    ImGui_PushStyleVarImVec2(ImGuiStyleVar_WindowPadding, (ImVec2){unit * .42f, unit * .36f});
+    ImGui_SetNextWindowBgAlpha(opacity * (editing ? .95f : .79f));
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize;
     if (ImGui_Begin("##spyro-mp-chat", NULL, flags | (editing ? 0 : ImGuiWindowFlags_NoInputs))) {
-        ImGui_PushFontFloat(NULL, unit * 0.55f);
+        ImGui_PushFontFloat(body_font(), unit * 0.65f);
+        panel_rules(unit, IM_COL32(217, 153, 77, (int)(opacity * 180.0f)));
         if (editing) ImGui_BeginChild("history", (ImVec2){ 0, unit * 4.5f }, 0, 0);
         for (int i = 0; i < count; ++i) {
             const double age = now - lines[i].time;
             if (!editing && age >= 9.0) continue;
             const float alpha = editing || age < 7.0 ? 1.0f : (float)((9.0 - age) / 2.0);
             ImGui_PushStyleVar(ImGuiStyleVar_Alpha, alpha);
-            ImGui_TextWrapped("%s  %s", lines[i].name, lines[i].text);
+            static const ImU32 speaker[] = {IM_COL32(255,201,112,255), IM_COL32(236,161,205,255),
+                                          IM_COL32(168,222,184,255), IM_COL32(170,207,249,255)};
+            unsigned hash = 0;
+            for (const unsigned char* c = (const unsigned char*)lines[i].name; *c; ++c)
+                hash = hash * 31 + *c;
+            colored(speaker[hash % 4], lines[i].name);
+            ImGui_SameLine();
+            ImGui_TextWrapped("%s", lines[i].text);
             ImGui_PopStyleVar();
         }
         if (editing) {
@@ -468,6 +546,8 @@ static void draw_chat(const openpete_mod_ui_t* ui, float width, float height, fl
         ImGui_PopFont();
     }
     ImGui_End();
+    ImGui_PopStyleVar();
+    ImGui_PopStyleColorEx(6);
 }
 
 static void centered(const char* s, ImU32 col) {
@@ -504,36 +584,77 @@ static void draw_quit(const Ui* u, float unit) {
 }
 
 static void draw_guide(const Ui* u, float unit) {
+    const ImU32 ink = IM_COL32(58, 31, 51, 255);
+    const ImU32 muted = IM_COL32(112, 78, 70, 255);
+    const ImU32 accent = IM_COL32(111, 42, 91, 255);
     char line[96];
-    snprintf(line, sizeof line, "< World %d: %s >", u->page + 1, u->world);
-    centered(line, WHITE);
-    snprintf(line, sizeof line, "Gems %d    Orbs %d    Talismans %d", u->total_gems, u->total_orbs, u->talismans);
-    centered(line, DIM);
-    ImGui_Dummy((ImVec2){ 0, unit * 0.2f });
-    if (ImGui_BeginTable("spyro-mp-guide", 5, ImGuiTableFlags_SizingFixedFit)) {
-        for (int i = 0; i < u->n_rows; ++i) {
-            const Row* r = &u->rows[i];
-            ImGui_TableNextRow();
+    panel_rules(unit, IM_COL32(154, 90, 51, 185));
+    if (ImGui_BeginTable("world-tabs", 3, ImGuiTableFlags_SizingStretchSame)) {
+        const char* worlds[] = {"Summer Forest", "Autumn Plains", "Winter Tundra"};
+        ImGui_TableNextRow();
+        for (int world = 0; world < 3; ++world) {
             ImGui_TableNextColumn();
-            colored(r->listed_name ? GOLD : DIM, r->listed_name ? r->name : "----------");
-            ImGui_TableNextColumn();
-            snprintf(line, sizeof line, "%3d%%", r->pct);
-            colored(GOLD, line);
-            ImGui_TableNextColumn();
-            snprintf(line, sizeof line, "Gems %d/%d", r->gems, r->gems_max);
-            colored(r->gems_max && r->gems >= r->gems_max ? WHITE : GOLD, line);
-            ImGui_TableNextColumn();
-            if (r->orbs_max) {
-                snprintf(line, sizeof line, "Orbs %d/%d", r->orbs, r->orbs_max);
-                colored(r->orbs >= r->orbs_max ? WHITE : GOLD, line);
-            }
-            ImGui_TableNextColumn();
-            if (r->talisman >= 0) colored(r->talisman ? WHITE : DIM, r->talisman ? "Talisman" : "No talisman");
+            if (world == u->page)
+                ImGui_TableSetBgColor(ImGuiTableBgTarget_CellBg, IM_COL32(224, 172, 125, 255), -1);
+            centered(worlds[world], world == u->page ? accent : muted);
         }
         ImGui_EndTable();
     }
-    ImGui_Dummy((ImVec2){ 0, unit * 0.2f });
-    centered("Left/Right: world    Triangle: back", DIM);
+    snprintf(line, sizeof line, "Gems %d      Orbs %d      Talismans %d",
+             u->total_gems, u->total_orbs, u->talismans);
+    centered(line, accent);
+    ImGui_Separator();
+    if (ImGui_BeginTable("spyro-mp-guide", 5, ImGuiTableFlags_SizingStretchProp)) {
+        const char* headers[] = {"Level", "Done", "Gems", "Orbs", "Talisman"};
+        ImGui_TableNextRow();
+        for (int i = 0; i < 5; ++i) {
+            ImGui_TableNextColumn();
+            const ImVec2 pos = ImGui_GetCursorScreenPos();
+            if (i == 2 || i == 3) {
+                const ImVec2 icon = {pos.x + unit*.1f, pos.y + unit*.31f};
+                if (i == 2) diamond(ImGui_GetWindowDrawList(), icon, unit*.11f, IM_COL32(51, 125, 86, 255));
+                else ImDrawList_AddCircleFilled(ImGui_GetWindowDrawList(), icon, unit*.09f,
+                                                IM_COL32(149, 75, 147, 255), 0);
+                ImGui_SetCursorPosX(ImGui_GetCursorPosX() + unit*.28f);
+            }
+            colored(accent, headers[i]);
+        }
+        for (int i = 0; i < u->n_rows; ++i) {
+            const Row* r = &u->rows[i];
+            ImGui_TableNextRow();
+            if (i & 1) ImGui_TableSetBgColor(ImGuiTableBgTarget_RowBg0, IM_COL32(169, 99, 65, 20), -1);
+            ImGui_TableNextColumn();
+            colored(r->listed_name ? ink : muted, r->listed_name ? r->name : "----------");
+            ImGui_TableNextColumn();
+            snprintf(line, sizeof line, "%d%%", r->pct);
+            colored(r->pct >= 100 ? accent : ink, line);
+            ImGui_TableNextColumn();
+            snprintf(line, sizeof line, "%d/%d", r->gems, r->gems_max);
+            colored(ink, line);
+            ImGui_TableNextColumn();
+            if (r->orbs_max) {
+                snprintf(line, sizeof line, "%d/%d", r->orbs, r->orbs_max);
+                colored(ink, line);
+            }
+            ImGui_TableNextColumn();
+            if (r->talisman >= 0) {
+                const ImVec2 pos = ImGui_GetCursorScreenPos();
+                diamond(ImGui_GetWindowDrawList(), (ImVec2){pos.x + unit*.26f, pos.y + unit*.3f},
+                        unit*.11f, r->talisman ? IM_COL32(144, 71, 151, 255) : IM_COL32(177, 141, 119, 255));
+            }
+        }
+        ImGui_EndTable();
+    }
+    ImGui_Separator();
+    centered("Left / Right    Change world       Triangle    Back", muted);
+}
+
+void spyro_mp_menu_headings(const openpete_present_ctx_t* ctx) {
+    if (atomic_load(&s_roster_open))
+        g_mp_api->draw_text(ctx->aspect*.5f - .101f, .103f, .044f, 0xA09020u, "PLAYERS");
+    const int r = s_ui_ready;
+    if (r >= 0 && s_ui[r].view == V_GUIDE)
+        g_mp_api->draw_text(ctx->aspect*.5f - .145f, .102f, .047f, 0xA09020u, "GUIDEBOOK");
 }
 
 static void ui_draw(const openpete_mod_ui_t* ui) {
@@ -546,20 +667,23 @@ static void ui_draw(const openpete_mod_ui_t* ui) {
     if (r < 0) return;
     const Ui* u = &s_ui[r];
     if (u->view == V_CLOSED) return;
-    ImGui_SetNextWindowPosEx((ImVec2){ io->DisplaySize.x * 0.5f, io->DisplaySize.y * 0.5f }, ImGuiCond_Always,
-                             (ImVec2){ 0.5f, 0.5f });
-    ImGui_SetNextWindowBgAlpha(0.78f);
+    const int guide = u->view == V_GUIDE;
+    ImGui_SetNextWindowPosEx((ImVec2){ io->DisplaySize.x * .5f, io->DisplaySize.y * (guide ? .16f : .5f) },
+                             ImGuiCond_Always, (ImVec2){ .5f, guide ? 0 : .5f });
+    if (guide)
+        ImGui_SetNextWindowSize((ImVec2){fminf(io->DisplaySize.x * .93f, unit * 16.0f), 0}, ImGuiCond_Always);
+    ImGui_SetNextWindowBgAlpha(guide ? .98f : .91f);
     ImGui_PushStyleVar(ImGuiStyleVar_WindowRounding, unit * 0.3f);
     ImGui_PushStyleVarImVec2(ImGuiStyleVar_WindowPadding, (ImVec2){ unit * 0.8f, unit * 0.5f });
     ImGui_PushStyleVarImVec2(ImGuiStyleVar_CellPadding, (ImVec2){ unit * 0.35f, unit * 0.05f });
-    ImGui_PushStyleColor(ImGuiCol_WindowBg, IM_COL32(20, 24, 40, 255));
+    ImGui_PushStyleColor(ImGuiCol_WindowBg, guide ? IM_COL32(242, 211, 163, 255) : IM_COL32(43, 23, 67, 255));
     ImGui_PushStyleColor(ImGuiCol_Border, IM_COL32(200, 160, 60, 200));
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                                    ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
                                    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
                                    ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
     if (ImGui_Begin("##spyro-mp-pause", NULL, flags)) {
-        ImGui_PushFontFloat(NULL, u->view == V_GUIDE ? unit * 0.62f : unit * 0.8f);
+        ImGui_PushFontFloat(body_font(), unit * .78f);
         if (u->view == V_MAIN) draw_main(u, unit);
         else if (u->view == V_GUIDE) draw_guide(u, unit);
         else if (u->view == V_QUIT) draw_quit(u, unit);

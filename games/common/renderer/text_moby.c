@@ -1532,6 +1532,7 @@ void text_moby_native_menu(void) {
     for (int r = 0; r < L.row_count; r++) {
         const int wob = (r == cursor) ? phase : -1;   /* only the selected row wobbles */
         char vb[16];
+        if (r == L.header_back_row) continue;
         const char* label = openpete_menu_row_label(r);
         /* Action rows (EXIT GAME) have no value: centre the label on the panel
          * so it reads as a button rather than a setting whose value went
@@ -1553,6 +1554,25 @@ void text_moby_native_menu(void) {
     }
     /* Hint line: what the cursor row changes, centred, shrunk to the panel
      * width, without the wobble so it reads as a caption of the row. */
+    if (L.header_back_row >= 0 && cx.n + 9 <= cx.cap) {
+        const float x = L.header_back_x, y = L.close_y, h = L.close_cap_h;
+        const uint32_t color = cursor == L.header_back_row ? 0xFF91DBFFu : 0xFF4097D6u;
+        const float z = txt_depth_vz(TXT_DEPTH_MID);
+        const openpete_hud_vert arrow[] = {
+            {x + .16f*h, y + .50f*h, z, color},
+            {x + .48f*h, y + .19f*h, z, color},
+            {x + .48f*h, y + .81f*h, z, color},
+            {x + .45f*h, y + .39f*h, z, color},
+            {x + .85f*h, y + .39f*h, z, color},
+            {x + .45f*h, y + .61f*h, z, color},
+            {x + .85f*h, y + .39f*h, z, color},
+            {x + .85f*h, y + .61f*h, z, color},
+            {x + .45f*h, y + .61f*h, z, color},
+        };
+        memcpy(cx.out + cx.n, arrow, sizeof arrow);
+        cx.n += (int)(sizeof arrow / sizeof arrow[0]);
+    }
+
     const char* hint = openpete_menu_row_hint(cursor);
     emit_centred(&cx, hint, pcx, L.hint_y, fit_cap(hint, L.hint_cap_h, cavail),
                  FONT.fixed_tint, -1);

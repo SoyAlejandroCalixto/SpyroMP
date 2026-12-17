@@ -58,6 +58,9 @@ void openpete_memcard_set_presence(int slot, int present);
  * @return 0, or -1 for a bad slot or when no writable file backs the slot. */
 int openpete_memcard_rebind(int slot, const char* path);
 
+/** Bind a read-only session card, or return to the configured local card. */
+int openpete_memcard_session(int slot, const uint8_t* image, int active);
+
 /** @brief Select an all-zero unformatted image instead of a formatted empty card when provisioning a card (--card-unformatted).
  *
  * Provisioning happens on first access when the image file is absent or

@@ -3950,6 +3950,22 @@ void openpete_devui_render(struct rhi_device *dev)
     if (s_open) io.ConfigFlags &= ~ImGuiConfigFlags_NoMouseCursorChange;
     else        io.ConfigFlags |=  ImGuiConfigFlags_NoMouseCursorChange;
 
+    /* The game owns atlas changes. Load the mod's body font before NewFrame,
+     * so its UI can select it without mutating the shared atlas mid-frame. */
+    static ImGuiContext* spyro_font_context = nullptr;
+    if (spyro_font_context != ImGui::GetCurrentContext() && openpete_mods_is_enabled("spyro-mp")) {
+        spyro_font_context = ImGui::GetCurrentContext();
+        char path[1200];
+        openpete_paths_join(path, sizeof(path), openpete_mods_root_dir(), "spyro-mp/fonts/SPYRO_2.ttf");
+        if (FILE* file = std::fopen(path, "rb")) {
+            std::fclose(file);
+            if (io.Fonts->Fonts.empty()) io.FontDefault = io.Fonts->AddFontDefault();
+            ImFontConfig cfg;
+            std::snprintf(cfg.Name, sizeof(cfg.Name), "Spyro MP Body");
+            io.Fonts->AddFontFromFileTTF(path, 20.0f, &cfg);
+        }
+    }
+
     devui_feed_padnav(io);
     devui_tex_retire_age(false);
     ImGui_ImplVulkan_NewFrame();

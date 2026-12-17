@@ -34,5 +34,7 @@ FLAGS=(-O2 -g -Wall -fno-strict-aliasing -D_WIN32_WINNT=0x0601)
 
 mkdir -p "$OUT"
 "$CXX" -shared -static -Wl,--export-all-symbols -o "$OUT/spyro-mp.dll" "$OBJ"/*.o -lws2_32 -lwinhttp
+mkdir -p "$MODS/spyro-mp/fonts"
+cp "$HERE/fonts/SPYRO_2.ttf" "$MODS/spyro-mp/fonts/SPYRO_2.ttf"
 cp "$HERE/mod.toml" "$MODS/spyro-mp/mod.toml"
 echo "built $OUT/spyro-mp.dll"

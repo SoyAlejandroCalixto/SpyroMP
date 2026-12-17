@@ -2324,9 +2324,12 @@ typedef struct openpete_mod_api {
      *
      * The game sees a new card at its next probe. With @p image the file and
      * the loaded card both become those 131072 bytes. A NULL or empty
-     * @p path returns the slot to the player's own card. Tick context only.
+     * @p path returns the slot to the player's own card. Entry or tick context only.
      * @param slot 0 for port A, 1 for port B.
-     * @param path The image file, or NULL / "" for the default.
+     * Special paths "@session" and "@local" select a read-only in-memory
+     * session card and restore the configured local path respectively.
+     * With "@session", a NULL image makes a formatted blank card.
+     * @param path The image file, a special path, or NULL / "" for the default.
      * @param image 131072 bytes to write into the newly bound card, or NULL.
      * @return 0, or -1 when the slot is bad or the file is not writable.
      * @since api 14

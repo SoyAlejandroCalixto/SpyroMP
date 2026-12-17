@@ -83,11 +83,16 @@ int spyro_mp_net_chat_lines(SpyroMpChatLine* out, int max);
 #define SPYRO_MP_MSG_MAX 1200
 int spyro_mp_net_send_msg(const void* data, int len);
 int spyro_mp_net_recv_msg(void* out, int cap, int* from_slot);
-/* The joiner plays on the host's save (spyro_mp_net.cpp). card_tick: once a
- * frame on the emulation thread, loads the host's card or puts ours back.
- * card_wait: 1 while the title screen must wait for the host's card. */
-void spyro_mp_net_card_tick(void);
-int spyro_mp_net_card_wait(void);
+/* The joiner reads the host's card from a read-only session image.
+ * card_tick runs on the emulation thread and restores local bindings only
+ * when leaving join mode at a safe point in the title sequence. */
+void spyro_mp_net_card_tick(int safe_to_restore, int host_file);
+int spyro_mp_net_card_file(void);
+int spyro_mp_net_is_join(void);
+int spyro_mp_net_guest_card(void);
+int spyro_mp_net_card_ready(void);
+unsigned spyro_mp_net_card_epoch(void);
+
 /* Our slot (0 = host), -1 when not in a session. */
 int spyro_mp_net_my_slot(void);
 /* Monotonic seconds (same clock as SpyroMpPeer times). */

@@ -1082,6 +1082,12 @@ void openpete_menu_mouse_poll(void) {
     if (in_panel)
         for (int i = 0; i < L.row_count; i++)
             if (fabsf(y - L.row_y[i]) <= L.row_h * 0.5f) { hit = i; break; }
+    if (L.header_back_row >= 0) {
+        if (hit == L.header_back_row) hit = -1;
+        if (x >= L.header_back_x && x <= L.header_back_x + L.close_cap_h &&
+            y >= L.close_y && y <= L.close_y + L.close_cap_h)
+            hit = L.header_back_row;
+    }
     const int in_close = menu_in_close(&L, x, y);
     s_close_hover = in_close;
 
@@ -1239,6 +1245,11 @@ void openpete_menu_get_layout(openpete_menu_layout_t* out) {
     out->close_cap_h = close_cap;
     out->close_x     = out->panel_x1 - close_pad - close_cap;
     out->close_y     = out->panel_y0 + close_pad;
+    const int subpage = s_page == MENU_PAGE_CONTROLS || s_page == MENU_PAGE_ADVANCED ||
+                        s_page == MENU_PAGE_VISUAL || s_page == MENU_PAGE_PREFS;
+    out->header_back_row = subpage ? quit : -1;
+    out->header_back_x = out->close_x - close_cap - 0.015f;
+    if (subpage) out->row_y[quit] = out->close_y + close_cap * 0.5f;
 }
 
 const char* openpete_menu_title(void) {
@@ -1247,7 +1258,7 @@ const char* openpete_menu_title(void) {
     case MENU_PAGE_CONTROLS: return "CONTROLS";
     case MENU_PAGE_ADVANCED: return "ADVANCED";
     case MENU_PAGE_VISUAL:   return "VISUAL";
-    case MENU_PAGE_PREFS:    return "PREFERENCES";
+    case MENU_PAGE_PREFS:    return "PREFS";
     default:                 return "SETTINGS";
     }
 }
@@ -1290,6 +1301,7 @@ const char* openpete_menu_row_label(int row) {
 }
 
 const char* openpete_menu_row_hint(int row) {
+    if (s_page == MENU_PAGE_CONTROLS) return "";
     if (s_page == MENU_PAGE_ROOM) {
         if (s_edit_row >= 0) return "TYPE, THEN ENTER";
         return (row >= 0 && row < RR_COUNT) ? RR_HINT[row] : "";

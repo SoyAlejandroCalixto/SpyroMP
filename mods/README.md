@@ -12,8 +12,7 @@ runs with its privileges; there is no sandbox and no signing. Install
 only mods you trust. A mod with no `src/` directory never loads code.
 
 Mods must not ship data derived from a Spyro disc. Ship a generator that
-derives the assets from the player's own disc; `recolored-artisans`
-(source tree only) shows the pattern.
+derives the assets from the player's own disc.
 
 ## Documentation
 
@@ -39,12 +38,14 @@ shipped SDK.
 stages into `<exe>/sdk/examples/`; the documentation's Examples page
 lists exactly those. Every entry ships only original content.
 
+The staged SpyroMP 2 game includes the `spyro-mp` multiplayer mod.
+
 In-tree mods: `declarative-example`, `music-swap`,
-`hd-single-texture`, `sfx-single-sound`, `declarative-reshade`, and
-`recolored-artisans` are declarative; `hello-anchor`, `double-gems`,
+`hd-single-texture`, `sfx-single-sound`, and `declarative-reshade`
+are declarative; `hello-anchor`, `double-gems`,
 `natural-gems`, `hud-stopwatch`, `crt-filter`, `crt-beans`, `scene-sepia`,
 `channel-gallery`, `moby-instance-tint`, `egg-hud-3d`, `teapot-dragons`,
-`crash3-models`, `supercharge-anywhere`, `imgui-panel`, `glyph-v-fix`,
+`supercharge-anywhere`, `imgui-panel`, `glyph-v-fix`,
 `game-arms` (one override arm per game), `pose-report` (one source
 for every game, through the game services), and `debug-flags` (Mods
 panel buttons that set progress flags a memory card would hold) ship

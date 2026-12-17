@@ -12,8 +12,7 @@ derivation step:
 
 --recolor-bg R,G,B patches the cyclorama background colour in the
 extracted entry, a minimal edit that keeps the format intact. A mod
-that ships a generator script calls this tool with its own arguments;
-recolored-artisans is the example.
+that ships a generator script calls this tool with its own arguments.
 """
 
 import argparse

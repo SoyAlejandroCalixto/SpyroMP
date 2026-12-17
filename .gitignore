@@ -57,8 +57,6 @@ fill-tags.session
 # ctest scratch, written when ctest runs from the source dir rather than
 # the build dir (a wrong-cwd invocation still leaves this behind).
 Testing/
-# crash3-models: pack + atlases are converted from the disc (tools/crash3/convert.py)
-mods/crash3-models/assets/
 # Local git worktrees: full checkouts of this repo.
 /worktrees/
 
@@ -92,8 +90,10 @@ tests/golden/*/soak/
 # scripts/fences/golden-png-guard.py refuses a staged image here.
 tests/golden/**/*.png
 
-# Local build and test area, and working notes
-.ignore/
+# Disposable local inputs and test runs.
+/.ignore/
+# Staged Windows builds.
+/.build/
+# Local discs, saves, and configuration backups.
+/.local/
 PLAN.md
-# Local build output of the old PSXRecomp port (holds memory cards)
-.build/

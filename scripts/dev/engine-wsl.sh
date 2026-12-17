@@ -3,15 +3,16 @@
 #
 # The WSL half of build-engine.sh: copy the changed files into ~/openpete,
 # build Windows with the container (and the game first when asked), stage
-# the result into <checkout>/.ignore/openpete/.
+# the result into <checkout>/.build/SpyroMP 2/.
 set -euo pipefail
 SRC=${1:?usage: engine-wsl.sh <checkout> [game]}
+D="$SRC/.build/SpyroMP 2"
 cd ~/openpete
 while read -r f; do
   [ -n "$f" ] || continue
   if [ -e "$SRC/$f" ]; then mkdir -p "$(dirname "$f")"; cp "$SRC/$f" "$f"; echo "synced $f"
   else rm -f "$f"; echo "removed $f"; fi
-done < <(tr -d '\r' < "$SRC/.ignore/changed.txt")
+done < <(tr -d '\r' < "$D/changed.txt")
 # wslenv-guard: no-launch (the knob is for the container build, not a Windows binary)
 export OPENPETE_CONTAINER_JOBS=${OPENPETE_CONTAINER_JOBS:-6}
 if [ "${2:-}" = game ]; then
@@ -20,7 +21,6 @@ if [ "${2:-}" = game ]; then
   scripts/container.sh game spyro-2
 fi
 scripts/container.sh windows spyro-2
-D="$SRC/.ignore/openpete"
 mkdir -p "$D"
 cd build/container/windows-mingw
 cp -u SpyroMP2.exe OpenAL32.dll spyro2-recomp.dll "$D/"

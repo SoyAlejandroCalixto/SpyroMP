@@ -45,6 +45,7 @@
 #define SPYRO_MP_LEVEL_ADDR  0x80066F90u  /* current level id */
 #define SPYRO_MP_DRAW_SPYRO  0x80041DBCu  /* DrawSpyro(void) */
 #define SPYRO_MP_DRAW_RA     0x8004C628u  /* return address of the object pass's call at 0x8004C620 */
+#define SPYRO_MP_REFLECTION_DEPTH 0x2Cu   /* Spyro field cleared by the normal body draw */
 #define SPYRO_MP_DRAW_SHADOW 0x800495E8u  /* DrawSpyroShadow(void) */
 #define SPYRO_MP_SHADOW_ADDR 0x800698D0u  /* shadow state: ground point x,y,z at +4,+8,+0xC */
 #define SPYRO_MP_DRAW_FLAME  0x80048F04u  /* draws the flame breath */
@@ -60,11 +61,14 @@
 #define SPYRO_MP_PAD_STATE   0x800683A0u  /* g_Pad.state: held, pressed, released (u32 each) */
 #define SPYRO_MP_TITLE_PHASE 0x80067E08u  /* title phase; substate at +4 */
 #define SPYRO_MP_STATE_TITLE 0x0Bu
+#define SPYRO_MP_DEMO_ADDR 0x80067024u
 
 const openpete_mod_api_t* g_mp_api;
 static openpete_mod_t* g_self;
 
 void spyro_mp_world_tick(CPUState* cpu);   /* spyro_mp_world.c */
+void spyro_mp_world_update_game(CPUState* cpu);
+void spyro_mp_world_reset(void);
 int spyro_mp_world_init(openpete_mod_t* self);
 void spyro_mp_world_add_gem(uint32_t gem);
 uint32_t spyro_mp_world_anim_flags(uint32_t id);
@@ -184,6 +188,13 @@ static void mark_tag(const SpyroMpEffect* point, const char* name) {
  * so a point keeps its 4:3 offset from the centre. */
 static void draw_title_entries(const openpete_present_ctx_t* ctx);
 static void poll_settings(void);
+static int s_hosting;
+
+void spyro_mp_host_exit_game(void) {
+    if (!s_hosting) return;
+    s_hosting = 0;
+    spyro_mp_net_close_room();
+}
 
 void spyro_mp_menu_headings(const openpete_present_ctx_t* ctx);
 
@@ -258,6 +269,9 @@ static void on_draw_spyro(CPUState* cpu) {
     const uint32_t saved_active = psx_mod_read_word(SPYRO_MP_FLAME_ADDR + FLAME_ACTIVE_OFF);
     for (int i = 0; i < s_draw_count; ++i) {
         write_ram(SPYRO_MP_BLOCK_ADDR, s_draw[i].block, SPYRO_MP_BLOCK);
+        /* Our ghosts join the normal body pass. The sender's depth would
+         * select the reflected transform without the matching Z offset. */
+        psx_mod_write_word(SPYRO_MP_BLOCK_ADDR + SPYRO_MP_REFLECTION_DEPTH, 0);
         write_ram(SPYRO_MP_SHADOW_ADDR, s_draw[i].shadow, SPYRO_MP_SHADOW);
         write_flame(s_draw[i].flame);
         write_flame_active(s_draw[i].flame);
@@ -284,6 +298,22 @@ static void on_draw_spyro(CPUState* cpu) {
 #define TITLE_CARD_LINE    0x80077E3Cu
 #define TITLE_THUMBNAIL    0x80079CA8u
 #define TITLE_SPRITE       0x80079878u
+#define TITLE_LOAD_IMAGE   0x800559F8u
+
+/* The owner's edited 320x104 frame, split into the two native sprites
+ * and indexed against the title CLUT. Each 160-pixel row is 80 VRAM words. */
+enum { TITLE_FRAME_WORDS = 80, TITLE_FRAME_HEIGHT = 104,
+       TITLE_FRAME_HALF_BYTES = TITLE_FRAME_WORDS * TITLE_FRAME_HEIGHT * 2 };
+static const uint8_t kTitleFrame[] = {
+#embed "title_frame.idx"
+};
+_Static_assert(sizeof kTitleFrame == 2 * TITLE_FRAME_HALF_BYTES, "invalid title frame");
+static const uint16_t kTitleFrameRects[2][4] = {
+    {512, 352, TITLE_FRAME_WORDS, TITLE_FRAME_HEIGHT},
+    {640, 352, TITLE_FRAME_WORDS, TITLE_FRAME_HEIGHT}
+};
+static uint32_t s_title_frame_data;
+static int s_title_frame_uploaded;
 #define TITLE_SCREEN       0x80067E04u
 #define TITLE_FRAMES       0x80067E10u
 #define TITLE_PC_IDLE      13u
@@ -338,6 +368,7 @@ static void title_launch(CPUState* cpu, int slot) {
         s_title_view = TITLE_ERROR;
         return;
     }
+    spyro_mp_world_reset();
     s_title_view = TITLE_LAUNCH;
 }
 
@@ -380,6 +411,7 @@ static void on_read_pad(CPUState* cpu) {
     g_mp_api->base(cpu);
     static int filtering;
     if (!on_title()) {
+        s_title_frame_uploaded = 0;
         s_title_cursor = TITLE_NEW;
         s_title_view = TITLE_STARTUP;
         s_title_started = 0;
@@ -482,7 +514,19 @@ static void on_title_native_text(CPUState* cpu) {
 static void on_title_native_sprite(CPUState* cpu) {
     /* The first three IDs are pieces of the original frame. The PC UI
      * supplies all labels over it. */
-    if ((cpu->a2 & 0xffu) <= 2u) g_mp_api->base(cpu);
+    const uint32_t sprite = cpu->a2 & 0xffu;
+    if (sprite >= 1 && sprite <= 2 && on_title() && s_title_frame_data && !s_title_frame_uploaded) {
+        const CPUState saved = *cpu;
+        for (unsigned i = 0; i < 2; ++i) {
+            cpu->a0 = s_title_frame_data + i * sizeof kTitleFrameRects[0];
+            cpu->a1 = s_title_frame_data + sizeof kTitleFrameRects + i * TITLE_FRAME_HALF_BYTES;
+            g_mp_api->call(cpu, TITLE_LOAD_IMAGE);
+        }
+        *cpu = saved;
+        s_title_frame_uploaded = 1;
+        g_mp_api->log(g_self, OP_MOD_LOG_INFO, "uploaded the edited title frame");
+    }
+    if (sprite <= 2u) g_mp_api->base(cpu);
     else on_title_native_text(cpu);
 }
 
@@ -490,38 +534,65 @@ static void title_text(const openpete_present_ctx_t* ctx, float y, float cap, in
     g_mp_api->draw_text_centered(ctx->aspect * .5f, y, cap, selected ? 0xA09020u : 0x665020u, text);
 }
 
+/* Half the change in the frame's interior height (20 texture rows). */
+static const float kTitlePanelTextOffset = .040f;
+
+/* Icon centres are horizontal offsets from the window centre, in window
+ * heights. The ImGui layer uses the same positions as the gold captions. */
+int spyro_mp_title_prompt(float* y, float* cap, float icons[2]) {
+    const int view = s_title_view;
+    const int retry = view == TITLE_ERROR || view == TITLE_TIMEOUT;
+    if (!retry && view != TITLE_WAIT && view != TITLE_FILES) return 0;
+    *y = (view == TITLE_FILES ? .283f : .226f) + kTitlePanelTextOffset;
+    *cap = .027f;
+    icons[0] = retry ? -.210f : -.088f;
+    icons[1] = .032f;
+    return retry ? 2 : 1;
+}
+
+static void draw_title_prompt(const openpete_present_ctx_t* ctx) {
+    float y, cap, icons[2];
+    const int count = spyro_mp_title_prompt(&y, &cap, icons);
+    for (int i = 0; i < count; ++i)
+        g_mp_api->draw_text(ctx->aspect * .5f + icons[i] + cap * .72f, y, cap,
+                            0xA09020u, count == 2 && i == 0 ? "TO RETRY" : "TO RETURN");
+}
+
 static void draw_title_entries(const openpete_present_ctx_t* ctx) {
     const int view = s_title_view;
     if (view == TITLE_STARTUP || view == TITLE_LAUNCH) {
-        if (view == TITLE_LAUNCH) title_text(ctx, .15f, .046f, 1, "LOADING...");
+        if (view == TITLE_LAUNCH) title_text(ctx, .15f + kTitlePanelTextOffset, .046f, 1, "LOADING...");
         return;
     }
     if (view == TITLE_WAIT || view == TITLE_ERROR || view == TITLE_TIMEOUT) {
         const char* message = "UNABLE TO LOAD SAVE DATA";
         if (view == TITLE_WAIT) message = "WAITING FOR HOST...";
         if (view == TITLE_TIMEOUT) message = "UNABLE TO JOIN SERVER";
-        title_text(ctx, .124f, .039f, 1, message);
-        title_text(ctx, .226f, .027f, 1, view == TITLE_WAIT ? "BACK TO RETURN" : "CONFIRM TO RETRY   BACK TO RETURN");
+        title_text(ctx, .124f + kTitlePanelTextOffset, .039f, 1, message);
+        draw_title_prompt(ctx);
         return;
     }
     if (view == TITLE_FILES) {
-        title_text(ctx, .052f, .036f, 1, "LOAD GAME");
+        title_text(ctx, .052f + kTitlePanelTextOffset, .036f, 1, "LOAD GAME");
         for (int i = 0; i < MP_SAVE_SLOTS; ++i) {
             char line[48];
             const int state = s_title_slots[i].state;
             snprintf(line, sizeof line, "FILE %d   %s", i + 1,
                      state == MP_SAVE_VALID ? (s_title_level[i][0] ? s_title_level[i] : "SAVED GAME") :
                      state == MP_SAVE_EMPTY ? "EMPTY" : "UNREADABLE");
-            title_text(ctx, .115f + .06f * i, .033f, s_title_file == i && s_title_blink, line);
+            title_text(ctx, .115f + kTitlePanelTextOffset + .06f * i, .033f,
+                       s_title_file == i && s_title_blink, line);
         }
-        title_text(ctx, .34f, .026f, 1, "BACK TO RETURN");
+        draw_title_prompt(ctx);
         return;
     }
 
     const int cursor = s_title_cursor;
-    title_text(ctx, s_title_join ? .153f : .114f, .043f, cursor == TITLE_NEW && s_title_blink,
+    title_text(ctx, (s_title_join ? .153f : .114f) + kTitlePanelTextOffset, .043f,
+               cursor == TITLE_NEW && s_title_blink,
                s_title_join ? "JOIN TO SERVER" : "NEW GAME");
-    if (!s_title_join) title_text(ctx, .222f, .043f, cursor == TITLE_LOAD && s_title_blink, "LOAD GAME");
+    if (!s_title_join)
+        title_text(ctx, .179f + kTitlePanelTextOffset, .043f, cursor == TITLE_LOAD && s_title_blink, "LOAD GAME");
     title_text(ctx, .880f, .040f, cursor == TITLE_ROOM && s_title_blink, "ROOM SETUP");
     title_text(ctx, .938f, .040f, cursor == TITLE_SETTINGS && s_title_blink, "SETTINGS");
 }
@@ -587,15 +658,17 @@ static void collect_ghosts(const SpyroMpSnapshot* me, uint32_t state, uint32_t l
 }
 
 static void on_update(CPUState* cpu) {
-    g_mp_api->base(cpu);
+    spyro_mp_world_update_game(cpu);
     spyro_mp_net_card_tick(on_title(), spyro_mp_save_active_slot());
     const uint32_t state = psx_mod_read_word(SPYRO_MP_STATE_ADDR);
     const uint32_t level = psx_mod_read_word(SPYRO_MP_LEVEL_ADDR);
+    const uint32_t network_state = psx_mod_read_word(SPYRO_MP_DEMO_ADDR)
+        ? SPYRO_MP_STATE_TITLE : state;
 
     SpyroMpSnapshot me;
     memset(&me, 0, sizeof(me));
     me.level = (uint16_t)level;
-    me.game_state = (uint16_t)state;
+    me.game_state = (uint16_t)network_state;
     read_ram(SPYRO_MP_BLOCK_ADDR, me.block, SPYRO_MP_BLOCK);
     read_ram(SPYRO_MP_SHADOW_ADDR, me.shadow, SPYRO_MP_SHADOW);
     read_flame(me.flame);
@@ -605,10 +678,10 @@ static void on_update(CPUState* cpu) {
         read_ram(sparx, me.sparx, SPYRO_MP_SPARX);
     spyro_mp_interaction_tick(g_self, &me, cpu);
     s_local_effect = me.effect;
-    if (state != 0) spyro_mp_effects_publish(NULL, 0);
+    if (network_state != 0) spyro_mp_effects_publish(NULL, 0);
     me.block[0x10] += spyro_mp_interaction_roll();
     spyro_mp_net_publish(&me);
-    collect_ghosts(&me, state, level);
+    collect_ghosts(&me, network_state, level);
     spyro_mp_world_tick(cpu);
     spyro_mp_menu_tick(cpu);
     spyro_mp_room_names();
@@ -635,7 +708,8 @@ static void on_update(CPUState* cpu) {
             if (strcmp(st, last) != 0 && strcmp(st, "starting") != 0 && strcmp(st, "restarting") != 0) {
                 snprintf(last, sizeof last, "%s", st);
                 g_mp_api->log(g_self, OP_MOD_LOG_INFO, "session: %s", st);
-                if (strcmp(st, "off") != 0) g_mp_api->notify(g_self, "session", 6000u, "ONLINE: %s", st);
+                if (strcmp(st, "off") != 0 && (!spyro_mp_net_is_host() || s_hosting))
+                    g_mp_api->notify(g_self, "session", 6000u, "ONLINE: %s", st);
             }
         }
     }
@@ -702,10 +776,29 @@ static int read_settings(int polling) {
  * session on them. */
 static void poll_settings(void) {
     static unsigned n;
-    if ((n++ % 30u) != 0u) return;
-    if (read_settings(1)) {
-        g_mp_api->log(g_self, OP_MOD_LOG_INFO, "room settings changed: restarting the session");
+    const int changed = (n++ % 30u) == 0u && read_settings(1);
+    if (!spyro_mp_net_is_host()) {
+        s_hosting = 0;
+        if (changed) {
+            g_mp_api->log(g_self, OP_MOD_LOG_INFO, "room settings changed: restarting the session");
+            spyro_mp_net_restart();
+        }
+        return;
+    }
+
+    const uint32_t state = psx_mod_read_word(SPYRO_MP_STATE_ADDR);
+    const int gameplay = state == 0 && psx_mod_read_word(SPYRO_MP_LEVEL_ADDR) &&
+                         !psx_mod_read_word(SPYRO_MP_DEMO_ADDR);
+    if (state == SPYRO_MP_STATE_TITLE || spyro_mp_net_guest_card()) {
+        if (s_hosting || changed) spyro_mp_net_close_room();
+        s_hosting = 0;
+    } else if ((gameplay && !s_hosting) || (s_hosting && changed)) {
+        g_mp_api->log(g_self, OP_MOD_LOG_INFO, "%s",
+                      s_hosting ? "room settings changed: restarting the session" : "gameplay ready: opening the host session");
+        s_hosting = 1;
         spyro_mp_net_restart();
+    } else if (changed) {
+        spyro_mp_net_close_room();
     }
 }
 
@@ -733,11 +826,19 @@ int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
     void* view = NULL;
     s_sparx_array = api->guest_alloc(self, (SPYRO_MP_MAX_PLAYERS + 1u) * SPYRO_MP_SPARX, 8u, 0u, &view);
     if (!s_sparx_array) api->log(self, OP_MOD_LOG_WARN, "no guest memory for the remote Sparx; they are not drawn");
+    s_title_frame_data = api->guest_alloc(self, sizeof kTitleFrameRects + sizeof kTitleFrame, 4u, 0u, &view);
+    if (s_title_frame_data && view) {
+        memcpy(view, kTitleFrameRects, sizeof kTitleFrameRects);
+        memcpy((uint8_t*)view + sizeof kTitleFrameRects, kTitleFrame, sizeof kTitleFrame);
+    } else {
+        s_title_frame_data = 0;
+        api->log(self, OP_MOD_LOG_WARN, "no guest memory for the edited title frame");
+    }
     if (spyro_mp_save_init(self) != 0) return 11;
     if (spyro_mp_world_init(self) != 0) return 12;
     read_settings(0);
     /* Install the guest cards before the game's initial card probe. */
     spyro_mp_net_card_tick(0, -1);
-    spyro_mp_net_start();
+    if (!spyro_mp_net_is_host()) spyro_mp_net_start();
     return 0;
 }

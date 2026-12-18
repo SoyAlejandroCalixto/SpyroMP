@@ -8,7 +8,7 @@
  *   STATE   client->host  u32 seq, snapshot
  *   WORLD   host->client  u32 seq, u8 count, count x (u8 slot, snapshot)
  *   NAMES   host->client  u8 count, count x (u8 slot, name[16])
- *   BYE     either way
+ *   BYE     either way (host closes the game, client leaves)
  *   PUNCH   host->joiner  (empty; opens the host's NAT towards a joiner)
  *   MSG     either way    u8 from slot, u16 len, payload (game messages:
  *                         the host relays a client's MSG to everyone else)
@@ -19,8 +19,8 @@
  * until complete); the emulation thread installs it as a read-only image in
  * memory. The local card is restored only once the game has returned to the
  * title, so a change of room settings cannot re-enable saving remote progress.
- * A client that is silent for TIMEOUT seconds is dropped; a client that hears
- * nothing from the host for TIMEOUT seconds says hello again.
+ * A silent client is dropped. A client disconnected during gameplay must
+ * return to the title before reconnecting to a new host game.
  *
  * Rooms: with `room = <key>` in multiplayer.ini, players meet through the
  * room finder Worker (repository SpyroWorker) instead of an IP. The host
@@ -81,7 +81,7 @@ typedef int sock_t;
 namespace {
 
 constexpr uint32_t kMagic = 0x504D3253u;   /* "S2MP" */
-constexpr uint8_t kVersion = 7;  /* snapshots carry interaction state; room chat over MSG */
+constexpr uint8_t kVersion = 8;  /* guests honor a host closing its game */
 constexpr double kTimeout = 5.0;
 constexpr double kSendInterval = 1.0 / 30.0;
 constexpr int kWorldPerPacket = 4;         /* 4 entries fit in one 1043-byte WORLD datagram. */
@@ -109,11 +109,13 @@ struct Slot {
 
 std::mutex g_mu;
 std::atomic<bool> g_started{false};
+std::atomic<bool> g_guest_exit{false};
 Config g_cfg;
 SpyroMpSnapshot g_local{};
 bool g_local_valid = false;
 Slot g_slots[SPYRO_MP_MAX_PLAYERS];   /* host: everyone (0 = us); client: peers by slot */
 int g_my_slot = -1;
+sock_t g_host_socket = SOCK_BAD;    /* under g_mu, owned by host_loop */
 std::string g_status = "off";
 std::string g_room_status;   /* room finder state, shown before g_status */
 
@@ -515,17 +517,24 @@ bool ws_session(const std::string& token, int gen) {
         if (ses) WinHttpCloseHandle(ses);
         return false;
     }
+    bool current;
     {
         std::lock_guard<std::mutex> lk(g_mu);
-        g_room_status = "room \"" + g_cfg.room + "\" open";
+        current = g_gen == gen;
+        if (current) {
+            g_ws = ws;
+            g_room_status = "room \"" + g_cfg.room + "\" open";
+        }
+    }
+    if (!current) {
+        WinHttpWebSocketClose(ws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
+        WinHttpCloseHandle(ws);
+        WinHttpCloseHandle(con);
+        WinHttpCloseHandle(ses);
+        return false;
     }
     /* A ping a minute keeps NATs and proxies from closing the idle socket;
      * the Worker answers it without waking up. */
-    {
-        std::lock_guard<std::mutex> lk(g_mu);
-        g_ws = ws;
-    }
-    if (g_gen != gen) WinHttpWebSocketShutdown(ws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
     std::atomic<bool> alive{true};
     std::thread pinger([&] {
         for (int i = 0; alive; ++i) {
@@ -553,7 +562,7 @@ bool ws_session(const std::string& token, int gen) {
     alive = false;
     {
         std::lock_guard<std::mutex> lk(g_mu);
-        g_ws = nullptr;
+        if (g_ws == ws) g_ws = nullptr;
     }
     WinHttpWebSocketClose(ws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
     pinger.join();
@@ -580,6 +589,7 @@ void host_room_main(int gen) {
             token = json_get(r, "token");
             if (!token.empty()) last_token = token;
             std::lock_guard<std::mutex> lk(g_mu);
+            if (g_gen != gen) break;
             if (json_get(r, "error") == "room taken") {
                 /* Someone else hosts this key: say so and stop; the game still
                  * hosts by IP. Applying another key restarts this. */
@@ -597,13 +607,13 @@ void host_room_main(int gen) {
              * is unreachable. Register again. */
             token.clear();
             std::lock_guard<std::mutex> lk(g_mu);
-            g_room_status = "room server: no connection, retrying";
+            if (g_gen == gen) g_room_status = "room server: no connection, retrying";
         }
         nap(5, gen);
     }
     /* Restarted: take the room down so nobody is sent to it. */
-    if (!token.empty())
-        http("/close", "{\"key\":\"" + json_escape(g_cfg.room) + "\",\"token\":\"" + token + "\"}");
+    if (!last_token.empty())
+        http("/close", "{\"key\":\"" + json_escape(g_cfg.room) + "\",\"token\":\"" + last_token + "\"}");
 }
 
 /* Joiner: ask the Worker for the host. Fills address/port; false if none. */
@@ -631,6 +641,8 @@ void send_to(sock_t s, const Buf& b, const sockaddr_storage& a, socklen_t len) {
 void host_loop(sock_t s, int gen) {
     {
         std::lock_guard<std::mutex> lk(g_mu);
+        if (g_gen != gen) return;
+        g_host_socket = s;
         g_slots[0].used = true;
         std::snprintf(g_slots[0].peer.name, SPYRO_MP_NAME_LEN, "%s", g_cfg.name.c_str());
         g_my_slot = 0;
@@ -650,10 +662,12 @@ void host_loop(sock_t s, int gen) {
                 if (ver != kVersion && type != HELLO) continue;
                 double t = now_s();
                 std::lock_guard<std::mutex> lk(g_mu);
+                if (g_gen != gen) break;
                 int idx = -1;
                 for (int i = 1; i < SPYRO_MP_MAX_PLAYERS; ++i)
                     if (g_slots[i].used && same_addr(g_slots[i].addr, from)) idx = i;
                 if (type == HELLO) {
+                    if (!g_local_valid || g_local.game_state == 9 || g_local.game_state == 0x0B) continue;
                     Buf b;
                     if (ver != kVersion) { b.head(REJECT); b.u8(2); send_to(s, b, from, flen); continue; }
                     if (idx < 0) {
@@ -718,6 +732,7 @@ void host_loop(sock_t s, int gen) {
         double t = now_s();
         {   /* our own game messages, to every client */
             std::lock_guard<std::mutex> lk(g_mu);
+            if (g_gen != gen) break;
             pump_chat(t);
             while (!g_out.empty()) {
                 const Msg& m = g_out.front();
@@ -740,6 +755,7 @@ void host_loop(sock_t s, int gen) {
         if (t < next_send) continue;
         next_send = t + kSendInterval;
         std::lock_guard<std::mutex> lk(g_mu);
+        if (g_gen != gen) break;
         if (g_local_valid) {
             push_snapshot(g_slots[0].peer, g_local, t, !g_slots[0].has_state);
             g_slots[0].has_state = true;
@@ -781,6 +797,22 @@ void host_loop(sock_t s, int gen) {
         std::snprintf(st, sizeof(st), "host :%d  %d/%d players", g_cfg.port, players, g_cfg.max_players);
         g_status = st;
     }
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (g_host_socket == s) g_host_socket = SOCK_BAD;
+}
+
+/* Under g_mu. Drop queued world updates before the emulation thread exits.
+ * A client waiting at the title can reconnect without a game transition. */
+void disconnect_guest(const char* status) {
+    g_guest_exit = (g_local_valid && g_local.level && g_local.game_state != 0x0B)
+                   || g_card_state >= 2;
+    g_my_slot = -1;
+    for (auto& sl : g_slots) sl = Slot{};
+    g_card_state = 0;
+    reset_chat();
+    g_in.clear();
+    g_out.clear();
+    g_status = status;
 }
 
 void client_loop(sock_t s, const sockaddr_storage& host, socklen_t hlen, int gen) {
@@ -801,7 +833,13 @@ void client_loop(sock_t s, const sockaddr_storage& host, socklen_t hlen, int gen
                 double t = now_s();
                 last_heard = t;
                 std::lock_guard<std::mutex> lk(g_mu);
-                if (type == WELCOME && r.ok(2)) {
+                if (g_gen != gen) break;
+                if (type == BYE && joined) {
+                    joined = false;
+                    disconnect_guest("the host closed the game");
+                } else if (g_guest_exit) {
+                    continue;
+                } else if (type == WELCOME && r.ok(2)) {
                     const int slot = r.u8();
                     int maxp = r.u8();
                     if (slot < 1 || slot >= SPYRO_MP_MAX_PLAYERS) continue;
@@ -875,13 +913,10 @@ void client_loop(sock_t s, const sockaddr_storage& host, socklen_t hlen, int gen
         if (joined && t - last_heard > kTimeout) {
             joined = false;
             std::lock_guard<std::mutex> lk(g_mu);
-            for (auto& sl : g_slots) sl.used = false;
-            g_status = "lost the host, retrying";
-            g_my_slot = -1;
-            reset_chat();
-            g_out.clear();
+            if (g_gen != gen) break;
+            disconnect_guest("lost the host");
         }
-        if (!joined && t >= next_hello) {
+        if (!joined && !g_guest_exit && t >= next_hello) {
             next_hello = t + 1.0;
             Buf b; b.head(HELLO);
             char nm[SPYRO_MP_NAME_LEN] = {};
@@ -1022,24 +1057,44 @@ extern "C" void spyro_mp_net_configure(const char* mode, const char* name, const
     g_given_set = true;
 }
 
-/* End the session (closing its room) and wait, up to 3 s, for its threads.
- * The card is handed back by the next spyro_mp_net_card_tick(). */
-extern "C" void spyro_mp_net_stop(void) {
-    ++g_gen;
-    {
-        std::lock_guard<std::mutex> lk(g_mu);
-#ifdef _WIN32
-        if (g_ws) WinHttpWebSocketShutdown(g_ws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
-#endif
-        for (auto& sl : g_slots) sl = Slot{};
-        g_my_slot = -1;
-        g_card_state = 0;
-        g_card_exported = -1e9;
-        g_card_wanted = false;
-        g_punch.clear();
-        g_room_status.clear();
-        g_status = "off";
+static int close_transport(const char* status) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (g_host_socket != SOCK_BAD) {
+        Buf bye;
+        bye.head(BYE);
+        for (int i = 1; i < SPYRO_MP_MAX_PLAYERS; ++i) {
+            const Slot& slot = g_slots[i];
+            if (slot.used) send_to(g_host_socket, bye, slot.addr, slot.addr_len);
+        }
     }
+    const int gen = ++g_gen;
+#ifdef _WIN32
+    if (g_ws) WinHttpWebSocketShutdown(g_ws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
+#endif
+    for (auto& sl : g_slots) sl = Slot{};
+    g_my_slot = -1;
+    g_local_valid = false;
+    g_card_state = 0;
+    g_card_exported = -1e9;
+    g_card_offer = false;
+    g_card_wanted = false;
+    g_punch.clear();
+    g_room_status.clear();
+    reset_chat();
+    g_in.clear();
+    g_out.clear();
+    g_guest_exit = false;
+    g_status = status;
+    return gen;
+}
+
+extern "C" void spyro_mp_net_close_room(void) {
+    close_transport("off");
+}
+
+/* End the session and wait, up to 3 s, for its threads. */
+extern "C" void spyro_mp_net_stop(void) {
+    spyro_mp_net_close_room();
     for (int i = 0; i < 60 && g_threads > 0; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     g_started = false;
@@ -1050,30 +1105,13 @@ extern "C" void spyro_mp_net_stop(void) {
  * thread once the old threads are gone. */
 extern "C" void spyro_mp_net_restart(void) {
     g_started = true;
-    const int gen = ++g_gen;
-    {
-        std::lock_guard<std::mutex> lk(g_mu);
-#ifdef _WIN32
-        if (g_ws) WinHttpWebSocketShutdown(g_ws, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
-#endif
-        for (auto& sl : g_slots) sl = Slot{};
-        g_my_slot = -1;
-        g_card_state = 0;
-        g_card_exported = -1e9;
-        g_card_wanted = false;
-        g_punch.clear();
-        g_room_status.clear();
-        reset_chat();
-        g_out.clear();
-        g_status = "restarting";
-    }
+    const int gen = close_transport("restarting");
     std::thread([gen] {
         for (int i = 0; i < 100 && g_threads > 0; ++i)   /* HTTP calls time out within 5 s */
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        if (g_gen != gen) return;                         /* restarted again meanwhile */
-        Config c = load_config();
         std::lock_guard<std::mutex> lk(g_mu);
-        g_cfg = c;
+        if (g_gen != gen) return;
+        g_cfg = load_config();
         if (g_cfg.mode != "host" && g_cfg.mode != "join") { g_status = "off"; return; }
         g_status = "starting";
         std::thread(net_main, gen).detach();
@@ -1084,6 +1122,7 @@ extern "C" void spyro_mp_net_publish(const SpyroMpSnapshot* snap) {
     std::lock_guard<std::mutex> lk(g_mu);
     g_local = *snap;
     g_local_valid = true;
+    if (snap->game_state == 0x0B) g_guest_exit = false;
 }
 
 extern "C" int spyro_mp_net_peers(SpyroMpPeer* out, int max) {
@@ -1179,6 +1218,15 @@ static bool g_guest_card_bound;
 extern "C" int spyro_mp_net_is_join(void) {
     const char* mode = std::getenv("SPYRO_MP_MODE");
     return mode ? std::strcmp(mode, "join") == 0 : g_given.mode == "join";
+}
+
+extern "C" int spyro_mp_net_is_host(void) {
+    const char* mode = std::getenv("SPYRO_MP_MODE");
+    return mode ? std::strcmp(mode, "host") == 0 : g_given.mode == "host";
+}
+
+extern "C" int spyro_mp_net_guest_exit_requested(void) {
+    return g_guest_exit;
 }
 
 extern "C" int spyro_mp_net_guest_card(void) {

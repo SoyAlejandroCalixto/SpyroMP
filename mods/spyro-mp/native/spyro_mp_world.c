@@ -84,7 +84,16 @@
 #include <string.h>
 
 #define W_STATE_ADDR  0x800681C8u  /* game state, 0 = gameplay */
+#define W_DEMO_ADDR   0x80067024u
 #define W_LEVEL_ADDR  0x80066F90u  /* current level id */
+#define W_COLOSSUS    13u
+#define W_YETI_TYPE   0x11Au
+#define W_YETI_DEFEATED 0x80066F44u
+#define W_YETI_TERRAIN 2u
+#define W_COLOSSUS_MONK 0x10Fu
+#define W_HOCKEY_OPPONENT 0x113u
+#define W_HOCKEY_GOALIE 0x117u
+#define W_HOCKEY_PUCK  0x153u
 #define W_HURRICOS    21u
 #define W_DIODE_TYPE  0x38u
 #define W_DIODE_PHASE 0x44u   /* word in the AI block */
@@ -93,6 +102,9 @@
 #define W_WATER_SWITCH 0x141u
 #define W_SUBMARINE 0xA0u
 #define W_SUBMARINE_MONEYBAGS 0x149u
+#define W_HUNTER_MANTA 0xACu
+#define W_MANTA_HUNTER 0x14Eu
+#define W_MANTA_TARGET 0x152u
 #define W_MOVE_VOLUME 0x8003C310u
 #define W_ENABLE_VOLUME 0x800238DCu
 #define W_VOLUME_GROUPS 0x800670D4u
@@ -105,7 +117,7 @@
 #define W_AQUARIA_FINAL_FLOOD 4u
 #define W_AQUARIA_FLOOD_CEILING 32768
 #define W_AQUARIA_SWITCH_MASK 0x07u
-#define W_AQUARIA_STATE_BYTES 8
+#define W_LEVEL_EVENT_BYTES 8
 #define W_GROUND_PROBE 0x8003EE84u
 #define W_SWIM_PROBE_RETURN 0x8002D07Cu
 #define W_PROBE_RESULTS 0x8006AB70u
@@ -167,6 +179,8 @@ static unsigned s_applied_at[W_MAX_MOBYS];   /* s_frame of the last update appli
 static CPUState* s_cpu;                    /* this tick's, for game calls */
 static uint32_t s_volume_offset;           /* guest Vec3 passed to the volume mover */
 static uint8_t s_water_finished, s_water_applied;
+static uint8_t s_yeti_finished;
+static uint8_t s_local_actor[W_MAX_MOBYS];
 static uint32_t s_water_level_tick;
 static uint32_t s_water_surface_ai[2];
 static void on_water_probe(CPUState* cpu);
@@ -202,6 +216,16 @@ static uint16_t rd16(uint32_t a);
 /* A new level (or a reloaded one): count the mobys and size their blocks. */
 #define W_ARRAY_END  0x800670BCu  /* end of the level's fixed moby array */
 
+/* Some scripts control the local Spyro through several level actors. Keep
+ * their initial links before any live updates or native script transitions. */
+static void mark_local_links(int i, uint32_t ai, uint32_t first, uint32_t last) {
+    s_local_actor[i] = 1;
+    for (uint32_t off = first; off <= last; off += 4) {
+        const uint32_t linked = psx_mod_read_word(ai + off);
+        if (linked < (uint32_t)s_count) s_local_actor[linked] = 1;
+    }
+}
+
 static void scan(uint32_t base, uint16_t level) {
     static uint32_t ptrs[W_MAX_MOBYS];
     s_base = base;
@@ -210,6 +234,7 @@ static void scan(uint32_t base, uint16_t level) {
     s_water_applied = 0;
     s_water_level_tick = 0;
     memset(s_water_surface_ai, 0, sizeof s_water_surface_ai);
+    memset(s_local_actor, 0, sizeof s_local_actor);
     /* Only the fixed array: the mobys spawned after it (gems out of a
      * basket, ...) are not at the same index on every instance, and a count
      * that took some of them in differed between players, so every level
@@ -249,6 +274,14 @@ static void scan(uint32_t base, uint16_t level) {
         }
         s_ai_len[i] = (uint16_t)(len & ~3u);
         s_ai_ptr[i] = p;
+        const uint32_t type = moby_type(m);
+        if (level == W_COLOSSUS && type == W_YETI_TYPE && len >= 0x30)
+            mark_local_links(i, p, 0x24, 0x2C);
+        if (level == W_COLOSSUS && type == W_COLOSSUS_MONK && len >= 0x68 &&
+            psx_mod_read_byte(p) == 5)
+            mark_local_links(i, p, 0x5C, 0x64);
+        if (level == W_AQUARIA && type == W_HUNTER_MANTA && len >= 0x18)
+            mark_local_links(i, p, 0x14, 0x14);
         /* gems: only changes from here on (no first send, no resends) */
         s_sent_hash[i] = moby_type(base + (uint32_t)i * W_MOBY) == 1 ? hash_object(base + (uint32_t)i * W_MOBY, 0) : 0;
         s_sent_age[i] = 0;
@@ -278,6 +311,11 @@ static void scan(uint32_t base, uint16_t level) {
         const uint32_t m = base + (uint32_t)s_setup * W_MOBY;
         if (psx_mod_read_byte(m + 0x48) == 0xFF) break;
         s_setup_type[s_setup] = (uint16_t)moby_type(m);
+        /* The hockey goalie and opponent each spawn a setup copy. */
+        const uint8_t parent = psx_mod_read_byte(m + 0x3A);
+        if (level == W_COLOSSUS && parent < s_count &&
+            (s_setup_type[s_setup] == W_HOCKEY_GOALIE || s_setup_type[s_setup] == W_HOCKEY_OPPONENT))
+            s_local_actor[s_setup] = s_local_actor[parent];
         s_ai_len[s_setup] = 0;   /* their AI blocks have no known size: moby bytes only */
         s_ai_ptr[s_setup] = psx_mod_read_word(m);
         s_sent_hash[s_setup] = 0;
@@ -312,16 +350,14 @@ static int tracked(int i) {
 
 static uint32_t moby_type(uint32_t moby) { return psx_mod_read_word(moby + 0x34) >> 16; }   /* u16 at +0x36 */
 
-/* Moneybags moves the local Spyro during the trip and links both copies of
- * the submarine. His purchase flag still travels in the progress summary. */
-static int aquaria_local_type(uint32_t type) {
+/* These scripts drive local camera or player state. Their shared effects
+ * travel through the level event or purchase summaries. */
+static int local_script_actor(int i, uint32_t type) {
+    if (s_local_actor[i]) return 1;
+    if (s_level == W_COLOSSUS) return type == W_YETI_TYPE || type == W_HOCKEY_PUCK;
     return s_level == W_AQUARIA && (type == W_WATER_SWITCH || type == W_SUBMARINE ||
-        type == W_SUBMARINE_MONEYBAGS);
-}
-
-static int skipped_type(uint32_t moby) {
-    const uint32_t t = moby_type(moby);
-    return t == 200 || t == 0x78 || aquaria_local_type(t);
+        type == W_SUBMARINE_MONEYBAGS || type == W_HUNTER_MANTA || type == W_MANTA_HUNTER ||
+        type == W_MANTA_TARGET);
 }
 
 /* Gems (type 1) spin and sparkle all the time: words 0x20..0x30 and
@@ -367,6 +403,9 @@ static void put32(uint8_t* b, int* n, uint32_t v) { memcpy(b + *n, &v, 4); *n +=
 #define W_BUCKETS    0x80067174u
 #define W_COLLECTED  0x80067190u  /* collected bits of the level, one per moby index */
 #define W_COLLECT_SUM 0x80066FB0u /* += byte +0x53 & 0x7F per collected moby */
+#define W_POWERUP_KILLS 0x80066EFCu  /* local spirits collected, used by gate scripts */
+#define W_CLOUD_TEMPLES 52u
+#define W_CLOUD_GATE_OVERRIDE 30u   /* native demo setup at 0x80074660 */
 static int despawned(uint32_t m) { return psx_mod_read_byte(m + 0x48) == W_DESPAWNED; }
 
 /* Takes moby m out of bucket list b (head [W_BUCKETS] + 4b, next at +4). */
@@ -410,7 +449,7 @@ static void despawn_spawned(uint32_t m) {
 
 static void despawn_local(int i) {
     const uint32_t m = s_base + (uint32_t)i * W_MOBY;
-    if (aquaria_local_type(moby_type(m))) return;
+    if (local_script_actor(i, moby_type(m))) return;
     if (i >= s_count) {
         if (!tracked(i) || gone_byte(m) || !s_cpu) return;
         despawn_spawned(m);
@@ -433,7 +472,7 @@ static void announce_despawns(void) {
     for (int i = 0; i < s_setup && n < 64; ++i) {
         const uint32_t m = s_base + (uint32_t)i * W_MOBY;
         const uint32_t type = moby_type(m);
-        if (s_desp_done[i] || type == 1 || aquaria_local_type(type) || !despawned_i(i)) continue;
+        if (s_desp_done[i] || type == 1 || local_script_actor(i, type) || !despawned_i(i)) continue;
         if (i >= s_count && (moby_type(m) != s_setup_type[i] || s_setup_type[i] == 0x78)) continue;
         const uint16_t idx = (uint16_t)i;
         memcpy(msg + 8 + 2 * n++, &idx, 2);
@@ -680,6 +719,13 @@ static int water_anim(uint32_t id) {
     return s_level == W_AQUARIA && ((id >= 1u && id <= 5u) || (id >= 8u && id <= 13u));
 }
 
+static int local_terrain_anim(uint32_t id) {
+    /* The initial drop plays on both clients. A completed room also calls
+     * TerrainAnimFlags before setting frame 38, so ignore that effect. */
+    return water_anim(id) || (s_level == W_COLOSSUS && id == W_YETI_TERRAIN &&
+        psx_mod_read_byte(W_YETI_DEFEATED) == 1);
+}
+
 uint32_t spyro_mp_world_anim_flags(uint32_t id) {
     uint32_t h = 0;
     for (uint32_t l = 0; l < 7; ++l) {
@@ -697,7 +743,7 @@ void spyro_mp_world_anim_changed(uint32_t id, uint32_t and_mask, uint32_t or_bit
     if (s_anim_remote || !s_base || spyro_mp_net_my_slot() < 0 || psx_mod_read_word(W_STATE_ADDR) != 0 ||
         psx_mod_read_word(W_LEVEL_TICK) < W_ANIM_QUIET)
         return;
-    if (water_anim(id)) return;
+    if (local_terrain_anim(id)) return;
     uint8_t m[10] = { 'A', (uint8_t)id };
     memcpy(m + 2, &s_level, 2);
     memcpy(m + 4, &s_base, 4);
@@ -986,9 +1032,20 @@ static void sync_underwater(CPUState* cpu, const Player* me, uint8_t remote_fill
     *cpu = original;
 }
 
-static void send_water_progress(void) {
-    if (s_level != W_AQUARIA || !s_water_finished) return;
-    uint8_t msg[W_AQUARIA_STATE_BYTES] = { 'U', s_water_finished };
+/* The Yeti's idle script checks the defeated flag before its local room
+ * trigger. It restores the rock, terrain and actors via the native branch
+ * at 0x80081CA4 without requesting a camera or moving the local Spyro. */
+static void sync_yeti_progress(void) {
+    if (s_level != W_COLOSSUS) return;
+    if (psx_mod_read_byte(W_YETI_DEFEATED) == 1) s_yeti_finished = 1;
+    else if (s_yeti_finished) psx_mod_write_byte(W_YETI_DEFEATED, 1);
+}
+
+static void send_level_events(void) {
+    const uint8_t completed = s_level == W_AQUARIA ? s_water_finished
+        : s_level == W_COLOSSUS ? s_yeti_finished : 0;
+    if (!completed) return;
+    uint8_t msg[W_LEVEL_EVENT_BYTES] = { 'U', completed };
     memcpy(msg + 2, &s_level, 2);
     memcpy(msg + 4, &s_base, 4);
     spyro_mp_net_send_msg(msg, sizeof msg);
@@ -1102,7 +1159,7 @@ static void send_summary(void) {
         const uint32_t m = s_base + (uint32_t)i * W_MOBY;
         const uint32_t type = moby_type(m);
         if (type == 1 && (s_gem_done[i] || gem_picked(m))) msg[10 + (i >> 3)] |= (uint8_t)(1u << (i & 7));
-        else if (type != 1 && !aquaria_local_type(type) && despawned(m))
+        else if (type != 1 && !local_script_actor(i, type) && despawned(m))
             msg[10 + bytes + (i >> 3)] |= (uint8_t)(1u << (i & 7));
     }
     if (spyro_mp_net_send_msg(msg, 10 + 2 * bytes)) ++s_sum_sent;
@@ -1227,7 +1284,9 @@ static void send_owned(const Player* me, const Player* others, int n_others) {
     int len = 0, count = 0;
     for (int i = 0; i < s_setup; ++i) {
         const uint32_t m = s_base + (uint32_t)i * W_MOBY;
-        if (skipped_type(m) || moby_type(m) == 1 || gone_byte(m) || !tracked(i)) continue;
+        const uint32_t type = moby_type(m);
+        if (type == 1 || type == 200 || type == 0x78 || local_script_actor(i, type) ||
+            gone_byte(m) || !tracked(i)) continue;
         const uint32_t p = psx_mod_read_word(m);
         const int gone = i < s_count && !in_ram(p);
         const int32_t x = rd(m + 0x0C), y = rd(m + 0x10), z = rd(m + 0x14);
@@ -1272,13 +1331,15 @@ static int test_mode(void) {
 }
 
 static void apply(const uint8_t* msg, int len, int from, const Player* me, const Player* others, int n_others) {
-    if (len == W_AQUARIA_STATE_BYTES && msg[0] == 'U') {
+    if (len == W_LEVEL_EVENT_BYTES && msg[0] == 'U') {
         uint16_t level;
         uint32_t base;
         memcpy(&level, msg + 2, 2);
         memcpy(&base, msg + 4, 4);
-        if (level == W_AQUARIA && level == s_level && base == s_base)
-            s_water_finished |= msg[1] & W_AQUARIA_SWITCH_MASK;
+        if (level == s_level && base == s_base) {
+            if (level == W_AQUARIA) s_water_finished |= msg[1] & W_AQUARIA_SWITCH_MASK;
+            if (level == W_COLOSSUS) s_yeti_finished |= msg[1] & 1u;
+        }
         return;
     }
     if (len == W_DROP_LEN && msg[0] == 'J') {
@@ -1293,7 +1354,7 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
     if (len == 12 && msg[0] == 'A') {
         uint16_t level, serial; uint32_t base;
         memcpy(&level, msg + 2, 2); memcpy(&base, msg + 4, 4); memcpy(&serial, msg + 10, 2);
-        if (level != s_level || base != s_base || water_anim(msg[1]) || dyn_seen(from, serial)) return;
+        if (level != s_level || base != s_base || local_terrain_anim(msg[1]) || dyn_seen(from, serial)) return;
         run_anim(msg);
         return;
     }
@@ -1375,7 +1436,7 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         if (idx >= s_setup || !tracked(idx)) continue;
         const uint32_t m = s_base + (uint32_t)idx * W_MOBY;
         const uint32_t type = moby_type(m);
-        if (aquaria_local_type(type)) continue;
+        if (local_script_actor(idx, type)) continue;
         if (gone_byte(m) || src[0x48] >= 0xFDu) continue;   /* 'D' does those */
         if ((uint32_t)(src[0x36] | src[0x37] << 8) != type) continue;   /* not the same object */
         const uint32_t p = psx_mod_read_word(m);
@@ -1434,6 +1495,17 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
 static void debug_log(void);
 static volatile int s_test_gem;
 
+void spyro_mp_world_reset(void) {
+    s_base = 0;
+    s_test_gem = 0;
+    s_water_finished = 0;
+    s_yeti_finished = 0;
+    memset(s_pay_live, 0, sizeof s_pay_live);
+    memset(s_dyn, 0, sizeof s_dyn);
+    memset(s_dyn_seen_n, 0, sizeof s_dyn_seen_n);
+    memset(s_dyn_seen_at, 0, sizeof s_dyn_seen_at);
+}
+
 static void world_vblank(CPUState* cpu) {
     static uint8_t buf[SPYRO_MP_MSG_MAX];
     ++s_frame;
@@ -1451,18 +1523,20 @@ static void world_vblank(CPUState* cpu) {
     /* A death can reload Aquaria at the same addresses. The progress lives
      * for the whole visit, while the applied projection belongs to one load. */
     if (my_slot < 0 || (level && level != W_AQUARIA)) s_water_finished = 0;
+    if (my_slot < 0 || (level && level != W_COLOSSUS)) s_yeti_finished = 0;
     int from, len;
-    if (my_slot < 0 || state != 0 || !level || !in_ram(base)) {
+    const int demo = psx_mod_read_word(W_DEMO_ADDR) != 0;
+    if (my_slot < 0 || demo || state != 0 || !level || !in_ram(base)) {
         /* Paused or talking in the same level: gems picked up meanwhile by
          * the others still count (only the counters are written). */
-        const int same = my_slot >= 0 && level && s_base && base == s_base && level == s_level;
+        const int same = my_slot >= 0 && !demo && level && s_base && base == s_base && level == s_level;
         if (!same) s_base = 0;
         while ((len = spyro_mp_net_recv_msg(buf, sizeof(buf), &from)) > 0)
             if (same && (buf[0] == 'G' || buf[0] == 'H' || buf[0] == 'A' || buf[0] == 'J' || buf[0] == 'U'))
                 apply(buf, len, from, 0, 0, 0);
         if (same) {
             send_dyn_gems();
-            if ((state == 1 || state == 4) && s_frame % W_SUMMARY == 0) send_water_progress();
+            if ((state == 1 || state == 4) && s_frame % W_SUMMARY == 0) send_level_events();
         }
         return;
     }
@@ -1487,8 +1561,10 @@ static void world_vblank(CPUState* cpu) {
         apply(buf, len, from, &me, others, n_others);
     }
     const uint8_t water_before = s_water_finished;
+    const uint8_t yeti_before = s_yeti_finished;
     const uint8_t remote_fills = sync_water_progress(cpu);
-    if (n_others && s_water_finished != water_before) send_water_progress();
+    sync_yeti_progress();
+    if (n_others && (s_water_finished != water_before || s_yeti_finished != yeti_before)) send_level_events();
     sync_underwater(cpu, &me, remote_fills);
     run_pay_live(cpu);
     {   /* SPYRO_MP_TEST_PAY=<entry> (tests): pays that Moneybags entry 600 ticks into gameplay */
@@ -1520,7 +1596,7 @@ static void world_vblank(CPUState* cpu) {
     if (n > 0 && s_frame % W_BITS_EVERY == 30) send_bits();
     if (n_others && s_frame % W_SUMMARY == 0) {
         send_summary();
-        send_water_progress();
+        send_level_events();
     }
     if (n_others && s_frame % W_EVERY == 0) send_owned(&me, others, n_others);
 }
@@ -1587,6 +1663,34 @@ static int world_command(const char* args, char* reply, int cap) {
         while (*a && *a != ' ') ++a;
     }
     return 0;
+}
+
+/* Use the level total behind the HUD for powerup gates during gameplay.
+ * The native counter also receives local spirit pickups. Restore its
+ * original value plus any increments from this update so a spirit never
+ * adds to the shared total a second time on the next tick. */
+void spyro_mp_world_update_game(CPUState* cpu) {
+    const uint32_t level = psx_mod_read_word(W_LEVEL_ADDR);
+    const uint32_t tick = psx_mod_read_word(W_LEVEL_TICK);
+    if (!level || !tick || psx_mod_read_word(W_STATE_ADDR) != 0 ||
+        psx_mod_read_word(W_DEMO_ADDR) || spyro_mp_net_my_slot() < 0) {
+        g_mp_api->base(cpu);
+        return;
+    }
+    const uint32_t local = psx_mod_read_word(W_POWERUP_KILLS);
+    const uint32_t kills = psx_mod_read_word(W_COLLECT_SUM);
+    const uint32_t gate_kills = level == W_CLOUD_TEMPLES && local >= W_CLOUD_GATE_OVERRIDE &&
+        kills < W_CLOUD_GATE_OVERRIDE ? W_CLOUD_GATE_OVERRIDE : kills;
+    if (gate_kills == local) {
+        g_mp_api->base(cpu);
+        return;
+    }
+    psx_mod_write_word(W_POWERUP_KILLS, gate_kills);
+    g_mp_api->base(cpu);
+    const uint32_t updated = psx_mod_read_word(W_POWERUP_KILLS);
+    if (psx_mod_read_word(W_LEVEL_ADDR) == level &&
+        psx_mod_read_word(W_LEVEL_TICK) >= tick && updated >= gate_kills)
+        psx_mod_write_word(W_POWERUP_KILLS, local + (updated - gate_kills));
 }
 
 /* Called by spyro_mp.c: once a tick, and for a debug command. */

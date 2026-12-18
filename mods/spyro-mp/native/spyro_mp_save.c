@@ -13,6 +13,7 @@
 #define TITLE_OVERLAY       34u
 #define NATIVE_SAVE_MENU    0x80077E70u
 #define RESET_GAME          0x8007644Cu
+#define PERMANENT_SUPERFLAME 0x800698BBu
 #define ENCODE_EMPTY        0x800766A0u
 #define ENCODE_SAVE         0x8007677Cu
 #define DECODE_SAVE         0x800769BCu
@@ -177,6 +178,9 @@ int spyro_mp_save_load(CPUState* cpu, int slot) {
     } else if (complete) {
         game_call(cpu, DECODE_SAVE, s_guest_record);
         g_mp_api->log(s_mod, OP_MOD_LOG_INFO, "started a new game with 100%% completion");
+    } else {
+        /* The native reset leaves the previous game's permanent flame flag. */
+        psx_mod_write_byte(PERMANENT_SUPERFLAME, 0);
     }
     if (new_local) slot = complete ? SPYRO_MP_CARD_COMPLETE_GAME : SPYRO_MP_CARD_NEW_GAME;
     select_slot(slot);

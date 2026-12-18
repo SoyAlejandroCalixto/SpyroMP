@@ -14,8 +14,13 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   recompiled game code changes.
 - The owner handles in-game verification by default. For visual or gameplay
   requests, deliver the build and describe the change. Run brief automated
-  checks when they are easy and materially useful. Avoid gameplay navigation,
-  repeated inputs and screenshot sessions. Say which checks you ran.
+  checks when they are easy and materially useful. Avoid gameplay navigation
+  and repeated inputs. Say which checks you ran.
+- Start debugging with logs. If they lack the evidence needed, add targeted,
+  opt-in diagnostics so the behavior can be verified from logs in future runs.
+  Use read-only RAM inspection when useful. Never take screenshots of the
+  owner's running game unless they are strictly necessary to diagnose or
+  verify the issue and the evidence cannot be obtained through diagnostics.
 - Never send OS-level clicks or keystrokes to the game. Use only its
   in-process injection if a scripted check is warranted. The owner authorizes
   stopping open Spyro game processes when needed, including to unblock a

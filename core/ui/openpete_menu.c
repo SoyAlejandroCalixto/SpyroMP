@@ -932,7 +932,7 @@ static void ct_tick(void) {
  * the save-state keys (off unless turned on here: with the online mod they
  * also allow rewind, which can desync a session) and the dev overlay. */
 enum { AD_FREECAM, AD_STATES, AD_COMPLETE_GAME, AD_BACK, AD_COUNT };
-static const char* const AD_LABEL[AD_COUNT] = { "FREECAM", "SAVE STATES", "100 PERCENT START", "BACK" };
+static const char* const AD_LABEL[AD_COUNT] = { "FREECAM", "SAVE STATES", "100% SAVE", "BACK" };
 static const char* const AD_HINT[AD_COUNT] = {
     "FLY THE CAMERA FREELY", "KEYS 1 SAVE, 2 LOAD, 3 SLOT. FOR TESTING",
     "NEW GAMES START COMPLETE IN OFF OR HOST MODE", "BACK TO SETTINGS",

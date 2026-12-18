@@ -25,7 +25,7 @@ trap 'rm -rf "$OBJ"' EXIT
 INC=(-I "$SDK/games/spyro-2" -I "$SDK" -I "$HERE/native")
 FLAGS=(-O2 -g -Wall -fno-strict-aliasing -D_WIN32_WINNT=0x0601)
 
-"$CC"  "${FLAGS[@]}" "${INC[@]}" -c "$HERE/native/spyro_mp.c"       -o "$OBJ/spyro_mp.o"
+"$CC"  "${FLAGS[@]}" "${INC[@]}" -std=gnu23 -c "$HERE/native/spyro_mp.c" -o "$OBJ/spyro_mp.o"
 "$CC"  "${FLAGS[@]}" "${INC[@]}" -c "$HERE/native/spyro_mp_world.c" -o "$OBJ/spyro_mp_world.o"
 "$CC"  "${FLAGS[@]}" "${INC[@]}" -c "$HERE/native/spyro_mp_menu.c"  -o "$OBJ/spyro_mp_menu.o"
 "$CC"  "${FLAGS[@]}" "${INC[@]}" -c "$HERE/native/spyro_mp_save.c"     -o "$OBJ/spyro_mp_save.o"

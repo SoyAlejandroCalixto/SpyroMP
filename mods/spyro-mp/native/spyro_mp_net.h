@@ -65,6 +65,8 @@ void spyro_mp_net_configure(const char* mode, const char* name, const char* room
                             const char* address, int port, int max_players);
 /* End the session and wait (up to 3 s) for the network threads. */
 void spyro_mp_net_stop(void);
+/* Close the host transport and its room without blocking the game thread. */
+void spyro_mp_net_close_room(void);
 /* Stop the session (closing its room) and start again from multiplayer.ini;
  * returns at once. Used by the menu's Multiplayer page. */
 void spyro_mp_net_restart(void);
@@ -91,6 +93,8 @@ void spyro_mp_net_card_tick(int safe_to_restore, int host_file);
 #define SPYRO_MP_CARD_COMPLETE_GAME (-3)
 int spyro_mp_net_card_file(void);
 int spyro_mp_net_is_join(void);
+int spyro_mp_net_is_host(void);
+int spyro_mp_net_guest_exit_requested(void);
 int spyro_mp_net_guest_card(void);
 int spyro_mp_net_card_ready(void);
 void spyro_mp_net_request_card(void);

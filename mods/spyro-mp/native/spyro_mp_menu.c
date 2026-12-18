@@ -321,8 +321,21 @@ static void exit_level(CPUState* cpu) {
     cpu->v0 = v0; cpu->v1 = v1;
 }
 
+extern void spyro_mp_host_exit_game(void);
+
+static void exit_game(CPUState* cpu) {
+    s_view = V_CLOSED;
+    s_action = A_NONE;
+    spyro_mp_host_exit_game();
+    g_mp_api->call(cpu, G_QUIT_GAME);
+}
+
 void spyro_mp_menu_tick(CPUState* cpu) {
-    if (spyro_mp_save_busy()) {
+    const uint32_t state = psx_mod_read_word(G_STATE);
+    if (spyro_mp_net_is_join() && spyro_mp_net_guest_exit_requested() &&
+        (state == 0 || state == 1 || state == 4)) {
+        exit_game(cpu);
+    } else if (spyro_mp_save_busy()) {
         const int result = spyro_mp_save_tick();
         if (result != 0) s_view = result > 0 ? V_SAVED : V_SAVE_ERROR;
     } else if (s_action == A_SAVE) {
@@ -332,7 +345,7 @@ void spyro_mp_menu_tick(CPUState* cpu) {
         }
     } else if (s_action) {
         if (in_gameplay()) {
-            if (s_action == A_EXIT_GAME) g_mp_api->call(cpu, G_QUIT_GAME);
+            if (s_action == A_EXIT_GAME) exit_game(cpu);
             else if (s_action == A_EXIT_LEVEL) exit_level(cpu);
         }
         s_action = A_NONE;
@@ -762,9 +775,34 @@ void spyro_mp_menu_headings(const openpete_present_ctx_t* ctx) {
         g_mp_api->draw_text(ctx->aspect*.5f - .145f, .102f, .047f, 0xA09020u, "GUIDEBOOK");
 }
 
+extern int spyro_mp_title_prompt(float* y, float* cap, float icons[2]);
+
+static void draw_title_buttons(const ImGuiIO* io) {
+    float y, cap, icons[2];
+    const int count = spyro_mp_title_prompt(&y, &cap, icons);
+    if (!count) return;
+    ImDrawList* dl = ImGui_GetForegroundDrawList();
+    const float h = io->DisplaySize.y;
+    const float radius = cap * h * .37f;
+    const float stroke = fmaxf(1.0f, radius * .25f);
+    for (int i = 0; i < count; ++i) {
+        const ImVec2 p = { io->DisplaySize.x * .5f + icons[i] * h, (y + cap * .5f) * h };
+        if (count == 2 && i == 0) {
+            const ImU32 blue = IM_COL32(133, 171, 254, 255);
+            ImDrawList_AddLineEx(dl, (ImVec2){p.x - radius, p.y - radius},
+                                 (ImVec2){p.x + radius, p.y + radius}, blue, stroke);
+            ImDrawList_AddLineEx(dl, (ImVec2){p.x + radius, p.y - radius},
+                                 (ImVec2){p.x - radius, p.y + radius}, blue, stroke);
+        } else {
+            ImDrawList_AddCircleEx(dl, p, radius, IM_COL32(250, 121, 144, 255), 0, stroke);
+        }
+    }
+}
+
 static void ui_draw(const openpete_mod_ui_t* ui) {
     ImGuiIO* io = ImGui_GetIO();
     const float unit = io->DisplaySize.y / 18.0f;   /* one text line */
+    draw_title_buttons(io);
     draw_effects(io->DisplaySize.x, io->DisplaySize.y);
     draw_roster(io->DisplaySize.x, io->DisplaySize.y, unit);
     draw_chat(ui, io->DisplaySize.x, io->DisplaySize.y, unit);

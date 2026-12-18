@@ -17,8 +17,9 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   checks when they are easy and materially useful. Avoid gameplay navigation,
   repeated inputs and screenshot sessions. Say which checks you ran.
 - Never send OS-level clicks or keystrokes to the game. Use only its
-  in-process injection if a scripted check is warranted. Stop only processes
-  you started. Ask the owner to close the game if its open files block a build.
+  in-process injection if a scripted check is warranted. The owner authorizes
+  stopping open Spyro game processes when needed, including to unblock a
+  build. For other processes, stop only those you started.
 - Protect real memory cards and save data. Tests use an isolated copy or fresh
   cards, never the active cards. The owner runs sudo and handles passwords.
 - The executable boots straight into the game. Settings belong in the

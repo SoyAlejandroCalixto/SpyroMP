@@ -88,6 +88,7 @@ int spyro_mp_net_recv_msg(void* out, int cap, int* from_slot);
  * when leaving join mode at a safe point in the title sequence. */
 void spyro_mp_net_card_tick(int safe_to_restore, int host_file);
 #define SPYRO_MP_CARD_NEW_GAME (-2)
+#define SPYRO_MP_CARD_COMPLETE_GAME (-3)
 int spyro_mp_net_card_file(void);
 int spyro_mp_net_is_join(void);
 int spyro_mp_net_guest_card(void);

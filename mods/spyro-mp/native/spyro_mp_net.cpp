@@ -30,6 +30,9 @@
  * other in. Game data never goes through the Worker.
  */
 #include "spyro_mp_net.h"
+extern "C" {
+#include "spyro_mp_save.h"
+}
 
 extern "C" {
 /* Card access goes through the mod API, which is legal only in tick context
@@ -691,7 +694,8 @@ void host_loop(sock_t s, int gen) {
                     for (int k = 0; k < count && k < 64 && r.ok(2); ++k) {
                         int c = r.u16();
                         if (c >= kCardChunks) continue;
-                        const int file = g_card_file == SPYRO_MP_CARD_NEW_GAME ? 4 : g_card_file + 1;
+                        const int file = g_card_file == SPYRO_MP_CARD_NEW_GAME ? 4
+                                       : g_card_file == SPYRO_MP_CARD_COMPLETE_GAME ? 0 : g_card_file + 1;
                         Buf b; b.head(CARD); b.u16((uint16_t)c); b.u16((uint16_t)(kCardChunks | (file << 8)));
                         b.raw(g_card.data() + c * kCardChunk, kCardChunk);
                         send_to(s, b, from, flen);
@@ -1219,6 +1223,8 @@ extern "C" void spyro_mp_net_card_tick(int safe_to_restore, int host_file) {
             g_card_file = host_file;
             if (host_file == SPYRO_MP_CARD_NEW_GAME)
                 std::fill(g_card.begin(), g_card.end(), 0);
+            else if (host_file == SPYRO_MP_CARD_COMPLETE_GAME)
+                spyro_mp_save_complete_card(g_card.data());
             else if (spyro_mp_card_copy(g_card.data()) != 0) {
                 g_card_offer = false;
                 g_card_exported = -1e9;

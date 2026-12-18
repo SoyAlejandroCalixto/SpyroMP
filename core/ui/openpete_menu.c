@@ -931,22 +931,48 @@ static void ct_tick(void) {
  * Development and odd-job rows, kept off the main list: the free camera,
  * the save-state keys (off unless turned on here: with the online mod they
  * also allow rewind, which can desync a session) and the dev overlay. */
-enum { AD_FREECAM, AD_STATES, AD_BACK, AD_COUNT };
-static const char* const AD_LABEL[AD_COUNT] = { "FREECAM", "SAVE STATES", "BACK" };
+enum { AD_FREECAM, AD_STATES, AD_COMPLETE_GAME, AD_BACK, AD_COUNT };
+static const char* const AD_LABEL[AD_COUNT] = { "FREECAM", "SAVE STATES", "100 PERCENT START", "BACK" };
 static const char* const AD_HINT[AD_COUNT] = {
-    "FLY THE CAMERA FREELY", "KEYS 1 SAVE, 2 LOAD, 3 SLOT. FOR TESTING", "BACK TO SETTINGS",
+    "FLY THE CAMERA FREELY", "KEYS 1 SAVE, 2 LOAD, 3 SLOT. FOR TESTING",
+    "NEW GAMES START COMPLETE IN OFF OR HOST MODE", "BACK TO SETTINGS",
 };
+static const char AD_COMPLETE_KEY[] = "developer.complete_new_game";
+static int s_ad_complete_row = -1;
+
+static void ad_load(void) {
+    s_ad_complete_row = -1;
+    const int mi = room_mod_index();
+    if (mi < 0 || !openpete_mods_is_enabled(ROOM_MOD_ID)) return;
+    const int count = openpete_mods_cfg_row_count(mi);
+    for (int i = 0; i < count; ++i) {
+        openpete_mods_cfg_row_t row;
+        if (openpete_mods_cfg_row(mi, i, &row) && row.key && strcmp(row.key, AD_COMPLETE_KEY) == 0) {
+            s_ad_complete_row = i;
+            return;
+        }
+    }
+}
+
+static int ad_back_row(void) { return s_ad_complete_row >= 0 ? AD_BACK : AD_COMPLETE_GAME; }
+static int ad_row(int row) { return row == ad_back_row() ? AD_BACK : row; }
+
+static int ad_complete_enabled(void) {
+    openpete_mods_cfg_row_t row;
+    return s_ad_complete_row >= 0 && openpete_mods_cfg_row(room_mod_index(), s_ad_complete_row, &row) && row.ival;
+}
 
 static const char* ad_value(int row) {
-    switch (row) {
+    switch (ad_row(row)) {
     case AD_FREECAM: return on_off(s_freecam_idx);
     case AD_STATES:  return on_off(openpete_dev_state_keys_enabled());
+    case AD_COMPLETE_GAME: return on_off(ad_complete_enabled());
     default:         return "";
     }
 }
 
 static void ad_adjust(int step) {
-    switch (s_cursor) {
+    switch (ad_row(s_cursor)) {
     case AD_FREECAM:
         s_freecam_idx = wrap_idx(s_freecam_idx + step, 2);
         apply_row(ROW_FREECAM, step);
@@ -956,12 +982,20 @@ static void ad_adjust(int step) {
         openpete_dev_state_keys_set(!openpete_dev_state_keys_enabled());   /* host-control: exempt: session dev switch */
         openpete_osd_notify("host", "menu.states", 0, "SAVE STATES: %s", on_off(openpete_dev_state_keys_enabled()));
         break;
+    case AD_COMPLETE_GAME: {
+        const openpete_mods_cfg_edit_t edit = {
+            .key = AD_COMPLETE_KEY, .type = 'b', .ival = !ad_complete_enabled(),
+        };
+        if (openpete_mods_cfg_apply(room_mod_index(), 1, &edit) != 0)   /* host-control: exempt: mod config */
+            openpete_osd_notify("host", "menu.complete_game", 0, "COULD NOT SAVE SETTING");
+        break;
+    }
     default: break;
     }
 }
 
 static void ad_activate(void) {
-    switch (s_cursor) {
+    switch (ad_row(s_cursor)) {
     case AD_BACK:    openpete_menu_open_page(MENU_PAGE_SETTINGS); s_cursor = set_main_index(ROW_ADVANCED); break;
     default:         ad_adjust(+1); break;
     }
@@ -972,7 +1006,7 @@ static int page_rows(void) {
     switch (s_page) {
     case MENU_PAGE_ROOM:     return RR_COUNT;
     case MENU_PAGE_CONTROLS: return CT_COUNT;
-    case MENU_PAGE_ADVANCED: return AD_COUNT;
+    case MENU_PAGE_ADVANCED: return ad_back_row() + 1;
     default: { int n; (void)set_table(&n); return n; }
     }
 }
@@ -981,7 +1015,7 @@ static int page_back_row(void) {
     switch (s_page) {
     case MENU_PAGE_ROOM:     return RR_BACK;
     case MENU_PAGE_CONTROLS: return CT_BACK;
-    case MENU_PAGE_ADVANCED: return AD_BACK;
+    case MENU_PAGE_ADVANCED: return ad_back_row();
     default: { int n; (void)set_table(&n); return n - 1; }   /* EXIT or BACK, the last row */
     }
 }
@@ -1001,7 +1035,7 @@ static void log_page_state(const char* what) {
 static int row_action_only(int row) {
     if (s_page == MENU_PAGE_ROOM) return room_action_only(row);
     if (s_page == MENU_PAGE_CONTROLS) return 1;
-    if (s_page == MENU_PAGE_ADVANCED) return row == AD_BACK;
+    if (s_page == MENU_PAGE_ADVANCED) return row == ad_back_row();
     row = set_row(row);
     return row < 0 || row == ROW_DISPLAY || row == ROW_VISUAL || row == ROW_PREFS ||
            row == ROW_CONTROLS || row == ROW_ADVANCED || row == ROW_QUIT;
@@ -1280,6 +1314,7 @@ void openpete_menu_open_page(int page) {
               page == MENU_PAGE_VISUAL || page == MENU_PAGE_PREFS)
                  ? page : MENU_PAGE_SETTINGS;
     s_cursor = 0;
+    if (s_page == MENU_PAGE_ADVANCED) ad_load();
     openpete_menu_toggle();
 }
 
@@ -1293,7 +1328,7 @@ const char* openpete_menu_row_label(int row) {
         if (row == CT_BACK) return "BACK";
         return (row >= 0 && row < CT_BUTTONS) ? CT_ROW[row].label : "";
     }
-    if (s_page == MENU_PAGE_ADVANCED) return (row >= 0 && row < AD_COUNT) ? AD_LABEL[row] : "";
+    if (s_page == MENU_PAGE_ADVANCED) return (row >= 0 && row <= ad_back_row()) ? AD_LABEL[ad_row(row)] : "";
     row = set_row(row);
     if (row == -1) return "BACK";
     if (row == ROW_QUIT && s_quit_armed) return "REALLY EXIT?";
@@ -1312,7 +1347,7 @@ const char* openpete_menu_row_hint(int row) {
         if (row == CT_BACK) return "BACK TO SETTINGS";
         return "KEYBOARD / PAD. ENTER TO CHANGE";
     }
-    if (s_page == MENU_PAGE_ADVANCED) return (row >= 0 && row < AD_COUNT) ? AD_HINT[row] : "";
+    if (s_page == MENU_PAGE_ADVANCED) return (row >= 0 && row <= ad_back_row()) ? AD_HINT[ad_row(row)] : "";
     row = set_row(row);
     if (row == -1) return "BACK TO SETTINGS";
     if (row < 0 || row >= ROW_COUNT || !ROW_SURFACE[row].hint) return "";
@@ -1322,7 +1357,7 @@ const char* openpete_menu_row_hint(int row) {
 int openpete_menu_row_centered(int row) {
     if (s_page == MENU_PAGE_ROOM) return row == RR_APPLY || row == RR_BACK;
     if (s_page == MENU_PAGE_CONTROLS) return row == CT_RESET || row == CT_BACK;
-    if (s_page == MENU_PAGE_ADVANCED) return row == AD_BACK;
+    if (s_page == MENU_PAGE_ADVANCED) return row == ad_back_row();
     row = set_row(row);
     return row == -1 || row == ROW_VISUAL || row == ROW_PREFS || row == ROW_CONTROLS ||
            row == ROW_ADVANCED || row == ROW_QUIT;

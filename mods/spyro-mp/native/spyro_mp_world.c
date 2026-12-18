@@ -85,6 +85,39 @@
 
 #define W_STATE_ADDR  0x800681C8u  /* game state, 0 = gameplay */
 #define W_LEVEL_ADDR  0x80066F90u  /* current level id */
+#define W_HURRICOS    21u
+#define W_DIODE_TYPE  0x38u
+#define W_DIODE_PHASE 0x44u   /* word in the AI block */
+#define W_DIODE_PLACING 2u
+#define W_AQUARIA     22u
+#define W_WATER_SWITCH 0x141u
+#define W_SUBMARINE 0xA0u
+#define W_SUBMARINE_MONEYBAGS 0x149u
+#define W_MOVE_VOLUME 0x8003C310u
+#define W_ENABLE_VOLUME 0x800238DCu
+#define W_VOLUME_GROUPS 0x800670D4u
+#define W_VOLUME_COUNT  0x80067124u
+#define W_COLLISION_MESHES 0x800673D4u
+#define W_VOLUME_MAX 256u
+#define W_AQUARIA_FIRST_FILL 9u
+#define W_AQUARIA_SECOND_FILL 10u
+#define W_AQUARIA_THIRD_FILL 11u
+#define W_AQUARIA_FINAL_FLOOD 4u
+#define W_AQUARIA_FLOOD_CEILING 32768
+#define W_AQUARIA_SWITCH_MASK 0x07u
+#define W_AQUARIA_STATE_BYTES 8
+#define W_GROUND_PROBE 0x8003EE84u
+#define W_SWIM_PROBE_RETURN 0x8002D07Cu
+#define W_PROBE_RESULTS 0x8006AB70u
+#define W_PROBE_HIT_WATER 0x8006ABA4u
+#define W_SWIM_PROBE_EXTRA_HEIGHT (0x1000u - 0x264u)
+#define W_SWIM_PROBE_DEEP_EXTRA_HEIGHT (0x1C00u - 0x264u)
+#define W_AQUARIA_SWIM_ENTRY 0x8001F524u
+#define W_AQUARIA_SWIM_ENTRY_RETURN 0x8007BB14u
+#define W_WATER_ROOM_MARGIN 0x400
+#define W_SET_ACTION 0x800351D8u
+#define W_SWIM_UNDERWATER 0x29u
+#define W_SWIM_PURCHASE 0x80064682u
 #define W_SPYRO_ADDR  0x80069FF0u  /* Spyro x,y,z (s32) */
 #define W_MOBYS_PTR   0x80066F14u  /* pointer to the level's moby array */
 #define W_MOBY        0x58
@@ -132,6 +165,22 @@ static int s_setup;                       /* s_count .. s_setup: spawned at leve
 static uint16_t s_setup_type[W_MAX_MOBYS];
 static unsigned s_applied_at[W_MAX_MOBYS];   /* s_frame of the last update applied from another player */
 static CPUState* s_cpu;                    /* this tick's, for game calls */
+static uint32_t s_volume_offset;           /* guest Vec3 passed to the volume mover */
+static uint8_t s_water_finished, s_water_applied;
+static uint32_t s_water_level_tick;
+static uint32_t s_water_surface_ai[2];
+static void on_water_probe(CPUState* cpu);
+static void on_aquaria_swim_entry(CPUState* cpu);
+static int32_t aquaria_water_plane(void);
+
+int spyro_mp_world_init(openpete_mod_t* self) {
+    void* view = NULL;
+    s_volume_offset = g_mp_api->guest_alloc(self, 3 * sizeof(uint32_t), 4, 0, &view);
+    if (!s_volume_offset || !view) return -1;
+    memset(view, 0, 3 * sizeof(uint32_t));
+    if (g_mp_api->override_addr(self, W_GROUND_PROBE, on_water_probe) != 0) return -1;
+    return g_mp_api->override_addr(self, W_AQUARIA_SWIM_ENTRY, on_aquaria_swim_entry);
+}
 
 static FILE* s_test_log;
 static int test_mode_log(void) { return s_test_log != NULL; }
@@ -148,6 +197,7 @@ static int cmp_u32(const void* a, const void* b) {
 
 static uint32_t moby_type(uint32_t moby);
 static uint32_t hash_object(uint32_t moby, int ai_len);
+static uint16_t rd16(uint32_t a);
 
 /* A new level (or a reloaded one): count the mobys and size their blocks. */
 #define W_ARRAY_END  0x800670BCu  /* end of the level's fixed moby array */
@@ -157,6 +207,9 @@ static void scan(uint32_t base, uint16_t level) {
     s_base = base;
     s_level = level;
     s_count = 0;
+    s_water_applied = 0;
+    s_water_level_tick = 0;
+    memset(s_water_surface_ai, 0, sizeof s_water_surface_ai);
     /* Only the fixed array: the mobys spawned after it (gems out of a
      * basket, ...) are not at the same index on every instance, and a count
      * that took some of them in differed between players, so every level
@@ -259,9 +312,16 @@ static int tracked(int i) {
 
 static uint32_t moby_type(uint32_t moby) { return psx_mod_read_word(moby + 0x34) >> 16; }   /* u16 at +0x36 */
 
+/* Moneybags moves the local Spyro during the trip and links both copies of
+ * the submarine. His purchase flag still travels in the progress summary. */
+static int aquaria_local_type(uint32_t type) {
+    return s_level == W_AQUARIA && (type == W_WATER_SWITCH || type == W_SUBMARINE ||
+        type == W_SUBMARINE_MONEYBAGS);
+}
+
 static int skipped_type(uint32_t moby) {
     const uint32_t t = moby_type(moby);
-    return t == 200 || t == 0x78;
+    return t == 200 || t == 0x78 || aquaria_local_type(t);
 }
 
 /* Gems (type 1) spin and sparkle all the time: words 0x20..0x30 and
@@ -350,6 +410,7 @@ static void despawn_spawned(uint32_t m) {
 
 static void despawn_local(int i) {
     const uint32_t m = s_base + (uint32_t)i * W_MOBY;
+    if (aquaria_local_type(moby_type(m))) return;
     if (i >= s_count) {
         if (!tracked(i) || gone_byte(m) || !s_cpu) return;
         despawn_spawned(m);
@@ -371,7 +432,8 @@ static void announce_despawns(void) {
     int n = 0;
     for (int i = 0; i < s_setup && n < 64; ++i) {
         const uint32_t m = s_base + (uint32_t)i * W_MOBY;
-        if (s_desp_done[i] || moby_type(m) == 1 || !despawned_i(i)) continue;
+        const uint32_t type = moby_type(m);
+        if (s_desp_done[i] || type == 1 || aquaria_local_type(type) || !despawned_i(i)) continue;
         if (i >= s_count && (moby_type(m) != s_setup_type[i] || s_setup_type[i] == 0x78)) continue;
         const uint16_t idx = (uint16_t)i;
         memcpy(msg + 8 + 2 * n++, &idx, 2);
@@ -609,9 +671,14 @@ void spyro_mp_world_add_gem(uint32_t gem) {
 #define W_ANIM_LISTS  0x800681D4u
 #define W_LEVEL_TICK  0x80067008u
 #define W_ANIM_FN     0x8002365Cu
+#define W_ANIM_FRAME  0x80023710u
 #define W_ANIM_QUIET  30
 static int s_anim_remote;          /* our own call for a received 'A' */
 static unsigned s_anim_sent, s_anim_recv;
+
+static int water_anim(uint32_t id) {
+    return s_level == W_AQUARIA && ((id >= 1u && id <= 5u) || (id >= 8u && id <= 13u));
+}
 
 uint32_t spyro_mp_world_anim_flags(uint32_t id) {
     uint32_t h = 0;
@@ -630,6 +697,7 @@ void spyro_mp_world_anim_changed(uint32_t id, uint32_t and_mask, uint32_t or_bit
     if (s_anim_remote || !s_base || spyro_mp_net_my_slot() < 0 || psx_mod_read_word(W_STATE_ADDR) != 0 ||
         psx_mod_read_word(W_LEVEL_TICK) < W_ANIM_QUIET)
         return;
+    if (water_anim(id)) return;
     uint8_t m[10] = { 'A', (uint8_t)id };
     memcpy(m + 2, &s_level, 2);
     memcpy(m + 4, &s_base, 4);
@@ -637,6 +705,111 @@ void spyro_mp_world_anim_changed(uint32_t id, uint32_t and_mask, uint32_t or_bit
     m[9] = (uint8_t)or_bits;
     queue_rel(m);
     ++s_anim_sent;
+}
+
+static void restore_water_volumes(CPUState* cpu, uint32_t ai) {
+    const uint32_t groups = psx_mod_read_word(W_VOLUME_GROUPS);
+    const uint32_t count = psx_mod_read_word(W_VOLUME_COUNT);
+    if (!count || count > W_VOLUME_MAX || !in_ram(groups) || !in_ram(groups + 0x1Cu * count - 1u)) return;
+    for (unsigned j = 0; j < 4; ++j) {
+        const uint8_t volume = psx_mod_read_byte(ai + 0x05 + j);
+        if (volume == UINT8_MAX) continue;
+        const int32_t z = (int16_t)rd16(ai + 0x0C + 2 * j);
+        psx_mod_write_word(s_volume_offset + 8, (uint32_t)z);
+        cpu->a0 = volume;
+        cpu->a1 = s_volume_offset;
+        g_mp_api->call(cpu, W_MOVE_VOLUME);
+    }
+    for (unsigned j = 0; j < 4; ++j) {
+        const uint8_t group = psx_mod_read_byte(ai + 0x18 + j);
+        if (group == UINT8_MAX) continue;
+        for (unsigned k = 0; k < count; ++k) {
+            const uint32_t entry = groups + 0x1Cu * k;
+            if (rd16(entry + 2) != group) continue;
+            cpu->a0 = rd16(entry);
+            cpu->a1 = 1;
+            g_mp_api->call(cpu, W_ENABLE_VOLUME);
+        }
+    }
+}
+
+/* Aquaria uses two-frame collision animations. A repeated start toggles
+ * back to the old geometry. Choose the frame from the switches instead. */
+static int water_collision_frame(unsigned id, uint8_t completed) {
+    const int third = completed & W_AQUARIA_FINAL_FLOOD;
+    if (id == 1) return third ? 0 : (completed & 1u) ? 1 : -1;
+    if (id == 2) return third ? 0 : (completed & 2u) ? 1 : -1;
+    if (id >= 3 && id <= 5 && (completed & 2u)) return 1;
+    if ((id == 8 || id == 12) && third) return 1;
+    return -1;
+}
+
+static void sync_water_collision(uint8_t completed) {
+    const uint32_t table = W_ANIM_LISTS + 6u * 8u;
+    const uint32_t count = psx_mod_read_word(table), list = psx_mod_read_word(table + 4);
+    if (!count || count > 512 || !in_ram(list) || !in_ram(list + 4u * count - 1u)) return;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t entry = psx_mod_read_word(list + 4u * i);
+        if (!in_ram(entry) || !in_ram(entry + 3)) continue;
+        const int frame = water_collision_frame(psx_mod_read_byte(entry), completed);
+        if (frame < 0) continue;
+        const uint8_t flags = psx_mod_read_byte(entry + 1);
+        if ((flags & 2u) && psx_mod_read_byte(entry + 2) != frame)
+            psx_mod_write_byte(entry + 1, (uint8_t)(flags & 0xFCu));
+    }
+}
+
+/* A player already below the flooded surface can miss the stock downward
+ * swim probe. Search above its origin and keep the result only for water. */
+static void on_water_probe(CPUState* cpu) {
+    const uint32_t point = cpu->a0;
+    const int retry = cpu->ra == W_SWIM_PROBE_RETURN && s_base && s_level == W_AQUARIA &&
+                      s_water_applied && psx_mod_read_word(W_STATE_ADDR) == 0;
+    g_mp_api->base(cpu);
+    if (!retry || (cpu->v0 && psx_mod_read_word(W_PROBE_HIT_WATER))) return;
+
+    const CPUState original = *cpu;
+    uint32_t results[(W_PROBE_HIT_WATER - W_PROBE_RESULTS) / 4u + 1u];
+    for (unsigned i = 0; i < sizeof results / sizeof results[0]; ++i)
+        results[i] = psx_mod_read_word(W_PROBE_RESULTS + 4u * i);
+
+    const uint32_t z = psx_mod_read_word(point + 8);
+    const uint32_t extra_height = (s_water_applied & 6u)
+        ? W_SWIM_PROBE_DEEP_EXTRA_HEIGHT : W_SWIM_PROBE_EXTRA_HEIGHT;
+    psx_mod_write_word(point + 8, z + extra_height);
+    cpu->a0 = point;
+    cpu->a1 = extra_height;
+    g_mp_api->base(cpu);
+    const uint32_t surface = cpu->v0;
+    const int found_water = surface > z && psx_mod_read_word(W_PROBE_HIT_WATER);
+    psx_mod_write_word(point + 8, z);
+    *cpu = original;
+    if (found_water) {
+        cpu->v0 = surface;
+        return;
+    }
+    for (unsigned i = 0; i < sizeof results / sizeof results[0]; ++i)
+        psx_mod_write_word(W_PROBE_RESULTS + 4u * i, results[i]);
+
+    /* The original mesh leaves gaps at walkable edges of the flooded bay.
+     * Supply its water plane to this player probe so buoyancy works there. */
+    const int32_t plane = aquaria_water_plane();
+    if (plane) {
+        cpu->v0 = (uint32_t)plane;
+        psx_mod_write_word(W_PROBE_HIT_WATER, 4);
+    }
+}
+
+static void on_aquaria_swim_entry(CPUState* cpu) {
+    if (cpu->ra == W_AQUARIA_SWIM_ENTRY_RETURN && psx_mod_read_word(W_LEVEL_ADDR) == W_AQUARIA &&
+        spyro_mp_net_my_slot() >= 0) {
+        /* Finish the activator's native cutscene at their current position.
+         * The shared water physics handles the movement state afterwards. */
+        cpu->a0 = W_SPYRO_ADDR;
+        cpu->a1 = (uint32_t)psx_mod_read_byte(W_SPYRO_ADDR + 0x0E) << 4;
+        cpu->a3 = 0;
+    }
+    g_mp_api->base(cpu);
 }
 
 static void run_anim(const uint8_t* msg) {
@@ -651,6 +824,174 @@ static void run_anim(const uint8_t* msg) {
     s_anim_remote = 0;
     c->a0 = a0; c->a1 = a1; c->a2 = a2; c->a3 = a3; c->v0 = v0; c->v1 = v1;
     ++s_anim_recv;
+}
+
+static void restore_water_animation(CPUState* cpu, unsigned id, unsigned frame) {
+    cpu->a0 = id;
+    cpu->a1 = frame;
+    cpu->a2 = 0;
+    g_mp_api->call(cpu, W_ANIM_FRAME);
+    cpu->a0 = id;
+    cpu->a1 = 0xFC;
+    cpu->a2 = 0;
+    g_mp_api->call(cpu, W_ANIM_FN);
+}
+
+/* Rebuild the native switch pose, terrain playback and collision volumes
+ * from the same completed mask, including after a local level reload. */
+static uint8_t sync_water_progress(CPUState* cpu) {
+    if (s_level != W_AQUARIA) return 0;
+    const uint32_t tick = psx_mod_read_word(W_LEVEL_TICK);
+    if (tick < s_water_level_tick) s_water_applied = 0;
+    s_water_level_tick = tick;
+    if (tick < W_ANIM_QUIET) return 0;
+
+    uint32_t mobys[3] = {0}, scripts[3] = {0};
+    uint8_t ready = 0, remote_fills = 0;
+    int busy = 0;
+    for (int i = 0; i < s_count; ++i) {
+        const uint32_t m = s_base + (uint32_t)i * W_MOBY;
+        if (moby_type(m) != W_WATER_SWITCH) continue;
+        const uint32_t ai = s_ai_ptr[i];
+        if (!in_ram(ai) || !in_ram(ai + 0x27)) continue;
+        const unsigned anim = rd16(ai + 0x24);
+        if (anim < W_AQUARIA_FIRST_FILL || anim > W_AQUARIA_THIRD_FILL) continue;
+        const unsigned index = anim - W_AQUARIA_FIRST_FILL;
+        const uint8_t bit = (uint8_t)(1u << index);
+        const uint8_t state = psx_mod_read_byte(m + 0x48);
+        if (state == 2) s_water_finished |= bit;
+        if (state == 1) busy = 1;
+        if (!(s_water_finished & bit)) continue;
+        if (state == 0) {
+            s_water_applied &= (uint8_t)~bit;
+            remote_fills |= bit;
+        }
+        if (state > 2) continue;
+        ready |= bit;
+        mobys[index] = m;
+        scripts[index] = ai;
+        if (index < 2) s_water_surface_ai[index] = ai;
+    }
+    if (busy) return 0;
+    const uint8_t dirty = ready & (uint8_t)~s_water_applied;
+    if (dirty) {
+        const CPUState original = *cpu;
+        for (unsigned i = 0; i < 3; ++i) {
+            if (!scripts[i]) continue;
+            restore_water_volumes(cpu, scripts[i]);
+            if (!(dirty & (1u << i))) continue;
+            const uint32_t m = mobys[i];
+            /* The native exit starts each surface animation at frame 27.
+             * The first switch also moves a gate to its final frame 15. */
+            if (i == 0 && psx_mod_read_byte(scripts[i] + 1) == 13)
+                restore_water_animation(cpu, 13, 14);
+            restore_water_animation(cpu, W_AQUARIA_FIRST_FILL + i, 27);
+            psx_mod_write_byte(m + 0x3C, 1);
+            psx_mod_write_byte(m + 0x3D, 1);
+            psx_mod_write_byte(m + 0x3E, 0);
+            psx_mod_write_byte(m + 0x3F, 0);
+            psx_mod_write_byte(m + 0x40, 0);
+            psx_mod_write_byte(m + 0x48, 2);
+            psx_mod_write_byte(m + 0x49, 3);
+            psx_mod_write_byte(m + 0x4A, 0);
+        }
+        *cpu = original;
+        s_water_applied |= dirty;
+    }
+    if (ready) sync_water_collision(ready);
+    return remote_fills;
+}
+
+typedef struct {
+    int32_t min_x, max_x, min_y, max_y;
+} WaterFootprint;
+
+/* Follow the switch's collision footprints out from its swim entrance.
+ * The small margin covers seams and the edge of the yellow bridge. Some
+ * switches also change geometry in distant rooms. */
+static int in_water_room(uint32_t ai, int32_t x, int32_t y, const Player* me) {
+    const uint32_t groups = psx_mod_read_word(W_VOLUME_GROUPS);
+    const uint32_t count = psx_mod_read_word(W_VOLUME_COUNT);
+    const uint32_t meshes = psx_mod_read_word(W_COLLISION_MESHES);
+    if (!count || count > W_VOLUME_MAX || !in_ram(groups) ||
+        !in_ram(groups + 0x1Cu * count - 1u) || !in_ram(meshes)) return 0;
+
+    uint8_t linked[256] = {0};
+    for (unsigned j = 0; j < 4; ++j) {
+        linked[psx_mod_read_byte(ai + 0x18 + j)] = 1;
+        if ((int16_t)rd16(ai + 0x0C + 2 * j) > 0)
+            linked[psx_mod_read_byte(ai + 0x05 + j)] = 1;
+    }
+    linked[UINT8_MAX] = 0;
+
+    WaterFootprint room[W_VOLUME_MAX + 1] = { { x, x, y, y } };
+    unsigned size = 1;
+    for (unsigned i = 0; i < count; ++i) {
+        const uint32_t entry = groups + 0x1Cu * i;
+        const unsigned group = rd16(entry + 2), id = rd16(entry);
+        if (group >= sizeof linked || !linked[group] || id >= W_VOLUME_MAX ||
+            !in_ram(meshes + 4u * id + 3u)) continue;
+        const uint32_t mesh = psx_mod_read_word(meshes + 4u * id);
+        if (!in_ram(mesh) || !in_ram(mesh + 0x0Bu)) continue;
+        room[size++] = (WaterFootprint){
+            (int16_t)rd16(mesh + 0x0A) * 16 - W_WATER_ROOM_MARGIN,
+            (int16_t)rd16(mesh + 0x02) * 16 + W_WATER_ROOM_MARGIN,
+            (int16_t)rd16(mesh + 0x08) * 16 - W_WATER_ROOM_MARGIN,
+            (int16_t)rd16(mesh) * 16 + W_WATER_ROOM_MARGIN,
+        };
+    }
+    /* The prefix of the array is the connected component discovered so far. */
+    unsigned connected = 1;
+    for (unsigned i = 0; i < connected; ++i) {
+        if (me->x >= room[i].min_x && me->x <= room[i].max_x &&
+            me->y >= room[i].min_y && me->y <= room[i].max_y) return 1;
+        for (unsigned j = connected; j < size; ++j) {
+            if (room[i].min_x > room[j].max_x || room[i].max_x < room[j].min_x ||
+                room[i].min_y > room[j].max_y || room[i].max_y < room[j].min_y) continue;
+            const WaterFootprint adjoining = room[j];
+            room[j] = room[connected];
+            room[connected++] = adjoining;
+        }
+    }
+    return 0;
+}
+
+static int32_t aquaria_water_plane(void) {
+    if (s_water_applied & W_AQUARIA_FINAL_FLOOD) return 0;
+    const Player me = { rd(W_SPYRO_ADDR), rd(W_SPYRO_ADDR + 4), rd(W_SPYRO_ADDR + 8), 0 };
+    for (unsigned i = 0; i < sizeof s_water_surface_ai / sizeof s_water_surface_ai[0]; ++i) {
+        const uint32_t ai = s_water_surface_ai[i];
+        if (!ai || !in_ram(ai + 0x33)) continue;
+        const uint32_t guide = psx_mod_read_word(ai + 0x30);
+        if (!in_ram(guide) || !in_ram(guide + 0x23)) continue;
+        const int32_t z = rd(guide + 0x14);
+        if (me.z <= z + 0x264 && in_water_room(ai, rd(guide + 0x0C), rd(guide + 0x10), &me)) return z;
+    }
+    return 0;
+}
+
+/* A remote fill can leave Spyro well below the surface. Start a dive in
+ * place once, then let the usual swimming controls handle surfacing. The
+ * final flood has no lower surface and also covers the return window. */
+static void sync_underwater(CPUState* cpu, const Player* me, uint8_t remote_fills) {
+    if (s_level != W_AQUARIA || !rd16(W_SWIM_PURCHASE) || me->z < 0 ||
+        psx_mod_read_word(W_SPYRO_ADDR + 0x58) > 1) return;
+    const int submerged = s_water_applied & W_AQUARIA_FINAL_FLOOD
+        ? me->z < W_AQUARIA_FLOOD_CEILING
+        : remote_fills && aquaria_water_plane() > me->z + 0x400;
+    if (!submerged) return;
+    const CPUState original = *cpu;
+    cpu->a0 = W_SWIM_UNDERWATER;
+    g_mp_api->call(cpu, W_SET_ACTION);
+    *cpu = original;
+}
+
+static void send_water_progress(void) {
+    if (s_level != W_AQUARIA || !s_water_finished) return;
+    uint8_t msg[W_AQUARIA_STATE_BYTES] = { 'U', s_water_finished };
+    memcpy(msg + 2, &s_level, 2);
+    memcpy(msg + 4, &s_base, 4);
+    spyro_mp_net_send_msg(msg, sizeof msg);
 }
 
 /* Dialogs. An NPC whose state another player streams to us (Zoe after her
@@ -759,8 +1100,10 @@ static void send_summary(void) {
     memcpy(msg + 8, &count, 2);
     for (int i = 0; i < s_count; ++i) {
         const uint32_t m = s_base + (uint32_t)i * W_MOBY;
-        if (moby_type(m) == 1 && (s_gem_done[i] || gem_picked(m))) msg[10 + (i >> 3)] |= (uint8_t)(1u << (i & 7));
-        else if (moby_type(m) != 1 && despawned(m)) msg[10 + bytes + (i >> 3)] |= (uint8_t)(1u << (i & 7));
+        const uint32_t type = moby_type(m);
+        if (type == 1 && (s_gem_done[i] || gem_picked(m))) msg[10 + (i >> 3)] |= (uint8_t)(1u << (i & 7));
+        else if (type != 1 && !aquaria_local_type(type) && despawned(m))
+            msg[10 + bytes + (i >> 3)] |= (uint8_t)(1u << (i & 7));
     }
     if (spyro_mp_net_send_msg(msg, 10 + 2 * bytes)) ++s_sum_sent;
 }
@@ -929,6 +1272,15 @@ static int test_mode(void) {
 }
 
 static void apply(const uint8_t* msg, int len, int from, const Player* me, const Player* others, int n_others) {
+    if (len == W_AQUARIA_STATE_BYTES && msg[0] == 'U') {
+        uint16_t level;
+        uint32_t base;
+        memcpy(&level, msg + 2, 2);
+        memcpy(&base, msg + 4, 4);
+        if (level == W_AQUARIA && level == s_level && base == s_base)
+            s_water_finished |= msg[1] & W_AQUARIA_SWITCH_MASK;
+        return;
+    }
     if (len == W_DROP_LEN && msg[0] == 'J') {
         uint16_t level;
         uint32_t base;
@@ -941,7 +1293,7 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
     if (len == 12 && msg[0] == 'A') {
         uint16_t level, serial; uint32_t base;
         memcpy(&level, msg + 2, 2); memcpy(&base, msg + 4, 4); memcpy(&serial, msg + 10, 2);
-        if (level != s_level || base != s_base || dyn_seen(from, serial)) return;
+        if (level != s_level || base != s_base || water_anim(msg[1]) || dyn_seen(from, serial)) return;
         run_anim(msg);
         return;
     }
@@ -1022,8 +1374,10 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         at += body;
         if (idx >= s_setup || !tracked(idx)) continue;
         const uint32_t m = s_base + (uint32_t)idx * W_MOBY;
+        const uint32_t type = moby_type(m);
+        if (aquaria_local_type(type)) continue;
         if (gone_byte(m) || src[0x48] >= 0xFDu) continue;   /* 'D' does those */
-        if ((uint32_t)(src[0x36] | src[0x37] << 8) != moby_type(m)) continue;   /* not the same object */
+        if ((uint32_t)(src[0x36] | src[0x37] << 8) != type) continue;   /* not the same object */
         const uint32_t p = psx_mod_read_word(m);
         if (idx >= s_count && (gone || ai || !in_ram(p))) continue;   /* spawned at setup: moby bytes only, never +0 */
         /* Back from gone: the sender's AI block is at the same address. */
@@ -1033,6 +1387,16 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
          * when it is gone here): an AI block written anywhere else lands on
          * someone else's data. */
         if (!gone && ai && sp != p && (in_ram(p) || sp != s_ai_ptr[idx])) continue;
+        /* Phase 2 drives the local Spyro's placement animation. Keep it on
+         * the player who started it and resume syncing when the diode lands.
+         * Phase 3 and the terrain animation still open the shared gate. */
+        if (level == W_HURRICOS && type == W_DIODE_TYPE) {
+            uint32_t remote_phase = 0;
+            if (!gone && ai >= W_DIODE_PHASE + sizeof remote_phase)
+                memcpy(&remote_phase, src + W_MOBY + W_DIODE_PHASE, sizeof remote_phase);
+            if (remote_phase == W_DIODE_PLACING ||
+                (in_ram(p) && psx_mod_read_word(p + W_DIODE_PHASE) == W_DIODE_PLACING)) continue;
+        }
         /* The sender thought it was the closest; if we see ourselves closer,
          * we keep ours (and send it). */
         if (we_own(me, others, n_others, rd(m + 0x0C), rd(m + 0x10), rd(m + 0x14))) { ++s_kept_n[idx]; continue; }
@@ -1084,6 +1448,9 @@ static void world_vblank(CPUState* cpu) {
     const uint32_t state = psx_mod_read_word(W_STATE_ADDR);
     const uint16_t level = (uint16_t)psx_mod_read_word(W_LEVEL_ADDR);
     const uint32_t base = psx_mod_read_word(W_MOBYS_PTR);
+    /* A death can reload Aquaria at the same addresses. The progress lives
+     * for the whole visit, while the applied projection belongs to one load. */
+    if (my_slot < 0 || (level && level != W_AQUARIA)) s_water_finished = 0;
     int from, len;
     if (my_slot < 0 || state != 0 || !level || !in_ram(base)) {
         /* Paused or talking in the same level: gems picked up meanwhile by
@@ -1091,9 +1458,12 @@ static void world_vblank(CPUState* cpu) {
         const int same = my_slot >= 0 && level && s_base && base == s_base && level == s_level;
         if (!same) s_base = 0;
         while ((len = spyro_mp_net_recv_msg(buf, sizeof(buf), &from)) > 0)
-            if (same && (buf[0] == 'G' || buf[0] == 'H' || buf[0] == 'A' || buf[0] == 'J'))
+            if (same && (buf[0] == 'G' || buf[0] == 'H' || buf[0] == 'A' || buf[0] == 'J' || buf[0] == 'U'))
                 apply(buf, len, from, 0, 0, 0);
-        if (same) send_dyn_gems();
+        if (same) {
+            send_dyn_gems();
+            if ((state == 1 || state == 4) && s_frame % W_SUMMARY == 0) send_water_progress();
+        }
         return;
     }
     if (base != s_base || level != s_level) scan(base, level);
@@ -1116,6 +1486,10 @@ static void world_vblank(CPUState* cpu) {
         ++s_stat_recv;
         apply(buf, len, from, &me, others, n_others);
     }
+    const uint8_t water_before = s_water_finished;
+    const uint8_t remote_fills = sync_water_progress(cpu);
+    if (n_others && s_water_finished != water_before) send_water_progress();
+    sync_underwater(cpu, &me, remote_fills);
     run_pay_live(cpu);
     {   /* SPYRO_MP_TEST_PAY=<entry> (tests): pays that Moneybags entry 600 ticks into gameplay */
         static int entry = -2;
@@ -1144,7 +1518,10 @@ static void world_vblank(CPUState* cpu) {
     if (n_others) { announce_gems(); announce_despawns(); }
     if (n > 0 && s_frame % W_PROGRESS == 0) send_progress();
     if (n > 0 && s_frame % W_BITS_EVERY == 30) send_bits();
-    if (n_others && s_frame % W_SUMMARY == 0) send_summary();
+    if (n_others && s_frame % W_SUMMARY == 0) {
+        send_summary();
+        send_water_progress();
+    }
     if (n_others && s_frame % W_EVERY == 0) send_owned(&me, others, n_others);
 }
 

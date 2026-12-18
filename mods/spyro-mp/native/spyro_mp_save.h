@@ -14,6 +14,7 @@ typedef struct {
 int spyro_mp_save_init(openpete_mod_t* self);
 int spyro_mp_save_scan(SpyroMpSaveSlot slots[MP_SAVE_SLOTS]);
 int spyro_mp_save_load(CPUState* cpu, int slot);
+void spyro_mp_save_complete_card(uint8_t* card);
 void spyro_mp_save_level_name(unsigned level, char* out, unsigned cap);
 int spyro_mp_save_can_write(void);
 int spyro_mp_save_begin(int slot);

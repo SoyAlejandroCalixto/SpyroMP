@@ -30,6 +30,11 @@
 #define RECORD_BYTES        0x600u
 #define CHECKSUM_OFFSET     0x5A8u
 #define FILE_BYTES          (HEADER_BYTES + MP_SAVE_SLOTS * RECORD_BYTES)
+#define CARD_FRAME_BYTES    128u
+#define CARD_BLOCK_BYTES    8192u
+#define CARD_BYTES          (16u * CARD_BLOCK_BYTES)
+
+#include "spyro_mp_complete_record.h"
 
 static const char kFilename[] = "BASCUS-94425SP2RR";
 extern const openpete_mod_api_t* g_mp_api;
@@ -37,6 +42,7 @@ static openpete_mod_t* s_mod;
 static uint32_t s_guest_record;
 static uint8_t* s_record_view;
 static uint8_t s_file[FILE_BYTES], s_before[FILE_BYTES];
+static uint8_t s_complete_header[HEADER_BYTES];
 static int s_scan;
 static int s_active_slot = -1;
 static int s_pending_slot = -1;
@@ -67,6 +73,28 @@ static int record_state(const uint8_t* record) {
     for (unsigned i = 0; i < 29; ++i)
         if (record[0] == psx_mod_read_byte(LEVEL_IDS + i)) return MP_SAVE_VALID;
     return MP_SAVE_INVALID;
+}
+
+/* A host with an unsaved 100% game exports only the template. The guest
+ * mounts it through the ordinary read-only session card path. */
+void spyro_mp_save_complete_card(uint8_t* card) {
+    memset(card, 0, CARD_BYTES);
+    card[0] = 'M';
+    card[1] = 'C';
+    card[CARD_FRAME_BYTES - 1] = 'M' ^ 'C';
+    for (unsigned i = 1; i < 16; ++i) {
+        uint8_t* dir = card + i * CARD_FRAME_BYTES;
+        dir[0] = i == 1 ? 0x51 : 0xA0;
+        dir[8] = dir[9] = 0xFF;
+        if (i == 1) {
+            dir[5] = CARD_BLOCK_BYTES >> 8;
+            memcpy(dir + 10, kFilename, sizeof kFilename);
+        }
+        for (unsigned j = 0; j < CARD_FRAME_BYTES - 1; ++j)
+            dir[CARD_FRAME_BYTES - 1] ^= dir[j];
+    }
+    memcpy(card + CARD_BLOCK_BYTES, s_complete_header, sizeof s_complete_header);
+    memcpy(card + CARD_BLOCK_BYTES + HEADER_BYTES, kCompleteRecord, sizeof kCompleteRecord);
 }
 
 static int read_file(void) {
@@ -113,7 +141,7 @@ static void select_slot(int slot) {
     psx_mod_write_word(SAVE_SELECTED_SLOT, persist ? (uint32_t)slot : 0);
     psx_mod_write_word(SAVE_SELECTED_PORT, persist ? 0u : UINT32_MAX);
     psx_mod_write_word(SAVE_CARD_PORT, 0);
-    s_active_slot = persist || slot == SPYRO_MP_CARD_NEW_GAME ? slot : -1;
+    s_active_slot = persist || slot == SPYRO_MP_CARD_NEW_GAME || slot == SPYRO_MP_CARD_COMPLETE_GAME ? slot : -1;
 }
 
 static void publish_timestamps(void) {
@@ -128,19 +156,31 @@ static void publish_timestamps(void) {
 
 int spyro_mp_save_load(CPUState* cpu, int slot) {
     if (slot >= MP_SAVE_SLOTS || slot < -1) return -1;
+    const int new_local = slot < 0 && spyro_mp_save_can_write();
+    const int complete = new_local && g_mp_api->config_bool(s_mod, "developer.complete_new_game", 0);
     if (slot >= 0) {
         if (read_file() != 0 || record_state(s_file + record_offset(slot)) != MP_SAVE_VALID)
             return -1;
         memcpy(s_record_view, s_file + record_offset(slot), RECORD_BYTES);
+    } else if (complete) {
+        if (record_state(kCompleteRecord) != MP_SAVE_VALID) return -1;
+        for (unsigned i = 0; i < HEADER_BYTES; ++i)
+            s_complete_header[i] = psx_mod_read_byte(SAVE_HEADER + i);
+        if (s_complete_header[0] != 'S' || s_complete_header[1] != 'C') return -1;
+        memcpy(s_record_view, kCompleteRecord, RECORD_BYTES);
     }
     game_call(cpu, RESET_GAME, 0);
     if (slot >= 0) {
         game_call(cpu, DECODE_SAVE, s_guest_record);
         publish_timestamps();
         g_mp_api->log(s_mod, OP_MOD_LOG_INFO, "loaded save file %d", slot + 1);
+    } else if (complete) {
+        game_call(cpu, DECODE_SAVE, s_guest_record);
+        g_mp_api->log(s_mod, OP_MOD_LOG_INFO, "started a new game with 100%% completion");
     }
-    select_slot(slot < 0 && spyro_mp_save_can_write() ? SPYRO_MP_CARD_NEW_GAME : slot);
-    game_call(cpu, START_GAME, slot >= 0 ? 0u : 1u);
+    if (new_local) slot = complete ? SPYRO_MP_CARD_COMPLETE_GAME : SPYRO_MP_CARD_NEW_GAME;
+    select_slot(slot);
+    game_call(cpu, START_GAME, slot >= 0 || complete ? 0u : 1u);
     return 0;
 }
 

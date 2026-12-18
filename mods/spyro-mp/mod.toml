@@ -10,6 +10,14 @@ sim_mutative = true
 # is loaded.
 
 [[config]]
+key = "developer.complete_new_game"
+type = "bool"
+default = false
+label = "New game at 100%"
+group = "Developer"
+help = "New games in Off or Host mode start with all progress in Summer Forest."
+
+[[config]]
 key = "session.interactions"
 type = "bool"
 default = true

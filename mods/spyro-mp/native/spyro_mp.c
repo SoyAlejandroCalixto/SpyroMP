@@ -65,6 +65,7 @@ const openpete_mod_api_t* g_mp_api;
 static openpete_mod_t* g_self;
 
 void spyro_mp_world_tick(CPUState* cpu);   /* spyro_mp_world.c */
+int spyro_mp_world_init(openpete_mod_t* self);
 void spyro_mp_world_add_gem(uint32_t gem);
 uint32_t spyro_mp_world_anim_flags(uint32_t id);
 void spyro_mp_world_anim_changed(uint32_t id, uint32_t and_mask, uint32_t or_bits);
@@ -733,6 +734,7 @@ int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
     s_sparx_array = api->guest_alloc(self, (SPYRO_MP_MAX_PLAYERS + 1u) * SPYRO_MP_SPARX, 8u, 0u, &view);
     if (!s_sparx_array) api->log(self, OP_MOD_LOG_WARN, "no guest memory for the remote Sparx; they are not drawn");
     if (spyro_mp_save_init(self) != 0) return 11;
+    if (spyro_mp_world_init(self) != 0) return 12;
     read_settings(0);
     /* Install the guest cards before the game's initial card probe. */
     spyro_mp_net_card_tick(0, -1);

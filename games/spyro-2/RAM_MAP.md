@@ -113,7 +113,7 @@ progress by snapshot).
 | mole AI +0x56 | relocation timer (u16) | Hits write 60 at 0x800789E8 and 0x80078A5C; 0x80078804 consumes it and teleports via 0x8001F524. Streaming it teleported every player (bug 1). |
 | lizard | class 0x22F, fixed array | The hit path sets +0x49 = 1 on the next lizard and 0x80066F30 = 1 (challenge context). HUD counter 0x80066FEC. |
 | rock | class 0x23D, spawned, +0x3A = 37 | Classes 0x23E (lizard marker) and 0x244 (trigger) are also part of the challenge. |
-| 0x8006A15C | rock held by the local Spyro (!= 0) | |
+| 0x8006A15C | rock held by the local Spyro (!= 0) | Seen 3 while the rock was in the host's mouth. Rejecting snapshots while it was set kept a co-op host's mole at the old stop for a whole walk (owner's 4/6 report, 2026-12-18, host log `rejected (held)`). The mod now applies the progress and only keeps the local rock (no despawn, AI +0x34 restored). Headless test: join applied step 2 with this word at 3, lizards 0 and 1 at 0xFD, the word unchanged. Owner check pending. |
 
 ## Collected items and progress
 

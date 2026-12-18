@@ -1634,10 +1634,12 @@ static void glimmer_apply(const uint8_t* msg, int len, int from, const Player* m
         }
         if (lstate == 7 || lstate == 10 || lstate == 11) { glimmer_reject(from, "state", step, wp, ai, lstate); return; }
     }
-    if (!keep && psx_mod_read_word(W_GLIMMER_HELD_ROCK) != 0) { glimmer_reject(from, "held", step, wp, ai, lstate); return; }
+    /* A rock in Spyro's mouth must not be despawned, but the progress still
+     * applies: keep the local rock (it can hit the next lizard). */
+    const int keep_rock = keep || psx_mod_read_word(W_GLIMMER_HELD_ROCK) != 0;
     if (!s_cpu) return;
     const uint32_t local_rock_ptr = psx_mod_read_word(ai + 0x34);
-    if (!keep) {
+    if (!keep_rock) {
         const uint32_t rock = glimmer_rock(ai, mole);
         if (rock) despawn_spawned(rock);
     }
@@ -1651,8 +1653,8 @@ static void glimmer_apply(const uint8_t* msg, int len, int from, const Player* m
         uint32_t w; memcpy(&w, ab + off, 4);
         psx_mod_write_word(ai + off, w);
     }
-    if (keep) psx_mod_write_word(ai + 0x34, local_rock_ptr);   /* the local rock stays */
-    else { psx_mod_write_word(ai + 0x34, 0); wr16(ai + 0x56, 0); }
+    psx_mod_write_word(ai + 0x34, keep_rock ? local_rock_ptr : 0);   /* the local rock stays */
+    if (!keep) wr16(ai + 0x56, 0);
     const uint32_t route = psx_mod_read_word(ai + 0x30);
     if (in_ram(route)) wr16(route + 2, wp);
     if (!keep) {

@@ -86,6 +86,14 @@
 #define W_STATE_ADDR  0x800681C8u  /* game state, 0 = gameplay */
 #define W_DEMO_ADDR   0x80067024u
 #define W_LEVEL_ADDR  0x80066F90u  /* current level id */
+#define W_GLIMMER     11u
+#define W_GLIMMER_CUTTER 0x1CCu
+#define W_GLIMMER_LAMP 0x21Cu
+#define W_GLIMMER_LAMP_LIGHT 0x22Cu
+#define W_GLIMMER_GEM_ORBIT 0x230u
+#define W_GLIMMER_GEM_PARTICLE 0x231u
+#define W_GLIMMER_LAMP_TIMER 0x40Bu
+#define W_GLIMMER_BIG_GEM 0x40Cu
 #define W_COLOSSUS    13u
 #define W_YETI_TYPE   0x11Au
 #define W_YETI_DEFEATED 0x80066F44u
@@ -354,6 +362,22 @@ static uint32_t moby_type(uint32_t moby) { return psx_mod_read_word(moby + 0x34)
  * travel through the level event or purchase summaries. */
 static int local_script_actor(int i, uint32_t type) {
     if (s_local_actor[i]) return 1;
+    if (s_level == W_GLIMMER) {
+        switch (type) {
+        /* The big gem's lamp mask launches the camera sequence. Keep its
+         * inputs, scripted actors and spawned effects on the same client. */
+        case W_GLIMMER_CUTTER:
+        case W_GLIMMER_LAMP:
+        case W_GLIMMER_LAMP_LIGHT:
+        case W_GLIMMER_GEM_ORBIT:
+        case W_GLIMMER_GEM_PARTICLE:
+        case W_GLIMMER_LAMP_TIMER:
+        case W_GLIMMER_BIG_GEM:
+            return 1;
+        default:
+            return 0;
+        }
+    }
     if (s_level == W_COLOSSUS) return type == W_YETI_TYPE || type == W_HOCKEY_PUCK;
     return s_level == W_AQUARIA && (type == W_WATER_SWITCH || type == W_SUBMARINE ||
         type == W_SUBMARINE_MONEYBAGS || type == W_HUNTER_MANTA || type == W_MANTA_HUNTER ||

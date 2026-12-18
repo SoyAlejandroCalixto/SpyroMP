@@ -97,6 +97,24 @@ other angles mostly miss).
 Enemies are idle until Spyro is near. Ripto's Rage enemies drop no gems
 (kills count towards power-up gates; "fodder" gives butterflies for Sparx).
 
+### Glimmer mole and lizards (level 11)
+
+Source: recompiled `generated/level_11` and the archived mole patch. Status:
+pending runtime verification with the new design (local challenge per client,
+progress by snapshot).
+
+| Address | What | Notes |
+|---|---|---|
+| mole = moby 37 | class 0x242, AI pointer at +0 | Mole states 2 and 21 are copied like enemies (closest player owns it, 10 Hz, never AI +0x34 / +0x56); 0, 7, 10 and 11 stay local per client. Walk copy verified headless (2026-12-18), pending the owner's in-game check. Snapshot sync verified headless in both directions (two clients, 2026-12-18); moby +0x34 word holds bucket (low) and type (high): never zero it whole. The mole's AI block is at least 0x58 bytes (native accesses up to +0x56), but `s_ai_len[37]` from scan() can be 0 when it is the last block: the mod uses a fixed 0x58. Status: pending verification. +0x48 state (0 idle/dialogue, 2 walking, 7 tossing a rock, 10 reward, 21 stop waiting for the player), +0x3D animation, +0x46 yaw. |
+| mole AI +0x30 | route pointer, constant | current waypoint s16 at route +0x02. |
+| mole AI +0x34 | pointer to its spawned rock | At an idle stop (state 0) it holds the rock offered on the ground; after the throw it is a stale pointer to a recycled slot. 0 is the native "no rock" value (0x80078E54, 0x80079078). Provenance: live RAM of two clients, 2026-12-18. Local to each client: streaming it made the receiver's mole point at a foreign object (bug 2). |
+| mole AI +0x38..+0x4C | six lizard moby indices (u32) | |
+| mole AI +0x50 | step (u8) | Step++ at 0x80078980. |
+| mole AI +0x56 | relocation timer (u16) | Hits write 60 at 0x800789E8 and 0x80078A5C; 0x80078804 consumes it and teleports via 0x8001F524. Streaming it teleported every player (bug 1). |
+| lizard | class 0x22F, fixed array | The hit path sets +0x49 = 1 on the next lizard and 0x80066F30 = 1 (challenge context). HUD counter 0x80066FEC. |
+| rock | class 0x23D, spawned, +0x3A = 37 | Classes 0x23E (lizard marker) and 0x244 (trigger) are also part of the challenge. |
+| 0x8006A15C | rock held by the local Spyro (!= 0) | |
+
 ## Collected items and progress
 
 | Address | What | Notes |

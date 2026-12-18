@@ -79,6 +79,7 @@
 #include <psx_runtime.h>
 
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -94,6 +95,21 @@
 #define W_GLIMMER_GEM_PARTICLE 0x231u
 #define W_GLIMMER_LAMP_TIMER 0x40Bu
 #define W_GLIMMER_BIG_GEM 0x40Cu
+#define W_GLIMMER_LIZARD 0x22Fu
+#define W_GLIMMER_ROCK 0x23Du
+#define W_GLIMMER_LIZARD_MARKER 0x23Eu
+#define W_GLIMMER_MOLE 0x242u
+#define W_GLIMMER_LIZARD_TRIGGER 0x244u
+#define W_GLIMMER_MOLE_INDEX 37u
+#define W_GLIMMER_STEPS      6u
+#define W_GLIMMER_MSG        'Q'
+/* The mole code reads and writes its AI up to +0x56 (u16), so its block is at
+ * least 0x58 bytes. scan() can give it 0 (it is the last block of the fixed
+ * array), so the snapshot uses this fixed size. */
+#define W_GLIMMER_AI_BYTES   0x58u
+#define W_GLIMMER_HELD_ROCK  0x8006A15Cu
+#define W_GLIMMER_CONTEXT    0x80066F30u
+#define W_GLIMMER_HUD        0x80066FECu
 #define W_COLOSSUS    13u
 #define W_YETI_TYPE   0x11Au
 #define W_YETI_DEFEATED 0x80066F44u
@@ -189,13 +205,27 @@ static uint32_t s_volume_offset;           /* guest Vec3 passed to the volume mo
 static uint8_t s_water_finished, s_water_applied;
 static uint8_t s_yeti_finished;
 static uint8_t s_local_actor[W_MAX_MOBYS];
+/* Glimmer's mole challenge runs locally on every client; only its progress
+ * (lizard step + route waypoint) is shared, by snapshot. */
+static struct {
+    uint8_t  finished;            /* someone reached step 6 */
+    uint8_t  winner;              /* we reached step 6 natively */
+    uint8_t  last_step;
+    uint8_t  last_state;          /* settle tracking */
+    int32_t  last_x, last_y, last_z;
+    uint16_t last_wp;
+    uint16_t still_frames;
+} s_glimmer;
 static uint32_t s_water_level_tick;
 static uint32_t s_water_surface_ai[2];
 static void on_water_probe(CPUState* cpu);
 static void on_aquaria_swim_entry(CPUState* cpu);
 static int32_t aquaria_water_plane(void);
 
+static openpete_mod_t* s_self;
+
 int spyro_mp_world_init(openpete_mod_t* self) {
+    s_self = self;
     void* view = NULL;
     s_volume_offset = g_mp_api->guest_alloc(self, 3 * sizeof(uint32_t), 4, 0, &view);
     if (!s_volume_offset || !view) return -1;
@@ -243,6 +273,7 @@ static void scan(uint32_t base, uint16_t level) {
     s_water_level_tick = 0;
     memset(s_water_surface_ai, 0, sizeof s_water_surface_ai);
     memset(s_local_actor, 0, sizeof s_local_actor);
+    memset(&s_glimmer, 0, sizeof s_glimmer);
     /* Only the fixed array: the mobys spawned after it (gems out of a
      * basket, ...) are not at the same index on every instance, and a count
      * that took some of them in differed between players, so every level
@@ -373,6 +404,13 @@ static int local_script_actor(int i, uint32_t type) {
         case W_GLIMMER_GEM_PARTICLE:
         case W_GLIMMER_LAMP_TIMER:
         case W_GLIMMER_BIG_GEM:
+        /* The mole's AI holds the pointer to its locally spawned rock (+0x34)
+         * and the relocation timer (+0x56): both are local to each client. */
+        case W_GLIMMER_LIZARD:
+        case W_GLIMMER_ROCK:
+        case W_GLIMMER_LIZARD_MARKER:
+        case W_GLIMMER_MOLE:
+        case W_GLIMMER_LIZARD_TRIGGER:
             return 1;
         default:
             return 0;
@@ -1354,7 +1392,293 @@ static int test_mode(void) {
     return v;
 }
 
+/* ---- Glimmer mole: local challenge, shared progress ---- */
+
+static uint32_t glimmer_mole(void) {
+    if (s_level != W_GLIMMER || !s_base || s_count <= (int)W_GLIMMER_MOLE_INDEX) return 0;
+    const uint32_t m = s_base + W_GLIMMER_MOLE_INDEX * W_MOBY;
+    if (moby_type(m) != W_GLIMMER_MOLE || gone_byte(m)) return 0;
+    return m;
+}
+
+static uint32_t glimmer_lizard(uint32_t ai, uint32_t step) {
+    if (step >= W_GLIMMER_STEPS) return 0;
+    const uint32_t idx = psx_mod_read_word(ai + 0x38 + 4 * step);
+    if (idx >= (uint32_t)s_count) return 0;
+    const uint32_t m = s_base + idx * W_MOBY;
+    return moby_type(m) == W_GLIMMER_LIZARD ? m : 0;
+}
+
+/* The mole's rock, or 0: it is spawned locally, so validate before use. */
+static uint32_t glimmer_rock(uint32_t ai, uint32_t mole) {
+    (void)mole;
+    const uint32_t r = psx_mod_read_word(ai + 0x34);
+    const uint32_t first = s_base + (uint32_t)s_count * W_MOBY;
+    if (!in_ram(r) || r < first || (r - s_base) % W_MOBY || (r - s_base) / W_MOBY >= W_MAX_MOBYS) return 0;
+    if (gone_byte(r) || moby_type(r) != W_GLIMMER_ROCK || psx_mod_read_byte(r + 0x3A) != W_GLIMMER_MOLE_INDEX) return 0;
+    return r;
+}
+
+static uint16_t glimmer_waypoint(uint32_t ai) {
+    const uint32_t route = psx_mod_read_word(ai + 0x30);
+    return in_ram(route) ? rd16(route + 2) : 0;
+}
+
+static uint32_t glimmer_progress(uint32_t ai) {
+    return ((uint32_t)psx_mod_read_byte(ai + 0x50) << 16) | glimmer_waypoint(ai);
+}
+
+/* openpete.log line for the Glimmer sync, only when the text for this key
+ * changed: leaves evidence of an owner test without environment variables. */
+enum { GN_SEND, GN_NOSEND, GN_RECV, GN_APPLY, GN_KEYS };
+static void glimmer_note(int key, const char* fmt, ...) {
+    static char last[GN_KEYS][256];
+    char line[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    if (!s_self || !strcmp(last[key], line)) return;
+    memcpy(last[key], line, sizeof line);
+    g_mp_api->log(s_self, OP_MOD_LOG_INFO, "%s", line);
+}
+
+/* Kills a lizard without native effects (despawn_local skips local actors). */
+static void glimmer_remove_lizard(int index) {
+    if (index < 0 || index >= s_count) return;
+    const uint32_t m = s_base + (uint32_t)index * W_MOBY;
+    if (gone_byte(m)) return;
+    const int16_t bucket = (int16_t)(psx_mod_read_word(m + 0x34) & 0xFFFF);
+    if (bucket >= 0) unlink_bucket(m, bucket);
+    mark_collected(index);
+    psx_mod_write_byte(m + 0x48, (uint8_t)W_DESPAWNED);
+}
+
+static void glimmer_send_finished(void) {
+    if (!s_glimmer.winner || s_level != W_GLIMMER || s_frame % 30) return;
+    uint8_t msg[6] = { W_GLIMMER_MSG, 2, 0, 0 };
+    memcpy(msg + 4, &s_level, 2);
+    if (spyro_mp_net_send_msg(msg, sizeof msg)) glimmer_note(GN_SEND, "glimmer: finished sent");
+}
+
+/* Snapshot / walk payload: header, moby, AI. The rock pointer (AI +0x34) and
+ * the teleport timer (AI +0x56) never travel. Returns the length. */
+static int glimmer_build(uint8_t* msg, uint8_t kind, uint32_t mole, uint32_t ai) {
+    int n = 0;
+    msg[n++] = W_GLIMMER_MSG; msg[n++] = kind; msg[n++] = psx_mod_read_byte(ai + 0x50); msg[n++] = 0;
+    put16(msg, &n, s_level); put16(msg, &n, glimmer_waypoint(ai));
+    put16(msg, &n, (uint16_t)W_GLIMMER_AI_BYTES); put16(msg, &n, 0);
+    for (uint32_t off = 0; off < W_MOBY; off += 4) put32(msg, &n, psx_mod_read_word(mole + off));
+    for (uint32_t off = 0; off < W_GLIMMER_AI_BYTES; off += 4) put32(msg, &n, psx_mod_read_word(ai + off));
+    /* moby +0x34 is left as is: its low half is our bucket (the receiver
+     * never copies it), its high half is the type the receiver checks. */
+    memset(msg + 12 + W_MOBY + 0x34, 0, 4);        /* AI +0x34: rock pointer */
+    memset(msg + 12 + W_MOBY + 0x56, 0, 2);        /* AI +0x56: relocation timer */
+    return n;
+}
+
+static void tick_glimmer(const Player* me, const Player* others, int n_others) {
+    const uint32_t mole = glimmer_mole();
+    if (!mole) return;
+    const uint32_t ai = psx_mod_read_word(mole);
+    if (!in_ram(ai)) return;
+    const uint8_t step = psx_mod_read_byte(ai + 0x50);
+    const uint8_t state = psx_mod_read_byte(mole + 0x48);
+    const uint16_t wp = glimmer_waypoint(ai);
+    const int32_t x = rd(mole + 0x0C), y = rd(mole + 0x10), z = rd(mole + 0x14);
+    const uint32_t rock = glimmer_rock(ai, mole);
+    if (state == s_glimmer.last_state && x == s_glimmer.last_x && y == s_glimmer.last_y &&
+        z == s_glimmer.last_z && wp == s_glimmer.last_wp) {
+        if (s_glimmer.still_frames < 0xFFFFu) ++s_glimmer.still_frames;
+    } else {
+        s_glimmer.last_state = state; s_glimmer.last_x = x; s_glimmer.last_y = y;
+        s_glimmer.last_z = z; s_glimmer.last_wp = wp; s_glimmer.still_frames = 0;
+    }
+    /* a native hit of the sixth lizard: this client wins */
+    if (step >= W_GLIMMER_STEPS && s_glimmer.last_step > 0 && s_glimmer.last_step < W_GLIMMER_STEPS &&
+        !s_glimmer.finished) {
+        s_glimmer.finished = 1;
+        s_glimmer.winner = 1;
+        if (test_mode_log()) test_log_line("glimmer won");
+    }
+    s_glimmer.last_step = step;
+    glimmer_send_finished();
+    if (test_mode_log() && s_frame % 60 == 0) {
+        char line[240];
+        snprintf(line, sizeof line, "glimmer mole state=%u anim=%u step=%u wp=%u timer=%u rock=%d hud=%u ctx=%u still=%u ai_len_scan=%u held=%u",
+                 state, psx_mod_read_byte(mole + 0x3D), step, wp, rd16(ai + 0x56),
+                 rock ? (int)((rock - s_base) / W_MOBY) : -1, psx_mod_read_word(W_GLIMMER_HUD),
+                 psx_mod_read_word(W_GLIMMER_CONTEXT), s_glimmer.still_frames,
+                 (unsigned)s_ai_len[W_GLIMMER_MOLE_INDEX], psx_mod_read_word(W_GLIMMER_HELD_ROCK));
+        test_log_line(line);
+    }
+    /* The walk (and the wait at an intermediate stop) is copied like an enemy:
+     * the closest player owns the mole and the others overwrite theirs. */
+    if (!s_glimmer.finished && step >= 1 && step <= 5 && (state == 2 || state == 21) &&
+        we_own(me, others, n_others, x, y, z)) {
+        if (s_frame % W_EVERY) return;
+        uint8_t wmsg[12 + W_MOBY + W_GLIMMER_AI_BYTES];
+        const int wn = glimmer_build(wmsg, 3, mole, ai);
+        if (spyro_mp_net_send_msg(wmsg, wn))
+            glimmer_note(GN_SEND, "glimmer: walk sent step=%u wp=%u state=%u", step, wp, state);
+        return;
+    }
+    /* At a stop the mole normally has its rock offered on the ground. The
+     * snapshot sends AI +0x34 = 0 (native "no rock"), and the receiver
+     * creates its own rock, so the rock never blocks a send. */
+    const char* why = s_glimmer.finished ? "finished" :
+                      (step < 1 || step > 5) ? "step" :
+                      s_glimmer.still_frames < 60 ? "still" :
+                      !(state == 0 || state == 2 || state == 21) ? "state" : NULL;
+    if (why) {
+        glimmer_note(GN_NOSEND, "glimmer: not sending (%s) step=%u wp=%u state=%u settled=%u", why, step, wp, state,
+                     s_glimmer.still_frames >= 60);
+        if (test_mode_log() && s_frame % 60 == 0) {
+            char line[64];
+            snprintf(line, sizeof line, "glimmer nosend reason=%s", why);
+            test_log_line(line);
+        }
+        return;
+    }
+    if (s_frame % 30) return;
+    uint8_t msg[12 + W_MOBY + W_GLIMMER_AI_BYTES];
+    const int n = glimmer_build(msg, 1, mole, ai);
+    if (!spyro_mp_net_send_msg(msg, n)) return;
+    glimmer_note(GN_SEND, "glimmer: snapshot sent step=%u wp=%u state=%u", step, wp, state);
+    if (test_mode_log()) {
+        char line[96];
+        snprintf(line, sizeof line, "glimmer send step=%u wp=%u state=%u", step, wp, state);
+        test_log_line(line);
+    }
+}
+
+static void glimmer_reject(int from, const char* reason, unsigned step, unsigned wp, uint32_t ai, unsigned lstate) {
+    const uint32_t local = ai ? glimmer_progress(ai) : 0;
+    glimmer_note(GN_APPLY, "glimmer: snapshot rejected (%s) from=%d step=%u wp=%u local_step=%u local_wp=%u lstate=%u held=%u",
+                 reason, from, step, wp, local >> 16, local & 0xFFFFu, lstate, psx_mod_read_word(W_GLIMMER_HELD_ROCK));
+    if (!test_mode_log()) return;
+    char line[200];
+    snprintf(line, sizeof line, "glimmer reject from=%d reason=%s step=%u wp=%u local_step=%u local_wp=%u lstate=%u",
+             from, reason, step, wp, local >> 16, local & 0xFFFFu, lstate);
+    test_log_line(line);
+}
+
+static void glimmer_apply(const uint8_t* msg, int len, int from, const Player* me, const Player* others, int n_others) {
+    const int gameplay = me != NULL;
+    uint16_t level;
+    if (len < 6) return;
+    memcpy(&level, msg + 4, 2);
+    const unsigned rstep = msg[2];
+    unsigned rwp = 0;
+    if (len >= 8) { uint16_t w; memcpy(&w, msg + 6, 2); rwp = w; }
+    glimmer_note(GN_RECV, "glimmer: snapshot received from=%d step=%u wp=%u kind=%u", from, rstep, rwp, msg[1]);
+    if (level != s_level || level != W_GLIMMER) { glimmer_reject(from, "level", rstep, rwp, 0, 0); return; }
+    if (s_glimmer.finished) return;
+    const uint32_t mole = glimmer_mole();
+    const uint32_t ai = mole ? psx_mod_read_word(mole) : 0;
+    if (!mole || !in_ram(ai)) { glimmer_reject(from, "nomole", rstep, rwp, 0, 0); return; }
+    const unsigned lstate = psx_mod_read_byte(mole + 0x48);
+    if (msg[1] == 2) {
+        if (psx_mod_read_byte(ai + 0x50) >= W_GLIMMER_STEPS) return;
+        s_glimmer.finished = 1;
+        for (uint32_t k = 0; k < W_GLIMMER_STEPS; ++k) {
+            const uint32_t l = glimmer_lizard(ai, k);
+            if (l) glimmer_remove_lizard((int)((l - s_base) / W_MOBY));
+        }
+        const uint32_t rock = glimmer_rock(ai, mole);
+        if (rock && s_cpu) despawn_spawned(rock);
+        psx_mod_write_byte(mole + 0x48, 1);
+        wr16(ai + 0x56, 0);
+        psx_mod_write_word(W_GLIMMER_HUD, 0);
+        if (psx_mod_read_word(W_GLIMMER_CONTEXT) == 1) psx_mod_write_word(W_GLIMMER_CONTEXT, 0);
+        glimmer_note(GN_APPLY, "glimmer: finished received from=%d", from);
+        if (test_mode_log()) {
+            char line[64];
+            snprintf(line, sizeof line, "glimmer finished from=%d", from);
+            test_log_line(line);
+        }
+        return;
+    }
+    const unsigned kind = msg[1];
+    if ((kind != 1 && kind != 3) || !gameplay) return;
+    uint16_t rlen;
+    memcpy(&rlen, msg + 8, 2);
+    const unsigned step = msg[2];
+    if (len < 10 || rlen != W_GLIMMER_AI_BYTES || len != 12 + W_MOBY + W_GLIMMER_AI_BYTES ||
+        step > 5 || step < 1) { glimmer_reject(from, "len", step, rwp, ai, lstate); return; }
+    const uint16_t wp = (uint16_t)rwp;
+    const uint8_t* mb = msg + 12;
+    const uint8_t* ab = mb + W_MOBY;
+    if ((uint32_t)(mb[0x36] | mb[0x37] << 8) != W_GLIMMER_MOLE) { glimmer_reject(from, "type", step, wp, ai, lstate); return; }
+    const uint32_t remote = ((uint32_t)step << 16) | wp;
+    const uint32_t local = glimmer_progress(ai);
+    /* keep = same step: only the mole's pose moves, the local rock, lizards,
+     * HUD and context stay. */
+    int keep = 0;
+    if (kind == 3) {
+        if (remote < local) {
+            if (s_frame % 60 == 0) glimmer_reject(from, "progress", step, wp, ai, lstate);
+            return;
+        }
+        if (lstate == 7 || lstate == 10 || lstate == 11) { glimmer_reject(from, "state", step, wp, ai, lstate); return; }
+        if (we_own(me, others, n_others, rd(mole + 0x0C), rd(mole + 0x10), rd(mole + 0x14))) {
+            if (s_frame % 60 == 0) glimmer_reject(from, "owner", step, wp, ai, lstate);
+            return;
+        }
+        keep = step == (local >> 16);
+    } else {
+        if (remote == local && (lstate == 2 || lstate == 21) && mb[0x48] == 0) keep = 1;   /* closes the walk at the lizard stop */
+        else if (remote <= local) {
+            if (s_frame % 60 == 0) glimmer_reject(from, "progress", step, wp, ai, lstate);
+            return;
+        }
+        if (lstate == 7 || lstate == 10 || lstate == 11) { glimmer_reject(from, "state", step, wp, ai, lstate); return; }
+    }
+    if (!keep && psx_mod_read_word(W_GLIMMER_HELD_ROCK) != 0) { glimmer_reject(from, "held", step, wp, ai, lstate); return; }
+    if (!s_cpu) return;
+    const uint32_t local_rock_ptr = psx_mod_read_word(ai + 0x34);
+    if (!keep) {
+        const uint32_t rock = glimmer_rock(ai, mole);
+        if (rock) despawn_spawned(rock);
+    }
+    for (uint32_t off = 4; off < W_MOBY; off += 4) {
+        if (off == 0x04 || off == 0x34) continue;
+        uint32_t w; memcpy(&w, mb + off, 4);
+        psx_mod_write_word(mole + off, w);
+    }
+    for (uint32_t off = 0; off < W_GLIMMER_AI_BYTES; off += 4) {
+        if (off == 0x34 || (keep && off == 0x56)) continue;
+        uint32_t w; memcpy(&w, ab + off, 4);
+        psx_mod_write_word(ai + off, w);
+    }
+    if (keep) psx_mod_write_word(ai + 0x34, local_rock_ptr);   /* the local rock stays */
+    else { psx_mod_write_word(ai + 0x34, 0); wr16(ai + 0x56, 0); }
+    const uint32_t route = psx_mod_read_word(ai + 0x30);
+    if (in_ram(route)) wr16(route + 2, wp);
+    if (!keep) {
+        for (uint32_t k = 0; k < step; ++k) {
+            const uint32_t l = glimmer_lizard(ai, k);
+            if (l) glimmer_remove_lizard((int)((l - s_base) / W_MOBY));
+        }
+        const uint32_t cur = glimmer_lizard(ai, step);
+        if (cur) psx_mod_write_byte(cur + 0x49, 1);
+        psx_mod_write_word(W_GLIMMER_CONTEXT, 1);
+        psx_mod_write_word(W_GLIMMER_HUD, step);
+    }
+    s_glimmer.still_frames = 0;
+    s_glimmer.last_step = (uint8_t)step;
+    if (kind == 3) glimmer_note(GN_APPLY, "glimmer: walk applied from=%d step=%u wp=%u", from, step, wp);
+    else glimmer_note(GN_APPLY, "glimmer: snapshot applied from=%d step=%u wp=%u", from, step, wp);
+    if (test_mode_log() && kind == 1) {
+        char line[128];
+        snprintf(line, sizeof line, "glimmer apply from=%d step=%u wp=%u local_step=%u local_wp=%u",
+                 from, step, wp, local >> 16, local & 0xFFFFu);
+        test_log_line(line);
+    }
+}
+
 static void apply(const uint8_t* msg, int len, int from, const Player* me, const Player* others, int n_others) {
+    if (len >= 6 && msg[0] == W_GLIMMER_MSG) { glimmer_apply(msg, len, from, me, others, n_others); return; }
     if (len == W_LEVEL_EVENT_BYTES && msg[0] == 'U') {
         uint16_t level;
         uint32_t base;
@@ -1528,6 +1852,7 @@ void spyro_mp_world_reset(void) {
     memset(s_dyn, 0, sizeof s_dyn);
     memset(s_dyn_seen_n, 0, sizeof s_dyn_seen_n);
     memset(s_dyn_seen_at, 0, sizeof s_dyn_seen_at);
+    memset(&s_glimmer, 0, sizeof s_glimmer);
 }
 
 static void world_vblank(CPUState* cpu) {
@@ -1556,10 +1881,11 @@ static void world_vblank(CPUState* cpu) {
         const int same = my_slot >= 0 && !demo && level && s_base && base == s_base && level == s_level;
         if (!same) s_base = 0;
         while ((len = spyro_mp_net_recv_msg(buf, sizeof(buf), &from)) > 0)
-            if (same && (buf[0] == 'G' || buf[0] == 'H' || buf[0] == 'A' || buf[0] == 'J' || buf[0] == 'U'))
+            if (same && (buf[0] == 'G' || buf[0] == 'H' || buf[0] == 'A' || buf[0] == 'J' || buf[0] == 'U' || buf[0] == W_GLIMMER_MSG))
                 apply(buf, len, from, 0, 0, 0);
         if (same) {
             send_dyn_gems();
+            glimmer_send_finished();
             if ((state == 1 || state == 4) && s_frame % W_SUMMARY == 0) send_level_events();
         }
         return;
@@ -1584,6 +1910,7 @@ static void world_vblank(CPUState* cpu) {
         ++s_stat_recv;
         apply(buf, len, from, &me, others, n_others);
     }
+    tick_glimmer(&me, others, n_others);
     const uint8_t water_before = s_water_finished;
     const uint8_t yeti_before = s_yeti_finished;
     const uint8_t remote_fills = sync_water_progress(cpu);

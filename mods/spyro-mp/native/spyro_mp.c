@@ -72,6 +72,7 @@ void spyro_mp_world_reset(void);
 int spyro_mp_world_init(openpete_mod_t* self);
 void spyro_mp_world_add_gem(uint32_t gem);
 uint32_t spyro_mp_world_anim_flags(uint32_t id);
+int spyro_mp_world_gate_started(uint32_t id);
 void spyro_mp_world_anim_changed(uint32_t id, uint32_t and_mask, uint32_t or_bits);
 int spyro_mp_world_refuse_dialog(uint32_t moby);
 int spyro_mp_menu_pad(uint32_t raw, uint32_t* block);   /* spyro_mp_menu.c */
@@ -726,6 +727,8 @@ static void on_add_gem(CPUState* cpu) {
  * others (spyro_mp_world.c, message 'A'). */
 static void on_terrain_anim(CPUState* cpu) {
     const uint32_t id = cpu->a0, and_mask = cpu->a1, or_bits = cpu->a2;
+    /* A delayed local hammer strike can follow a peer's opening. */
+    if (cpu->ra == 0x8007AD28u && spyro_mp_world_gate_started(id)) return;
     const uint32_t before = spyro_mp_world_anim_flags(id);
     g_mp_api->base(cpu);
     if (spyro_mp_world_anim_flags(id) != before) spyro_mp_world_anim_changed(id, and_mask, or_bits);

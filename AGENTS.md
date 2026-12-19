@@ -25,6 +25,9 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - For desyncs, compare the same actor on both clients. Check AI allocation
   boundaries, local pointers and shared data before copying memory. The last
   fixed actor can have a zero inferred AI size despite needing motion data.
+- For one-way doors, check whether starting the animation again closes it.
+  Share completion so duplicate messages and late joins preserve progress.
+  Check mesh and collision tracks separately, since their end frames can differ.
 
 ## Owner rules
 

@@ -263,6 +263,19 @@ multiplayer on 2026-12-19 before the general Triangle and Glimmer changes.
   StartDialog therefore loses the queue. Zero still permits manual talk.
   These transitions are from disassembly.
 
+### Worker gates
+
+Both closed-door captures from 2026-12-19 had idol 136 gone, worker 204
+in state 0x5F and terrain ID 0 stopped at frame 0 on lists 2, 4 and 6.
+Workers 204–208 (0x11C) link to their idols at AI +0 and control terrain
+IDs 0–4 via AI +0x10. The overlay swaps assignments at 0x8007A858–9C.
+The hammer starts playback at 0x8007AD20. The restored branch at
+0x8007A900–1C starts playback then sets frame 13. The tracks in the
+captures advance to stop 15, except ID 1 on lists 4 and 6 stops at 14.
+Another start advances back to 0. See the frame lookup at 0x80022BC4.
+Replay checked all five IDs, including stopped and duplicate updates.
+The original duplicate trigger was not captured. Live retest pending.
+
 ### Fishing and late joins
 
 Read-only captures of two NTSC-U games on 2026-12-19, checked against
@@ -294,6 +307,19 @@ the level 12 moby update assembly. The observed values predate the fix.
   Phase 2 holds the fish pointer with bit 0 set until 0x80080F0C.
   Earlier captures 1,795 ticks apart showed a stale 1, all 17 fish
   in phases 0/1 and both players at 5/10. A 1 during flight is valid.
+- At 0/10 both live games had two phase-2 fish at waypoint 9, with
+  no active route. Fish 272/273 had AI +0x2C timers 300/132 and fish
+  274/276 had 900/732. A later capture showed one waiter and active
+  jumps. At 0x800809BC the timeout starts at 1200. 0x80080EF4 calls
+  0x80037EF0 to subtract 0x80067018 (2 in these captures). Nearby
+  contenders check ownership at 0x80080C38 and can overwrite it at
+  0x80080F18 on every update. Expiry returns the fish to phase 1.
+  The exact frame of spontaneous recovery was not captured.
+- The native phase-3 route update checks result 0x8000 at 0x80080FF0
+  and enters phase 4 at 0x800810BC after player and controller checks.
+  There is no second airborne-fish check in that branch. One prior 2/10
+  multiplayer capture had fish 251 and 270 in phase 4 at waypoint 0.
+  This does not establish how often overlaps occur in single player.
 - At 4/10 both live clients had fish 277 (last fixed moby, AI 0x80199760)
   in phase 4 below Z -71000000, still holding the reservation. AI +0xC
   indexes 16-byte waypoints starting at route +12, with count at route +0.

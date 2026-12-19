@@ -249,6 +249,7 @@ static struct {
     unsigned last_hit[SPYRO_MP_MAX_PLAYERS];
     unsigned yellow, fish, sequence, tile_tick, reward_tick;
     unsigned launched[W_MAX_MOBYS];
+    unsigned gates;
 } s_puzzle;
 static void idol_action(CPUState* cpu);
 static void idol_sequence_camera(CPUState* cpu);
@@ -846,8 +847,13 @@ static int water_anim(uint32_t id) {
     return s_level == W_AQUARIA && ((id >= 1u && id <= 5u) || (id >= 8u && id <= 13u));
 }
 
+int spyro_mp_world_gate_started(uint32_t id) {
+    return s_base && s_level == 12 && id < 5 && (s_puzzle.gates & (1u << id)) &&
+           psx_mod_read_word(W_LEVEL_ADDR) == 12;
+}
+
 static int local_terrain_anim(uint32_t id) {
-    if (s_level == 12 && id == 8) return 1;
+    if (s_level == 12 && (id < 5 || id == 8)) return 1;
     /* The initial drop plays on both clients. A completed room also calls
      * TerrainAnimFlags before setting frame 38, so ignore that effect. */
     return water_anim(id) || (s_level == W_COLOSSUS && id == W_YETI_TERRAIN &&
@@ -2052,6 +2058,7 @@ static void idol_receive(const uint8_t* msg, int from, int slot) {
     if (s_puzzle.final_throw) stages &= ~2u;
     s_puzzle.stages |= stages;
     s_puzzle.active |= msg[3] & 1;
+    s_puzzle.gates |= (msg[3] >> 1) & 0x1Fu;
     if ((unsigned)from == s_puzzle.leader) {
         if (s_puzzle.last_sync && (int32_t)(serial - s_puzzle.last_sync) <= 0) return;
         s_puzzle.last_sync = serial;
@@ -2141,9 +2148,56 @@ static void idol_recover_jump(uint32_t fish) {
                       (fish - s_base) / W_MOBY, z, point);
 }
 
+/* A second start closes an open gate. Replicate openings, never toggles.
+ * The workers can swap assignments, so read their current animation IDs.
+ * A finished worker also recovers a closed gate after a missed transition. */
+static void idol_gates(CPUState* cpu) {
+    unsigned finished = 0;
+    for (unsigned i = 204; i <= 208; ++i) {
+        const uint32_t worker = s_base + i * W_MOBY;
+        if (moby_type(worker) != 0x11C || psx_mod_read_byte(worker + 0x48) != 0x5F) continue;
+        const uint32_t ai = psx_mod_read_word(worker);
+        if (!in_ram(ai) || (ai & 3) || !in_ram(ai + 0x13)) continue;
+        const unsigned id = psx_mod_read_word(ai + 0x10);
+        if (id < 5) finished |= 1u << id;
+    }
+    s_puzzle.gates |= finished;
+    const uint32_t table = W_ANIM_LISTS + 6 * 8;
+    const unsigned count = psx_mod_read_word(table);
+    const uint32_t list = psx_mod_read_word(table + 4);
+    if (!count || count > 512 || !in_ram(list) || !in_ram(list + 4 * count - 1)) return;
+    for (unsigned i = 0; i < count; ++i) {
+        const uint32_t e = psx_mod_read_word(list + 4 * i);
+        if (!in_ram(e) || !in_ram(e + 3)) continue;
+        const unsigned id = psx_mod_read_byte(e);
+        if (id >= 5) continue;
+        const unsigned bit = 1u << id;
+        if (!(psx_mod_read_byte(e + 1) & 2) || psx_mod_read_byte(e + 2)) {
+            s_puzzle.gates |= bit;
+            continue;
+        }
+        if (!(s_puzzle.gates & bit)) continue;
+        /* Native restore at 0x8007A900 resumes at frame 13. Each mesh
+         * and collision track advances to its own stop (14 or 15). */
+        const CPUState saved = *cpu;
+        cpu->a0 = id;
+        cpu->a1 = 0xFC;
+        cpu->a2 = 0;
+        g_mp_api->call(cpu, W_ANIM_FN);
+        if (finished & bit) {
+            cpu->a0 = id;
+            cpu->a1 = 13;
+            cpu->a2 = 0;
+            g_mp_api->call(cpu, W_ANIM_FRAME);
+        }
+        *cpu = saved;
+    }
+}
+
 static void idol_sync(CPUState* cpu, int slot) {
     const uint32_t m = idol_mouth();
     if (!m) return;
+    idol_gates(cpu);
     const uint32_t ai = psx_mod_read_word(m);
     for (unsigned i = 0; i < 3; ++i)
         if (psx_mod_read_byte(W_IDOL_FLAGS + i)) s_puzzle.stages |= 1u << i;
@@ -2169,7 +2223,9 @@ static void idol_sync(CPUState* cpu, int slot) {
     /* Rebuild the school's transient reservation from live swimmers.
      * Bit zero alone must not block a new jump after the last fish returns. */
     if (s_puzzle.jump_slot) {
+        const uint32_t held = psx_mod_read_word(s_puzzle.jump_slot);
         uint32_t owner = 0;
+        unsigned waiting = 0;
         int busy = 0;
         for (int i = 0; i < s_count; ++i) {
             uint32_t f = s_base + (unsigned)i * W_MOBY;
@@ -2177,10 +2233,32 @@ static void idol_sync(CPUState* cpu, int slot) {
             unsigned phase = psx_mod_read_byte(f + 0x48);
             if (!idol_flight(phase)) s_puzzle.launched[i] = 0;
             if (phase == 4) idol_recover_jump(f);
-            if (phase == 2) owner = f | 1u;
+            if (phase == 2) {
+                ++waiting;
+                if (!owner || (held & ~1u) == f) owner = f | 1u;
+            }
             if (phase >= 3 && phase <= 8) busy = 1;
         }
-        uint32_t held = psx_mod_read_word(s_puzzle.jump_slot);
+        /* Each phase-2 fish checks the previous owner's pointer at
+         * 0x80080C38, then writes its own at 0x80080F18. Two contenders
+         * can keep each other waiting until the 1200-tick timeout.
+         * Keep the current reservation and take the native timeout path
+         * for duplicate waiters only. Never interrupt a running route. */
+        if (!busy && waiting > 1) {
+            for (int i = 0; i < s_count; ++i) {
+                const uint32_t f = s_base + (unsigned)i * W_MOBY;
+                if ((f | 1u) == owner || moby_type(f) != W_IDOL_FISH ||
+                    psx_mod_read_byte(f + 0x48) != 2) continue;
+                const uint32_t p = psx_mod_read_word(f);
+                if (!in_ram(p) || (p & 3) || !in_ram(p + W_FISH_AI - 1) ||
+                    psx_mod_read_word(p + 0x10) != s_puzzle.jump_slot) continue;
+                if (getenv("SPYRO_MP_IDOL_LOG"))
+                    g_mp_api->log(s_self, OP_MOD_LOG_INFO, "idol fish duplicate=%d timer=%u owner=%08x",
+                                  i, rd16(p + 0x2C), owner);
+                wr16(p + 0x2C, 0);
+                psx_mod_write_byte(f + 0x48, 1);
+            }
+        }
         if (!busy && held != owner) {
             psx_mod_write_word(s_puzzle.jump_slot, owner);
             if (getenv("SPYRO_MP_IDOL_LOG"))
@@ -2188,7 +2266,8 @@ static void idol_sync(CPUState* cpu, int slot) {
         }
     }
     if (s_frame % 5) return;
-    uint8_t msg[IDOL_BYTES] = {'I','S', (uint8_t)s_puzzle.stages, (uint8_t)s_puzzle.active};
+    uint8_t msg[IDOL_BYTES] = {'I','S', (uint8_t)s_puzzle.stages,
+                               (uint8_t)(s_puzzle.active | (s_puzzle.gates << 1))};
     memcpy(msg + 4, &s_frame, 4);
     if (idol_recent(s_puzzle.hit_tick, 35)) {
         memcpy(msg + 8, &s_puzzle.hit_tick, 4);

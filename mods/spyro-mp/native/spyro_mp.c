@@ -73,7 +73,7 @@ int spyro_mp_world_init(openpete_mod_t* self);
 void spyro_mp_world_add_gem(uint32_t gem);
 uint32_t spyro_mp_world_anim_flags(uint32_t id);
 void spyro_mp_world_anim_changed(uint32_t id, uint32_t and_mask, uint32_t or_bits);
-int spyro_mp_world_refuse_dialog(uint32_t moby);
+int spyro_mp_world_refuse_dialog(uint32_t moby, uint32_t return_addr);
 int spyro_mp_menu_pad(uint32_t raw, uint32_t* block);   /* spyro_mp_menu.c */
 void spyro_mp_menu_tick(CPUState* cpu);
 void spyro_mp_room_input(openpete_mod_t* self, uint32_t* block);
@@ -733,7 +733,7 @@ static void on_terrain_anim(CPUState* cpu) {
 
 /* StartDialog(moby, ...): not for an NPC whose state is another player's. */
 static void on_start_dialog(CPUState* cpu) {
-    if (spyro_mp_world_refuse_dialog(cpu->a0)) {
+    if (spyro_mp_world_refuse_dialog(cpu->a0, cpu->ra)) {
         static unsigned n;
         if (getenv("SPYRO_MP_DEBUG") && (n++ % 30u) == 0u)
             g_mp_api->log(g_self, OP_MOD_LOG_INFO, "dialog of moby %08x refused: its state is another player's", cpu->a0);

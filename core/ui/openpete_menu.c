@@ -50,7 +50,7 @@ enum { ROW_DISPLAY, ROW_ASPECT, ROW_FPS, ROW_FOV, ROW_SHOWFPS, ROW_VSYNC, ROW_SS
 static const char* const ROW_LABEL[ROW_COUNT] = {
     "DISPLAY", "ASPECT", "FPS LIMIT", "FOV", "SHOW FPS", "VSYNC", "SSAA", "WOBBLE",
     "PIXELATION", "TEXTURES", "DITHER", "LOD", "FOG", "VISUAL", "PREFERENCES",
-    "CONTROLS", "ADVANCED", "EXIT GAME",
+    "CONTROLS", "CHEATS", "EXIT GAME",
 };
 
 
@@ -931,42 +931,51 @@ static void ct_tick(void) {
  * Development and odd-job rows, kept off the main list: the free camera,
  * the save-state keys (off unless turned on here: with the online mod they
  * also allow rewind, which can desync a session) and the dev overlay. */
-enum { AD_FREECAM, AD_STATES, AD_COMPLETE_GAME, AD_BACK, AD_COUNT };
-static const char* const AD_LABEL[AD_COUNT] = { "FREECAM", "SAVE STATES", "100% SAVE", "BACK" };
+enum { AD_FREECAM, AD_STATES, AD_COMPLETE_GAME, AD_SPEED, AD_TP, AD_BACK, AD_COUNT };
+static const char* const AD_LABEL[AD_COUNT] = { "FREECAM", "SAVE STATES", "100% SAVE", "/SPEED", "/TP", "BACK" };
 static const char* const AD_HINT[AD_COUNT] = {
     "FLY THE CAMERA FREELY", "KEYS 1 SAVE, 2 LOAD, 3 SLOT. FOR TESTING",
-    "NEW GAMES START COMPLETE IN OFF OR HOST MODE", "BACK TO SETTINGS",
+    "NEW GAMES START COMPLETE IN OFF OR HOST MODE",
+    "HOST ENABLES /SPEED FOR EVERYONE",
+    "HOST ENABLES /TP FOR EVERYONE", "BACK TO SETTINGS",
 };
-static const char AD_COMPLETE_KEY[] = "developer.complete_new_game";
-static int s_ad_complete_row = -1;
+static const char* const ad_keys[] = {
+    "developer.complete_new_game", "developer.speed", "developer.teleport"
+};
+static int ad_rows[AD_COUNT], ad_end;
 
 static void ad_load(void) {
-    s_ad_complete_row = -1;
+    ad_end = AD_COMPLETE_GAME;
     const int mi = room_mod_index();
     if (mi < 0 || !openpete_mods_is_enabled(ROOM_MOD_ID)) return;
     const int count = openpete_mods_cfg_row_count(mi);
-    for (int i = 0; i < count; ++i) {
-        openpete_mods_cfg_row_t row;
-        if (openpete_mods_cfg_row(mi, i, &row) && row.key && strcmp(row.key, AD_COMPLETE_KEY) == 0) {
-            s_ad_complete_row = i;
-            return;
+    room_load();
+    for (; ad_end < AD_BACK; ++ad_end) {
+        if (ad_end == AD_SPEED && s_room_mode == 2) break;
+        int i = 0;
+        for (; i < count; ++i) {
+            openpete_mods_cfg_row_t row;
+            if (openpete_mods_cfg_row(mi, i, &row) && row.key &&
+                !strcmp(row.key, ad_keys[ad_end - AD_COMPLETE_GAME])) break;
         }
+        if (i == count) break;
+        ad_rows[ad_end] = i;
     }
 }
 
-static int ad_back_row(void) { return s_ad_complete_row >= 0 ? AD_BACK : AD_COMPLETE_GAME; }
+static int ad_back_row(void) { return ad_end; }
 static int ad_row(int row) { return row == ad_back_row() ? AD_BACK : row; }
 
-static int ad_complete_enabled(void) {
-    openpete_mods_cfg_row_t row;
-    return s_ad_complete_row >= 0 && openpete_mods_cfg_row(room_mod_index(), s_ad_complete_row, &row) && row.ival;
+static int ad_enabled(int row) {
+    openpete_mods_cfg_row_t value;
+    return row < ad_end && openpete_mods_cfg_row(room_mod_index(), ad_rows[row], &value) && value.ival;
 }
 
 static const char* ad_value(int row) {
     switch (ad_row(row)) {
     case AD_FREECAM: return on_off(s_freecam_idx);
     case AD_STATES:  return on_off(openpete_dev_state_keys_enabled());
-    case AD_COMPLETE_GAME: return on_off(ad_complete_enabled());
+    case AD_COMPLETE_GAME: case AD_SPEED: case AD_TP: return on_off(ad_enabled(row));
     default:         return "";
     }
 }
@@ -982,9 +991,9 @@ static void ad_adjust(int step) {
         openpete_dev_state_keys_set(!openpete_dev_state_keys_enabled());   /* host-control: exempt: session dev switch */
         openpete_osd_notify("host", "menu.states", 0, "SAVE STATES: %s", on_off(openpete_dev_state_keys_enabled()));
         break;
-    case AD_COMPLETE_GAME: {
+    case AD_COMPLETE_GAME: case AD_SPEED: case AD_TP: {
         const openpete_mods_cfg_edit_t edit = {
-            .key = AD_COMPLETE_KEY, .type = 'b', .ival = !ad_complete_enabled(),
+            .key = ad_keys[s_cursor - AD_COMPLETE_GAME], .type = 'b', .ival = !ad_enabled(s_cursor),
         };
         if (openpete_mods_cfg_apply(room_mod_index(), 1, &edit) != 0)   /* host-control: exempt: mod config */
             openpete_osd_notify("host", "menu.complete_game", 0, "COULD NOT SAVE SETTING");
@@ -1290,7 +1299,7 @@ const char* openpete_menu_title(void) {
     switch (s_page) {
     case MENU_PAGE_ROOM:     return "ROOM SETUP";
     case MENU_PAGE_CONTROLS: return "CONTROLS";
-    case MENU_PAGE_ADVANCED: return "ADVANCED";
+    case MENU_PAGE_ADVANCED: return "CHEATS";
     case MENU_PAGE_VISUAL:   return "VISUAL";
     case MENU_PAGE_PREFS:    return "PREFS";
     default:                 return "SETTINGS";

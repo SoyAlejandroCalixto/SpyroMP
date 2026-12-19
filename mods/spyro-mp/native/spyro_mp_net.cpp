@@ -81,10 +81,10 @@ typedef int sock_t;
 namespace {
 
 constexpr uint32_t kMagic = 0x504D3253u;   /* "S2MP" */
-constexpr uint8_t kVersion = 8;  /* guests honor a host closing its game */
+constexpr uint8_t kVersion = 10;  /* host cheat permissions and Idol Springs events */
 constexpr double kTimeout = 5.0;
 constexpr double kSendInterval = 1.0 / 30.0;
-constexpr int kWorldPerPacket = 4;         /* 4 entries fit in one 1043-byte WORLD datagram. */
+constexpr int kWorldPerPacket = 4;         /* 4 entries fit in one 1047-byte WORLD datagram. */
 
 enum : uint8_t { HELLO = 1, WELCOME, REJECT, STATE, WORLD, NAMES, BYE, PUNCH, MSG, CARDREQ, CARD };
 
@@ -134,6 +134,7 @@ std::deque<SpyroMpChatLine> g_chat;
 std::deque<uint32_t> g_chat_seen[SPYRO_MP_MAX_PLAYERS];
 double g_chat_last[SPYRO_MP_MAX_PLAYERS]{};
 uint32_t g_chat_id;
+char g_command[SPYRO_MP_CHAT_CAP]{};
 
 double now_s();
 
@@ -162,6 +163,7 @@ void add_chat(const char* name, const char* text, size_t n, double t) {
 }
 
 void reset_chat() {
+    g_command[0] = 0;
     g_chat.clear();
     g_chat_pending.clear();
     for (int i = 0; i < SPYRO_MP_MAX_PLAYERS; ++i) {
@@ -326,10 +328,10 @@ struct Buf {
     void snap(const SpyroMpSnapshot& s) {
         u16(s.level); u16(s.game_state); raw(s.block, SPYRO_MP_BLOCK); raw(s.shadow, SPYRO_MP_SHADOW);
         raw(s.sparx, SPYRO_MP_SPARX); raw(s.flame, SPYRO_MP_FLAME); u32(s.frame); u32(s.attack_id);
-        u8(s.attack); u8(s.in_water); u8(s.can_hit); u8(s.interactions); u8(s.effect);
+        u8(s.attack); u8(s.in_water); u8(s.can_hit); u8(s.interactions); u8(s.effect); u8(s.cheats);
     }
 };
-constexpr size_t kSnapBytes = 17 + SPYRO_MP_BLOCK + SPYRO_MP_SHADOW + SPYRO_MP_SPARX + SPYRO_MP_FLAME;
+constexpr size_t kSnapBytes = 18 + SPYRO_MP_BLOCK + SPYRO_MP_SHADOW + SPYRO_MP_SPARX + SPYRO_MP_FLAME;
 
 struct Reader {
     const uint8_t* d;
@@ -342,7 +344,7 @@ struct Reader {
     void snap(SpyroMpSnapshot& s) {
         s.level = u16(); s.game_state = u16(); raw(s.block, SPYRO_MP_BLOCK); raw(s.shadow, SPYRO_MP_SHADOW);
         raw(s.sparx, SPYRO_MP_SPARX); raw(s.flame, SPYRO_MP_FLAME); s.frame = u32(); s.attack_id = u32();
-        s.attack = u8(); s.in_water = u8(); s.can_hit = u8(); s.interactions = u8(); s.effect = u8();
+        s.attack = u8(); s.in_water = u8(); s.can_hit = u8(); s.interactions = u8(); s.effect = u8(); s.cheats = u8();
     }
 };
 
@@ -695,6 +697,7 @@ void host_loop(sock_t s, int gen) {
                     if (g_slots[idx].has_state && (int32_t)(incoming - g_slots[idx].seq) <= 0) continue;
                     g_slots[idx].seq = incoming;
                     SpyroMpSnapshot snap; r.snap(snap);
+                    snap.cheats = 0;
                     push_snapshot(g_slots[idx].peer, snap, t, !g_slots[idx].has_state);
                     g_slots[idx].has_state = true;
                     g_slots[idx].last_heard = t;
@@ -720,6 +723,8 @@ void host_loop(sock_t s, int gen) {
                     size_t len = r.u16();
                     if (len <= SPYRO_MP_MSG_MAX && r.ok(len)) {
                         const uint8_t* body = r.d + r.i;
+                        if (len == 5 && body[0] == 't' && body[1] == 'p' &&
+                            (!g_local_valid || !(g_local.cheats & MP_TELEPORT))) continue;
                         push_in(idx, body, len);
                         Buf b; b.head(MSG); b.u8((uint8_t)idx); b.u16((uint16_t)len); b.raw(body, len);
                         for (int dst = 1; dst < SPYRO_MP_MAX_PLAYERS; ++dst)
@@ -1125,6 +1130,13 @@ extern "C" void spyro_mp_net_publish(const SpyroMpSnapshot* snap) {
     if (snap->game_state == 0x0B) g_guest_exit = false;
 }
 
+extern "C" int spyro_mp_room_cheats(void) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (g_my_slot == 0) return g_local_valid ? g_local.cheats : 0;
+    const auto& host = g_slots[0];
+    return g_my_slot > 0 && host.used && host.has_state ? host.peer.cur.cheats : 0;
+}
+
 extern "C" int spyro_mp_net_peers(SpyroMpPeer* out, int max) {
     std::lock_guard<std::mutex> lk(g_mu);
     int n = 0;
@@ -1150,10 +1162,29 @@ extern "C" int spyro_mp_net_roster(SpyroMpPeer* out, int max) {
     return n;
 }
 
+extern "C" int spyro_mp_take_command(char* out) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (!g_command[0]) return 0;
+    std::strcpy(out, g_command);
+    g_command[0] = 0;
+    return 1;
+}
+
+extern "C" void spyro_mp_feedback(const char* text) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    add_chat("Cheats", text, std::strlen(text), now_s());
+}
+
 extern "C" int spyro_mp_net_chat_send(const char* line) {
     const size_t len = std::strlen(line);
     if (!valid_chat(line, len)) return 0;
     std::lock_guard<std::mutex> lk(g_mu);
+    if ((!std::strncmp(line, "/tp", 3) && (!line[3] || line[3] == ' ')) ||
+        (!std::strncmp(line, "/speed", 6) && (!line[6] || line[6] == ' '))) {
+        if (g_my_slot < 0 || g_command[0] || len >= sizeof g_command) return 0;
+        std::memcpy(g_command, line, len + 1);
+        return 1;
+    }
     const double t = now_s();
     if (g_my_slot < 0 || t - g_chat_last[g_my_slot] < 0.75) return 0;
     g_chat_last[g_my_slot] = t;

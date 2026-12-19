@@ -88,6 +88,9 @@
 #define W_DEMO_ADDR   0x80067024u
 #define W_LEVEL_ADDR  0x80066F90u  /* current level id */
 #define W_GLIMMER     11u
+#define W_GLIMMER_LEVEL_INDEX 1
+#define W_GLIMMER_ZOE 0x110u
+#define W_GLIMMER_TUTORIAL_ZOE 27
 #define W_GLIMMER_CUTTER 0x1CCu
 #define W_GLIMMER_LAMP 0x21Cu
 #define W_GLIMMER_LAMP_LIGHT 0x22Cu
@@ -157,6 +160,11 @@
 #define W_SPYRO_ADDR  0x80069FF0u  /* Spyro x,y,z (s32) */
 #define W_MOBYS_PTR   0x80066F14u  /* pointer to the level's moby array */
 #define W_MOBY        0x58
+#define W_IDOL_FISH   0x19Fu
+#define W_FISH_AI     0x30u
+#define W_IDOL_FLAGS  0x8006ABF8u
+#define W_MOUTH       224
+#define W_FOREMAN     267
 #define W_MAX_MOBYS   512
 #define W_AI_MAX      256          /* bytes of AI block sent at most */
 #define W_SYNC_DIST   16000        /* we send only objects this close to us */
@@ -194,6 +202,8 @@ static uint8_t s_gem_colour[W_GEM_KEYS]; /* fixed loose gems and gem-bearing con
 static uint8_t s_drop_pending[W_GEM_BYTES], s_drop_sent[W_GEM_BYTES];
 static unsigned s_drop_spawned;
 static unsigned s_frame;
+static uint32_t s_manual_talk;
+static void on_talk_check(CPUState* cpu);
 static unsigned s_gems_sent, s_gems_recv;
 static unsigned s_stat_sent, s_stat_recv, s_stat_applied, s_gone_sent, s_gone_recv, s_gone_applied;
 static uint16_t s_sent_n[W_MAX_MOBYS], s_applied_n[W_MAX_MOBYS], s_kept_n[W_MAX_MOBYS];
@@ -223,9 +233,34 @@ static void on_aquaria_swim_entry(CPUState* cpu);
 static int32_t aquaria_water_plane(void);
 
 static openpete_mod_t* s_self;
+static void idol_controller(CPUState* cpu);
+static void idol_camera(CPUState* cpu);
+static int s_local_finish;
+static unsigned s_dancers;
+static uint8_t s_remote_break[W_MAX_MOBYS];
+static struct {
+    uint32_t fish_dialog, tile, reward_npc;
+    uint32_t jump_slot;
+    unsigned stages, active, last_sync, leader, last_owner;
+    int school;
+    unsigned swallowed[W_MAX_MOBYS];
+    unsigned hit_tick, hit_index;
+    uint8_t final_throw;
+    unsigned last_hit[SPYRO_MP_MAX_PLAYERS];
+    unsigned yellow, fish, sequence, tile_tick, reward_tick;
+    unsigned launched[W_MAX_MOBYS];
+} s_puzzle;
+static void idol_action(CPUState* cpu);
+static void idol_sequence_camera(CPUState* cpu);
 
 int spyro_mp_world_init(openpete_mod_t* self) {
     s_self = self;
+    if (g_mp_api->override_addr(self, 0x8003A98Cu, on_talk_check) != 0) return -1;
+    if (g_mp_api->override_addr(self, 0x8001BF6Cu, idol_controller) != 0 ||
+        g_mp_api->override_addr(self, 0x8001F4A4u, idol_camera) != 0) return -1;
+    if (g_mp_api->override_addr(self, 0x80050648u, idol_action) != 0 ||
+        g_mp_api->override_addr(self, 0x800506ACu, idol_action) != 0 ||
+        g_mp_api->override_addr(self, 0x8001F24Cu, idol_sequence_camera) != 0) return -1;
     void* view = NULL;
     s_volume_offset = g_mp_api->guest_alloc(self, 3 * sizeof(uint32_t), 4, 0, &view);
     if (!s_volume_offset || !view) return -1;
@@ -250,6 +285,7 @@ static int cmp_u32(const void* a, const void* b) {
 static uint32_t moby_type(uint32_t moby);
 static uint32_t hash_object(uint32_t moby, int ai_len);
 static uint16_t rd16(uint32_t a);
+static void wr16(uint32_t a, uint16_t v);
 
 /* A new level (or a reloaded one): count the mobys and size their blocks. */
 #define W_ARRAY_END  0x800670BCu  /* end of the level's fixed moby array */
@@ -268,6 +304,9 @@ static void scan(uint32_t base, uint16_t level) {
     static uint32_t ptrs[W_MAX_MOBYS];
     s_base = base;
     s_level = level;
+    s_local_finish = s_dancers = 0;
+    memset(s_remote_break, 0, sizeof s_remote_break);
+    memset(&s_puzzle, 0, sizeof s_puzzle);
     s_count = 0;
     s_water_applied = 0;
     s_water_level_tick = 0;
@@ -311,9 +350,28 @@ static void scan(uint32_t base, uint16_t level) {
             /* the last block (or one followed by the moby array) */
             if (p < base && p + len > base) len = base - p;
         }
+        /* The first fish's allocation also contains the entire school's
+         * jump reservation and route. Neither belongs to that fish. */
+        /* Fish 277 is the final fixed allocation. Its jump velocity and
+         * waypoint must travel with phase 4 even without a following AI. */
+        if (level == 12 && moby_type(m) == W_IDOL_FISH &&
+            in_ram(p) && !(p & 3) && in_ram(p + W_FISH_AI - 1) &&
+            (len >= W_FISH_AI || (!len && i == s_count - 1 &&
+             psx_mod_read_word(p + 0x28) == W_MOUTH &&
+             psx_mod_read_word(p + 0x10) == s_puzzle.jump_slot && s_puzzle.jump_slot)))
+            len = W_FISH_AI;
         s_ai_len[i] = (uint16_t)(len & ~3u);
         s_ai_ptr[i] = p;
         const uint32_t type = moby_type(m);
+        if (level == 12 && type == W_IDOL_FISH && len == W_FISH_AI &&
+            psx_mod_read_word(p + 0x10) == p + W_FISH_AI &&
+            psx_mod_read_word(p + 4) == p + W_FISH_AI + 4)
+            s_puzzle.jump_slot = p + W_FISH_AI;
+        /* The six dancers drive the shared counters. The controller and
+         * its reward NPC must run the final camera and talk queue locally.
+         * Streaming either can skip the hand-off or consume the forced talk. */
+        if (level == 12 && type == 0x122 && len >= 0x24)
+            mark_local_links(i, p, 0x20, 0x20);
         if (level == W_COLOSSUS && type == W_YETI_TYPE && len >= 0x30)
             mark_local_links(i, p, 0x24, 0x2C);
         if (level == W_COLOSSUS && type == W_COLOSSUS_MONK && len >= 0x68 &&
@@ -392,8 +450,15 @@ static uint32_t moby_type(uint32_t moby) { return psx_mod_read_word(moby + 0x34)
 /* These scripts drive local camera or player state. Their shared effects
  * travel through the level event or purchase summaries. */
 static int local_script_actor(int i, uint32_t type) {
+    /* A foreman's dialogue, visibility and camera belong to the local
+     * script. The room shares the prerequisites, never the NPC image. */
+    if (s_level == 12 && ((type == 0x124 && i >= 267 && i <= 269) ||
+        (type == 0x404 && i == W_MOUTH) || (type == 0x1E5 && (s_puzzle.stages & 1)))) return 1;
     if (s_local_actor[i]) return 1;
     if (s_level == W_GLIMMER) {
+        /* The checkpoint zap continues directly into a second dialogue
+         * at 0x80074718. Only this Spyro can advance that tutorial. */
+        if (type == W_GLIMMER_ZOE && i == W_GLIMMER_TUTORIAL_ZOE) return 1;
         switch (type) {
         /* The big gem's lamp mask launches the camera sequence. Keep its
          * inputs, scripted actors and spawned effects on the same client. */
@@ -782,6 +847,7 @@ static int water_anim(uint32_t id) {
 }
 
 static int local_terrain_anim(uint32_t id) {
+    if (s_level == 12 && id == 8) return 1;
     /* The initial drop plays on both clients. A completed room also calls
      * TerrainAnimFlags before setting frame 38, so ignore that effect. */
     return water_anim(id) || (s_level == W_COLOSSUS && id == W_YETI_TERRAIN &&
@@ -908,7 +974,204 @@ static void on_water_probe(CPUState* cpu) {
     }
 }
 
+/* At the controller's distance check, all six dancer states are available.
+ * Count each once, even when a remote snapshot replays a regeneration. */
+static void idol_controller(CPUState* cpu) {
+    if (cpu->ra == 0x8007E2B8u && s_base && s_level == 12 &&
+        psx_mod_read_word(W_LEVEL_ADDR) == 12 && in_ram(cpu->s1)) {
+        unsigned mask = 0, broken = 0, settled = 0, found = 0;
+        int local = 0;
+        for (int i = 0; i < s_setup && found < 6; ++i) {
+            const uint32_t m = s_base + W_MOBY * (uint32_t)i;
+            if (moby_type(m) != 0x121) continue;
+            const uint32_t ai = psx_mod_read_word(m);
+            if (!in_ram(ai) || psx_mod_read_word(ai + 4) != (cpu->s3 - s_base) / W_MOBY) continue;
+            const unsigned bit = 1u << found++;
+            const unsigned phase = psx_mod_read_byte(m + 0x48);
+            const unsigned idol = psx_mod_read_word(ai);
+            if (phase != 1 && phase != 2 && phase != 5) {
+                if (!phase && idol < (unsigned)s_setup &&
+                    !psx_mod_read_byte(s_base + W_MOBY * idol + 0x48))
+                    s_remote_break[i] = s_remote_break[idol] = 0;
+                continue;
+            }
+            ++broken;
+            settled += phase == 5;
+            mask |= bit;
+            if (!(s_dancers & bit) && idol < (unsigned)s_setup) {
+                const uint32_t target = s_base + W_MOBY * idol;
+                const Player me = { rd(W_SPYRO_ADDR), rd(W_SPYRO_ADDR + 4), rd(W_SPYRO_ADDR + 8), 0 };
+                local |= (rd(W_SPYRO_ADDR + 0x58) == 9 || rd(W_SPYRO_ADDR + 0x50) == 0x3D) &&
+                    dist2(&me, rd(target + 12), rd(target + 16), rd(target + 20)) < 0x1000 * 0x1000 &&
+                    !s_remote_break[idol] && !s_remote_break[i];
+            }
+        }
+        const unsigned state = psx_mod_read_byte(cpu->s3 + 0x48);
+        if (found == 6 && (state < 4 || state == 9)) {
+            if (mask != s_dancers) s_local_finish = broken == 6 && local;
+            const uint32_t before = psx_mod_read_word(cpu->s1 + 4);
+            const uint32_t counts = broken | (settled << 16);
+            if (before != counts) psx_mod_write_word(cpu->s1 + 4, counts);
+            if (getenv("SPYRO_MP_IDOL_LOG") && (mask != s_dancers || before != counts))
+                g_mp_api->log(s_self, OP_MOD_LOG_INFO, "idol mask=%02x counters=%08x -> %08x local=%d",
+                              mask, before, counts, s_local_finish);
+            s_dancers = mask;
+        }
+    }
+    g_mp_api->base(cpu);
+}
+
+static void idol_camera(CPUState* cpu) {
+    if (cpu->ra == 0x8007E390u && s_base && s_level == 12 && !s_local_finish) {
+        if (getenv("SPYRO_MP_IDOL_LOG")) g_mp_api->log(s_self, OP_MOD_LOG_INFO, "idol spectator camera skipped");
+        return;
+    }
+    g_mp_api->base(cpu);
+}
+
+static int idol_recent(unsigned tick, unsigned limit) {
+    return tick && s_frame - tick <= limit;
+}
+
+/* These calls are inside the native action branches. A received moby
+ * snapshot can advance the puzzle without executing the local action. */
+static void idol_action(CPUState* cpu) {
+    if (s_base && s_level == 12 && psx_mod_read_word(W_LEVEL_ADDR) == 12) {
+        const uint32_t m = cpu->s3;
+        const unsigned idx = (m - s_base) / W_MOBY;
+        if (idx < (unsigned)s_setup && m == s_base + idx * W_MOBY) {
+            switch (cpu->ra) {
+            case 0x800827DCu: { /* Local step toggled three yellow platforms. */
+                int all = 1;
+                for (int i = 0; i < s_setup; ++i) {
+                    uint32_t tile = s_base + (unsigned)i * W_MOBY;
+                    if (moby_type(tile) != 0x1E5) continue;
+                    uint32_t ai = psx_mod_read_word(tile);
+                    if (!in_ram(ai) || !psx_mod_read_byte(ai)) { all = 0; break; }
+                }
+                s_puzzle.yellow = all ? s_frame : 0;
+                break;
+            }
+            case 0x8008128Cu: /* Native flame contact before the flight. */
+                s_puzzle.launched[idx] = s_frame;
+                if (getenv("SPYRO_MP_IDOL_LOG"))
+                    g_mp_api->log(s_self, OP_MOD_LOG_INFO, "idol launch slot=%d school=%d fish=%u",
+                                  spyro_mp_net_my_slot(), s_puzzle.school, idx);
+                break;
+            case 0x800819F0u: { /* Same fish reached the mouth. */
+                const uint32_t ai = cpu->s4;
+                if (!in_ram(ai)) break;
+                const int mine = idol_recent(s_puzzle.launched[idx], 180);
+                const unsigned colour = rd16(cpu->s1);
+                /* The same flight can reach the mouth on both simulations.
+                 * Only the level leader commits the score and penalty. */
+                if (colour < 6 && (s_puzzle.leader != (unsigned)spyro_mp_net_my_slot() ||
+                    idol_recent(s_puzzle.swallowed[idx], 45))) {
+                    uint32_t tally = ai + 2 * colour;
+                    if (rd16(tally)) wr16(tally, rd16(tally) - 1);
+                }
+                if (!mine) {
+                    s_puzzle.swallowed[idx] = s_frame;
+                    break;
+                }
+                s_puzzle.hit_tick = s_frame;
+                s_puzzle.hit_index = idx;
+                s_puzzle.last_owner = (unsigned)spyro_mp_net_my_slot();
+                s_puzzle.swallowed[idx] = s_frame;
+                unsigned score = 0;
+                for (unsigned i = 0; i < 4; ++i)
+                    score += rd16(ai + 2 * i);
+                const unsigned goal = rd16(ai + 0x10);
+                s_puzzle.fish = goal && score >= goal && !psx_mod_read_word(ai + 8) &&
+                    idol_recent(s_puzzle.launched[idx], 180) ? s_frame : 0;
+                s_puzzle.launched[idx] = 0;
+                break;
+            }
+            }
+        }
+    }
+    g_mp_api->base(cpu);
+}
+
+static void idol_sequence_camera(CPUState* cpu) {
+    if (s_base && s_level == 12 && (cpu->ra == 0x8007F908u || cpu->ra == 0x8007FACCu) &&
+        !idol_recent(s_puzzle.sequence, 900)) return;
+    g_mp_api->base(cpu);
+}
+
+/* Sample before applying packets. The overlay checks this same contact
+ * pointer at 0x80082B1C and enters phase 1 on a tile press. */
+static void idol_contacts(void) {
+    if (s_puzzle.fish_dialog && psx_mod_read_byte(s_puzzle.fish_dialog + 0x48) != 2)
+        s_puzzle.fish_dialog = 0;
+    const uint32_t m = psx_mod_read_word(W_SPYRO_ADDR + 0x144);
+    if (m < s_base || (m - s_base) % W_MOBY || (m - s_base) / W_MOBY >= (unsigned)s_setup ||
+        moby_type(m) < 0x223 || moby_type(m) > 0x228 || psx_mod_read_byte(m + 0x48) != 1) return;
+    s_puzzle.tile = m;
+    s_puzzle.tile_tick = s_frame;
+    const uint32_t ai = psx_mod_read_word(m);
+    if (!in_ram(ai)) return;
+    const unsigned idx = psx_mod_read_word(ai + 4);
+    if (idx >= (unsigned)s_setup) return;
+    const uint32_t board = psx_mod_read_word(s_base + idx * W_MOBY);
+    if (!in_ram(board)) return;
+    for (unsigned off = 0; off < 12; off += 4)
+        if (psx_mod_read_word(board + off) != 0x00010001u) return;
+    s_puzzle.sequence = s_frame;
+}
+
+static int idol_relocation(CPUState* cpu) {
+    int local;
+    uint32_t npc = cpu->s3;
+    switch (cpu->ra) {
+    case 0x8007EC00u: /* Supercharge reward, queued at 0x8007EB70. */
+        local = s_local_finish;
+        npc = cpu->s0;
+        break;
+    case 0x8007F7DCu: /* The NPC resumes after accepting the fishing challenge. */
+        local = s_puzzle.fish_dialog == npc;
+        s_puzzle.fish_dialog = 0;
+        return local;
+    case 0x8007F3E0u:
+        if (!in_ram(cpu->s2)) return 0;
+        if (psx_mod_read_byte(cpu->s2) == 3) {
+            local = idol_recent(s_puzzle.yellow, 120);
+            s_puzzle.yellow = 0;
+        } else {
+            local = idol_recent(s_puzzle.fish, 180) || s_puzzle.final_throw;
+            s_puzzle.fish = 0;
+            s_puzzle.final_throw = 0;
+        }
+        break;
+    case 0x80082E70u:
+        local = s_puzzle.tile == cpu->s3 && idol_recent(s_puzzle.tile_tick, 90);
+        s_puzzle.tile = 0;
+        npc = cpu->s0;
+        break;
+    case 0x8007FA94u:
+        local = idol_recent(s_puzzle.sequence, 900);
+        s_puzzle.sequence = 0;
+        npc = cpu->s0;
+        break;
+    default: return 1;
+    }
+    if (local) {
+        s_puzzle.reward_npc = npc;
+        s_puzzle.reward_tick = s_frame;
+    } else if (in_ram(npc) && in_ram(psx_mod_read_word(npc))) {
+        /* The overlay queued forced conversation immediately before the move. */
+        psx_mod_write_byte(psx_mod_read_word(npc) + 5, 0);
+    }
+    return local;
+}
+
 static void on_aquaria_swim_entry(CPUState* cpu) {
+    if (s_base && s_level == 12 && psx_mod_read_word(W_LEVEL_ADDR) == 12) {
+        const int allow = idol_relocation(cpu);
+        if (getenv("SPYRO_MP_IDOL_LOG"))
+            g_mp_api->log(s_self, OP_MOD_LOG_INFO, "idol relocation ra=%08x allow=%d", cpu->ra, allow);
+        if (!allow) return;
+    }
     if (cpu->ra == W_AQUARIA_SWIM_ENTRY_RETURN && psx_mod_read_word(W_LEVEL_ADDR) == W_AQUARIA &&
         spyro_mp_net_my_slot() >= 0) {
         /* Finish the activator's native cutscene at their current position.
@@ -1113,18 +1376,45 @@ static void send_level_events(void) {
     spyro_mp_net_send_msg(msg, sizeof msg);
 }
 
-/* Dialogs. An NPC whose state another player streams to us (Zoe after her
- * checkpoint zap in Glimmer) reached, here too, the point where her AI
- * starts her next dialog (StartDialog 0x80015BE4), so it opened for every
- * player in the level. A dialog is refused for a moby updated from another
- * player in the last W_TALK_REMOTE frames: its state is that player's, so
- * is the dialog. The player who talks to an NPC is the one closest to it,
- * who owns it and gets no updates for it. Returns 1 to refuse. */
+/* The native check consumes AI +5 before StartDialog. Only remember a
+ * successful Triangle request with no queued conversation. The game still
+ * decides proximity, facing, eligibility and which dialogue to start. */
+static void on_talk_check(CPUState* cpu) {
+    const uint32_t npc = cpu->a0;
+    const uint32_t ai = in_ram(npc) && !(npc & 3) ? psx_mod_read_word(npc) : 0;
+    const int manual = in_ram(ai) && in_ram(ai + 5) && !psx_mod_read_byte(ai + 5) &&
+                       (psx_mod_read_word(0x800683A4u) & 0x10);
+    g_mp_api->base(cpu);
+    s_manual_talk = manual && cpu->v0 == 1 ? npc : 0;
+}
+
+/* A streamed NPC can reach StartDialog (0x80015BE4) on every client.
+ * A dialog is refused for a moby updated from another
+ * player in the last W_TALK_REMOTE frames unless the local game accepted
+ * a manual request or a known local reward. Returns 1 to refuse. */
 #define W_TALK_REMOTE 300   /* 5 s: the talker sends nothing while its dialog is open */
 int spyro_mp_world_refuse_dialog(uint32_t moby) {
+    const int manual = s_manual_talk == moby;
+    s_manual_talk = 0;
     if (!s_base || moby < s_base || (moby - s_base) % W_MOBY) return 0;
     const int i = (int)((moby - s_base) / W_MOBY);
-    return i < s_setup && s_applied_at[i] && s_frame - s_applied_at[i] <= W_TALK_REMOTE;
+    if (i >= s_setup) return 0;
+    if (s_level == 12 && moby_type(moby) == 0x232 && getenv("SPYRO_MP_IDOL_LOG"))
+        g_mp_api->log(s_self, OP_MOD_LOG_INFO, "idol reward dialogue npc=%d local=%d finisher=%d remote_tick=%u",
+                      i, s_local_actor[i], s_local_finish, s_applied_at[i]);
+    if (s_level == 12 && s_puzzle.reward_npc == moby && idol_recent(s_puzzle.reward_tick, 60)) {
+        s_puzzle.reward_npc = 0;
+        return 0;
+    }
+    if (s_level == 12 && moby_type(moby) == 0x124) {
+        const uint32_t ai = psx_mod_read_word(moby);
+        if (in_ram(ai) && psx_mod_read_byte(ai) == 4) {
+            s_puzzle.fish_dialog = moby;
+            return 0;
+        }
+    }
+    if (!manual && s_applied_at[i] && s_frame - s_applied_at[i] <= W_TALK_REMOTE) return 1;
+    return 0;
 }
 
 static void send_dyn_gems(void) {
@@ -1266,13 +1556,22 @@ static int popcount8(unsigned v) { int c = 0; for (; v; v &= v - 1) ++c; return 
 #define W_BITS_LEN    (4 + W_LEVELS + W_GEM_BYTES * W_LEVELS)
 static unsigned s_bits_sent, s_bits_recv, s_bits_merged;
 
+/* Glimmer stores the tutorial's seen flag in the same table as gems.
+ * Keep it local even when a peer visits Glimmer before we enter it. */
+static uint32_t shared_collectible_bits(int level_index, int word, uint32_t bits) {
+    if (level_index == W_GLIMMER_LEVEL_INDEX && word == W_GLIMMER_TUTORIAL_ZOE / 32)
+        bits &= ~(1u << (W_GLIMMER_TUTORIAL_ZOE % 32));
+    return bits;
+}
+
 static void send_bits(void) {
     static uint8_t msg[W_BITS_LEN];
     memset(msg, 0, sizeof(msg));
     msg[0] = 'B';
     for (int n = 0; n < W_LEVELS; ++n) msg[4 + n] = psx_mod_read_byte(W_VISITED + (uint32_t)n);
     for (int k = 0; k < 8 * W_LEVELS; ++k) {
-        const uint32_t w = psx_mod_read_word(W_GEM_BITS + 4u * (uint32_t)k);
+        const uint32_t w = shared_collectible_bits(k / 8, k % 8,
+            psx_mod_read_word(W_GEM_BITS + 4u * (uint32_t)k));
         memcpy(msg + 4 + W_LEVELS + 4 * k, &w, 4);
     }
     if (spyro_mp_net_send_msg(msg, sizeof(msg))) ++s_bits_sent;
@@ -1290,6 +1589,7 @@ static void merge_bits(const uint8_t* msg) {
             const uint32_t a = W_GEM_BITS + W_GEM_BYTES * (uint32_t)n + 4u * (uint32_t)j;
             uint32_t theirs;
             memcpy(&theirs, msg + 4 + W_LEVELS + W_GEM_BYTES * n + 4 * j, 4);
+            theirs = shared_collectible_bits(n, j, theirs);
             const uint32_t mine = psx_mod_read_word(a);
             const uint32_t missing = theirs & ~mine;
             if (!missing) continue;
@@ -1341,6 +1641,48 @@ static void merge_progress(const uint8_t* msg) {
     merge_payments(msg + 4 + 6 * W_LEVELS);
 }
 
+/* All swimmers use one jump reservation. Elect one nearby simulator for
+ * the whole pool, independent of which side a moving fish passes on. */
+static int idol_school(const Player* me, const Player* others, int n) {
+    if (s_count <= W_MOUTH) return me->slot;
+    const uint32_t m = s_base + W_MOUTH * W_MOBY;
+    const int32_t x = rd(m + 12), y = rd(m + 16), z = rd(m + 20);
+    int slot = me->slot;
+    int64_t best = INT64_MAX;
+    for (int i = -1; i < n; ++i) {
+        const Player* p = i < 0 ? me : &others[i];
+        const int64_t d = dist2(p, x, y, z);
+        /* Treat everyone at the pool as tied to avoid constant handoffs. */
+        const int64_t rank = d <= 9000LL * 9000 ? 0 : d;
+        if (rank < best || (rank == best && p->slot < slot)) {
+            best = rank;
+            slot = p->slot;
+        }
+    }
+    return slot;
+}
+
+static int idol_flight(unsigned phase) { return phase == 5 || phase == 6; }
+
+static int idol_send_fish(unsigned idx, unsigned phase, int slot) {
+    return idol_flight(phase) ? idol_recent(s_puzzle.launched[idx], 180)
+                              : slot == s_puzzle.school;
+}
+
+static int idol_accept_fish(unsigned idx, uint32_t m, unsigned incoming, int from, int slot) {
+    const unsigned phase = psx_mod_read_byte(m + 0x48);
+    /* The overlay consumes local flame contact at 80081194 next update.
+     * Do not erase it with a swimmer snapshot or replay another Spyro's hit. */
+    if (phase == 4 && (psx_mod_read_word(m + 0x18) & 0x10000)) return 0;
+    if (!idol_flight(incoming)) return from == s_puzzle.school && !idol_flight(phase);
+    if (idol_recent(s_puzzle.swallowed[idx], 45)) return 0;
+    if (idol_flight(phase) && idol_recent(s_puzzle.launched[idx], 180)) {
+        if (slot < from) return 0;
+        s_puzzle.launched[idx] = 0;
+    }
+    return 1;
+}
+
 static void send_owned(const Player* me, const Player* others, int n_others) {
     static uint8_t msg[SPYRO_MP_MSG_MAX];
     int len = 0, count = 0;
@@ -1353,7 +1695,9 @@ static void send_owned(const Player* me, const Player* others, int n_others) {
         const int gone = i < s_count && !in_ram(p);
         const int32_t x = rd(m + 0x0C), y = rd(m + 0x10), z = rd(m + 0x14);
         if (dist2(me, x, y, z) > (int64_t)W_SYNC_DIST * W_SYNC_DIST) continue;
-        if (!we_own(me, others, n_others, x, y, z)) continue;
+        if (s_level == 12 && type == W_IDOL_FISH) {
+            if (!idol_send_fish(i, psx_mod_read_byte(m + 0x48), me->slot)) continue;
+        } else if (!we_own(me, others, n_others, x, y, z)) continue;
         const int ai = gone ? 0 : s_ai_len[i];
         const uint32_t h = hash_object(m, ai);
         if (h == s_sent_hash[i] && (moby_type(m) == 1 || ++s_sent_age[i] < W_RESEND)) continue;
@@ -1679,7 +2023,294 @@ static void glimmer_apply(const uint8_t* msg, int len, int from, const Player* m
     }
 }
 
+/* The room exchanges completed stages and fish tallies. The camera, NPC
+ * dialogue and terrain animation 8 advance on their own native clocks.
+ * The lowest connected slot in the level resolves simultaneous catches. */
+#define IDOL_BYTES 24
+static uint32_t idol_mouth(void) {
+    const uint32_t m = s_base + W_MOUTH * W_MOBY;
+    if (s_level != 12 || !s_base || s_count <= 269 || moby_type(m) != 0x404 ||
+        !in_ram(psx_mod_read_word(m)) || rd16(psx_mod_read_word(m) + 0x10) != 10) return 0;
+    return m;
+}
+
+static void idol_receive(const uint8_t* msg, int from, int slot) {
+    const uint32_t m = idol_mouth();
+    if (!m || from < 0 || from >= SPYRO_MP_MAX_PLAYERS || from == slot) return;
+    const uint32_t ai = psx_mod_read_word(m);
+    uint32_t serial, hit;
+    uint16_t idx;
+    memcpy(&serial, msg + 4, 4);
+    memcpy(&hit, msg + 8, 4);
+    memcpy(&idx, msg + 12, 2);
+    unsigned stages = msg[2] & 7;
+    /* Let the last thrower's native NPC observe 99 before committing the
+     * stage flag. Writing it early skips the vanilla reward relocation. */
+    if ((unsigned)from == s_puzzle.leader && msg[23] == slot && msg[20] == 99 &&
+        !(s_puzzle.stages & 2) && idol_recent(s_puzzle.hit_tick, 180))
+        s_puzzle.final_throw = 1;
+    if (s_puzzle.final_throw) stages &= ~2u;
+    s_puzzle.stages |= stages;
+    s_puzzle.active |= msg[3] & 1;
+    if ((unsigned)from == s_puzzle.leader) {
+        if (s_puzzle.last_sync && (int32_t)(serial - s_puzzle.last_sync) <= 0) return;
+        s_puzzle.last_sync = serial;
+        if (msg[20] > 2 && msg[20] != 99) return;
+        for (int i = 0; i < 6; ++i) if (msg[14+i] > 10) return;
+        for (int i = 0; i < 6; ++i) {
+            wr16(ai + 2*i, msg[14+i]);
+        }
+        psx_mod_write_byte(m + 0x49, msg[20]);
+        wr16(ai + 0x0C, msg[21]);
+        wr16(ai + 0x12, msg[22]);
+        if (msg[20] == 99 && psx_mod_read_byte(m + 0x48)) {
+            /* The vanilla completion path stops the controller before
+             * the next update can treat 99 as a request to restart. */
+            psx_mod_write_byte(m + 0x48, 0);
+            wr16(ai + 0xE, 0);
+        }
+    } else if ((unsigned)slot == s_puzzle.leader && hit && hit != s_puzzle.last_hit[from] &&
+               idx < s_count && s_puzzle.active && !(s_puzzle.stages & 2)) {
+        s_puzzle.last_hit[from] = hit;
+        const uint32_t fish = s_base + idx * W_MOBY, p = psx_mod_read_word(fish);
+        if (moby_type(fish) != W_IDOL_FISH || !in_ram(p) || rd16(p) >= 6) return;
+        const uint32_t tally = ai + 2 * rd16(p);
+        if (!idol_recent(s_puzzle.swallowed[idx], 45) && rd16(tally) < 10)
+            wr16(tally, rd16(tally) + 1);
+        s_puzzle.swallowed[idx] = s_frame;
+        s_puzzle.last_owner = (unsigned)from;
+    }
+}
+
+static void idol_unlock(CPUState* cpu, unsigned index) {
+    const uint32_t m = s_base + index * W_MOBY;
+    if (moby_type(m) != 0x124 || psx_mod_read_byte(m + 0x48) != 0x60 ||
+        psx_mod_read_byte(m + 0x49)) return;
+    /* Native foreman hand-off at 0x8007F464. Restore its spatial link too. */
+    psx_mod_write_byte(m + 0x4C, 0x20);
+    psx_mod_write_byte(m + 0x48, 0);
+    CPUState saved = *cpu;
+    cpu->a0 = m;
+    cpu->a1 = 1;
+    g_mp_api->call(cpu, 0x80041538u);
+    *cpu = saved;
+}
+
+static void idol_check_mouth(CPUState* cpu) {
+    /* A stopped animation at frame zero is closed. Restart it once via
+     * the native terrain path so meshes and collision advance together. */
+    const uint32_t table = W_ANIM_LISTS + 6 * 8;
+    const uint32_t count = psx_mod_read_word(table), list = psx_mod_read_word(table + 4);
+    if (!count || count > 512 || !in_ram(list) || !in_ram(list + 4 * count - 1)) return;
+    for (unsigned i = 0; i < count; ++i) {
+        const uint32_t entry = psx_mod_read_word(list + 4 * i);
+        if (!in_ram(entry) || !in_ram(entry + 3) || psx_mod_read_byte(entry) != 8) continue;
+        if ((psx_mod_read_byte(entry + 1) & 2) && !psx_mod_read_byte(entry + 2)) {
+            CPUState saved = *cpu;
+            cpu->a0 = 8;
+            cpu->a1 = 0xFC;
+            cpu->a2 = 0;
+            g_mp_api->call(cpu, W_ANIM_FN);
+            *cpu = saved;
+        }
+        return;
+    }
+}
+
+/* A missed landing never times out in the overlay. Return only a fish
+ * already falling below its destination to the native landing check.
+ * The next update advances the route, releases audio and enters phase 3. */
+static void idol_recover_jump(uint32_t fish) {
+    const uint32_t ai = psx_mod_read_word(fish);
+    if (!in_ram(ai) || !in_ram(ai + W_FISH_AI - 1) ||
+        psx_mod_read_word(ai + 0x10) != s_puzzle.jump_slot) return;
+    const uint32_t route = psx_mod_read_word(ai + 4), point = psx_mod_read_word(ai + 0xC);
+    if (route != s_puzzle.jump_slot + 4 || !in_ram(route) || point >= rd16(route)) return;
+    const uint32_t target = route + 12 + 16 * point;
+    if (!in_ram(target) || !in_ram(target + 11)) return;
+    const int32_t z = (int32_t)psx_mod_read_word(fish + 0x14);
+    const int32_t goal = (int32_t)psx_mod_read_word(target + 8);
+    if ((int64_t)z >= (int64_t)goal - 0x1000 ||
+        (z >= 0 && (int16_t)rd16(ai + 0x18) >= 0)) return;
+    for (unsigned off = 0; off < 12; off += 4)
+        psx_mod_write_word(fish + 12 + off, psx_mod_read_word(target + off));
+    wr16(ai + 0x16, 0);
+    wr16(ai + 0x18, 0);
+    if (getenv("SPYRO_MP_IDOL_LOG"))
+        g_mp_api->log(s_self, OP_MOD_LOG_INFO, "idol recovered fish=%u z=%d waypoint=%u",
+                      (fish - s_base) / W_MOBY, z, point);
+}
+
+static void idol_sync(CPUState* cpu, int slot) {
+    const uint32_t m = idol_mouth();
+    if (!m) return;
+    const uint32_t ai = psx_mod_read_word(m);
+    for (unsigned i = 0; i < 3; ++i)
+        if (psx_mod_read_byte(W_IDOL_FLAGS + i)) s_puzzle.stages |= 1u << i;
+    if (psx_mod_read_byte(m + 0x48) == 1) s_puzzle.active = 1;
+    if (s_puzzle.active) s_puzzle.stages |= 1;
+    if (s_puzzle.stages & 2) s_puzzle.stages |= 1;
+    for (unsigned i = 0; i < 3; ++i)
+        if (s_puzzle.stages & (1u << i)) psx_mod_write_byte(W_IDOL_FLAGS + i, 1);
+    /* +0x49 retires the previous NPC. Only the native hand-off should
+     * set it, after the player has had a chance to finish the dialogue. */
+    if ((s_puzzle.stages & 1) && !(s_puzzle.stages & 2)) {
+        idol_unlock(cpu, W_FOREMAN);
+    }
+    if (s_puzzle.stages & 2) {
+        if (!(s_puzzle.stages & 4)) idol_unlock(cpu, 269);
+    } else if (s_puzzle.active && psx_mod_read_byte(m + 0x49) != 99) {
+        psx_mod_write_byte(m + 0x48, 1);
+        if (rd16(ai + 0xE) == 2) idol_check_mouth(cpu);
+        const uint32_t npc = psx_mod_read_word(s_base + W_FOREMAN * W_MOBY);
+        if (in_ram(npc) && psx_mod_read_byte(npc) == 4) psx_mod_write_byte(npc + 2, 2);
+    }
+
+    /* Rebuild the school's transient reservation from live swimmers.
+     * Bit zero alone must not block a new jump after the last fish returns. */
+    if (s_puzzle.jump_slot) {
+        uint32_t owner = 0;
+        int busy = 0;
+        for (int i = 0; i < s_count; ++i) {
+            uint32_t f = s_base + (unsigned)i * W_MOBY;
+            if (moby_type(f) != W_IDOL_FISH) continue;
+            unsigned phase = psx_mod_read_byte(f + 0x48);
+            if (!idol_flight(phase)) s_puzzle.launched[i] = 0;
+            if (phase == 4) idol_recover_jump(f);
+            if (phase == 2) owner = f | 1u;
+            if (phase >= 3 && phase <= 8) busy = 1;
+        }
+        uint32_t held = psx_mod_read_word(s_puzzle.jump_slot);
+        if (!busy && held != owner) {
+            psx_mod_write_word(s_puzzle.jump_slot, owner);
+            if (getenv("SPYRO_MP_IDOL_LOG"))
+                g_mp_api->log(s_self, OP_MOD_LOG_INFO, "idol fish turn %08x -> %08x", held, owner);
+        }
+    }
+    if (s_frame % 5) return;
+    uint8_t msg[IDOL_BYTES] = {'I','S', (uint8_t)s_puzzle.stages, (uint8_t)s_puzzle.active};
+    memcpy(msg + 4, &s_frame, 4);
+    if (idol_recent(s_puzzle.hit_tick, 35)) {
+        memcpy(msg + 8, &s_puzzle.hit_tick, 4);
+        memcpy(msg + 12, &s_puzzle.hit_index, 2);
+    }
+    for (int i = 0; i < 6; ++i) msg[14+i] = (uint8_t)rd16(ai + 2*i);
+    msg[20] = psx_mod_read_byte(m + 0x49);
+    msg[21] = (uint8_t)rd16(ai + 0x0C);
+    msg[22] = (uint8_t)rd16(ai + 0x12);
+    msg[23] = (uint8_t)s_puzzle.last_owner;
+    if (getenv("SPYRO_MP_IDOL_LOG") && !(s_frame % 120))
+        g_mp_api->log(s_self, OP_MOD_LOG_INFO, "idol slot=%d leader=%u stages=%u active=%u mouth=%u score=%u penalty=%u",
+            slot, s_puzzle.leader, msg[2], msg[3], rd16(ai + 14),
+            msg[14]+msg[15]+msg[16]+msg[17], msg[18]+msg[19]);
+    spyro_mp_net_send_msg(msg, sizeof msg);
+}
+
+static int teleport_enabled(void) {
+    return spyro_mp_room_cheats() & MP_TELEPORT;
+}
+
+static void teleport_to(const Player* dest) {
+    /* Release the previous area's scripted camera and re-enter normal follow. */
+    psx_mod_write_word(W_SPYRO_ADDR, (uint32_t)dest->x);
+    psx_mod_write_word(W_SPYRO_ADDR + 4, (uint32_t)dest->y);
+    psx_mod_write_word(W_SPYRO_ADDR + 8, (uint32_t)dest->z);
+    CPUState saved = *s_cpu;
+    s_cpu->a0 = s_cpu->a1 = 0;
+    g_mp_api->call(s_cpu, 0x8001F1E4u);
+    s_cpu->a0 = 0;
+    g_mp_api->call(s_cpu, 0x800216D8u);
+    *s_cpu = saved;
+}
+
+static int named_slot(const SpyroMpPeer* peers, int n, const char* name) {
+    int slot = -1;
+    for (int i = 0; i < n; ++i) {
+        if (_stricmp(peers[i].name, name)) continue;
+        if (slot >= 0) return -2;
+        slot = peers[i].slot;
+    }
+    return slot;
+}
+
+static const Player* find_player(int slot, const Player* me, const Player* others, int n) {
+    if (slot == me->slot) return me;
+    for (int i = 0; i < n; ++i) if (others[i].slot == slot) return others + i;
+    return NULL;
+}
+
+static void cheat_command(char* line, const Player* me, const Player* others, int n) {
+    char* args = strchr(line, ' ');
+    if (!args) args = line + strlen(line);
+    while (*args == ' ') ++args;
+    size_t size = strlen(args);
+    while (size && args[size - 1] == ' ') args[--size] = 0;
+    if (!strncmp(line, "/speed", 6)) {
+        if (!(spyro_mp_room_cheats() & MP_SPEED)) {
+            spyro_mp_feedback("The host has disabled /speed.");
+            return;
+        }
+        char* end;
+        double value = strtod(args, &end);
+        if (*end || !(value >= 0.1 && value <= 10)) {
+            spyro_mp_feedback("Use /speed 0.1 to 10. Reset with /speed 1.");
+            return;
+        }
+        spyro_mp_speed = value;
+        char reply[64];
+        snprintf(reply, sizeof reply, "Speed %.4gx", value);
+        spyro_mp_feedback(reply);
+        return;
+    }
+    if (!teleport_enabled()) {
+        spyro_mp_feedback("The host has disabled /tp.");
+        return;
+    }
+    static SpyroMpPeer roster[SPYRO_MP_MAX_PLAYERS];
+    const int count = spyro_mp_net_roster(roster, SPYRO_MP_MAX_PLAYERS);
+    int src = me->slot, dst = named_slot(roster, count, args);
+    if (!strcmp(args, "*")) {
+        src = 255;
+        dst = me->slot;
+    } else if (dst == -1) {
+        /* Try each boundary so names containing spaces also work. */
+        for (char* p = args; *p; ++p) {
+            if (*p != ' ') continue;
+            *p = 0;
+            int a = named_slot(roster, count, args), b = named_slot(roster, count, p + 1);
+            *p = ' ';
+            if (a < 0 || b < 0) continue;
+            if (dst >= 0) { dst = -2; break; }
+            src = a;
+            dst = b;
+        }
+    }
+    const Player* target = find_player(dst, me, others, n);
+    if (!target || (src != 255 && !find_player(src, me, others, n))) {
+        spyro_mp_feedback("Use unique names in this level. /tp NAME, /tp NAME NAME or /tp *");
+    } else if (src == me->slot) {
+        teleport_to(target);
+        spyro_mp_feedback("Teleported.");
+    } else {
+        const uint8_t msg[] = { 't', 'p', (uint8_t)s_level, (uint8_t)src, (uint8_t)dst };
+        spyro_mp_feedback(spyro_mp_net_send_msg(msg, sizeof msg) ?
+            "Teleport requested." : "Could not queue teleport.");
+    }
+}
+
 static void apply(const uint8_t* msg, int len, int from, const Player* me, const Player* others, int n_others) {
+    if (me && len == IDOL_BYTES && msg[0] == 'I' && msg[1] == 'S') {
+        idol_receive(msg, from, me->slot);
+        return;
+    }
+    if (len == 5 && msg[0] == 't' && msg[1] == 'p' && me && msg[2] == s_level &&
+        (msg[3] == me->slot || (msg[3] == 255 && msg[4] == from)) &&
+        teleport_enabled() && find_player(from, me, others, n_others)) {
+        /* Resolve only live slots. Never accept coordinates from a command. */
+        const Player* dest = find_player(msg[4], me, others, n_others);
+        if (dest) teleport_to(dest);
+        return;
+    }
     if (len >= 6 && msg[0] == W_GLIMMER_MSG) { glimmer_apply(msg, len, from, me, others, n_others); return; }
     if (len == W_LEVEL_EVENT_BYTES && msg[0] == 'U') {
         uint16_t level;
@@ -1787,6 +2418,7 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         const uint32_t m = s_base + (uint32_t)idx * W_MOBY;
         const uint32_t type = moby_type(m);
         if (local_script_actor(idx, type)) continue;
+        if (level == 12 && type == W_IDOL_FISH && (gone || ai != W_FISH_AI)) continue;
         if (gone_byte(m) || src[0x48] >= 0xFDu) continue;   /* 'D' does those */
         if ((uint32_t)(src[0x36] | src[0x37] << 8) != type) continue;   /* not the same object */
         const uint32_t p = psx_mod_read_word(m);
@@ -1810,7 +2442,13 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         }
         /* The sender thought it was the closest; if we see ourselves closer,
          * we keep ours (and send it). */
-        if (we_own(me, others, n_others, rd(m + 0x0C), rd(m + 0x10), rd(m + 0x14))) { ++s_kept_n[idx]; continue; }
+        if (level == 12 && type == W_IDOL_FISH) {
+            if (!idol_accept_fish(idx, m, src[0x48], from, me->slot)) continue;
+        } else if (we_own(me, others, n_others, rd(m + 0x0C), rd(m + 0x10), rd(m + 0x14))) { ++s_kept_n[idx]; continue; }
+        /* A switch from idle delivered by the network is not a local hit,
+         * even if we are supercharging beside the player who hit it. */
+        if (level == 12 && !psx_mod_read_byte(m + 0x48) && src[0x48])
+            s_remote_break[idx] = 1;
         ++s_applied_n[idx];
         s_applied_at[idx] = s_frame ? s_frame : 1;
         {   /* how far the update moves it (smoothing stats) */
@@ -1830,11 +2468,18 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         for (uint32_t off = (gone || !in_ram(p)) ? 0 : 4; off < W_MOBY; off += 4) {
             if (off == 0x04 || off == 0x34) continue;
             uint32_t w; memcpy(&w, src + off, 4);
+            if (level == 12 && type == W_IDOL_FISH && off == 0x18)
+                w &= ~0x10000u;
             psx_mod_write_word(m + off, w);
         }
         if (!gone)
             for (int off = 0; off < ai; off += 4) {
                 uint32_t w; memcpy(&w, src + W_MOBY + off, 4);
+                if (level == 12 && type == W_IDOL_FISH) {
+                    /* Keep local path pointers, controller index and sound handle. */
+                    if (off == 4 || off == 0x10 || off == 0x28) continue;
+                    if (off == 0x2C) w = (w & 0xFFFFu) | (psx_mod_read_word(sp + off) & 0xFFFF0000u);
+                }
                 psx_mod_write_word(sp + (uint32_t)off, w);
             }
         s_sent_hash[idx] = hash_object(m, gone ? 0 : ai);   /* not ours to resend as changed */
@@ -1847,6 +2492,7 @@ static volatile int s_test_gem;
 
 void spyro_mp_world_reset(void) {
     s_base = 0;
+    s_manual_talk = 0;
     s_test_gem = 0;
     s_water_finished = 0;
     s_yeti_finished = 0;
@@ -1860,6 +2506,7 @@ void spyro_mp_world_reset(void) {
 static void world_vblank(CPUState* cpu) {
     static uint8_t buf[SPYRO_MP_MSG_MAX];
     ++s_frame;
+    s_manual_talk = 0;
     s_cpu = cpu;
     if (s_test_gem) {
         const int g = s_test_gem - 1;
@@ -1869,6 +2516,8 @@ static void world_vblank(CPUState* cpu) {
     debug_log();
     const int my_slot = spyro_mp_net_my_slot();
     const uint32_t state = psx_mod_read_word(W_STATE_ADDR);
+    if (my_slot < 0 || (spyro_mp_speed != 1 && !(spyro_mp_room_cheats() & MP_SPEED)))
+        spyro_mp_speed = 1;
     const uint16_t level = (uint16_t)psx_mod_read_word(W_LEVEL_ADDR);
     const uint32_t base = psx_mod_read_word(W_MOBYS_PTR);
     /* A death can reload Aquaria at the same addresses. The progress lives
@@ -1893,6 +2542,7 @@ static void world_vblank(CPUState* cpu) {
         return;
     }
     if (base != s_base || level != s_level) scan(base, level);
+    if (level == 12) idol_contacts();
 
     Player me = { rd(W_SPYRO_ADDR), rd(W_SPYRO_ADDR + 4), rd(W_SPYRO_ADDR + 8), my_slot };
     static SpyroMpPeer peers[SPYRO_MP_MAX_PLAYERS];
@@ -1908,10 +2558,21 @@ static void world_vblank(CPUState* cpu) {
         o->slot = peers[i].slot;
     }
 
+    if (level == 12) {
+        unsigned leader = (unsigned)my_slot;
+        for (int i = 0; i < n; ++i)
+            if (peers[i].cur.level == level && peers[i].slot < leader) leader = peers[i].slot;
+        if (leader != s_puzzle.leader) s_puzzle.last_sync = 0;
+        s_puzzle.leader = leader;
+        s_puzzle.school = idol_school(&me, others, n_others);
+    }
+    char line[SPYRO_MP_CHAT_CAP];
+    if (spyro_mp_take_command(line)) cheat_command(line, &me, others, n_others);
     while ((len = spyro_mp_net_recv_msg(buf, sizeof(buf), &from)) > 0) {
         ++s_stat_recv;
         apply(buf, len, from, &me, others, n_others);
     }
+    if (level == 12) idol_sync(cpu, my_slot);
     tick_glimmer(&me, others, n_others);
     const uint8_t water_before = s_water_finished;
     const uint8_t yeti_before = s_yeti_finished;

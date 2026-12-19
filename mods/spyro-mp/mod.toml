@@ -10,6 +10,22 @@ sim_mutative = true
 # is loaded.
 
 [[config]]
+key = "developer.speed"
+type = "bool"
+default = false
+label = "Speed command (host)"
+group = "Developer"
+help = "Allow everyone in the hosted room to use /speed."
+
+[[config]]
+key = "developer.teleport"
+type = "bool"
+default = false
+label = "Teleport commands (host)"
+group = "Developer"
+help = "Allow everyone in the hosted room to use /tp within a level."
+
+[[config]]
 key = "developer.complete_new_game"
 type = "bool"
 default = false

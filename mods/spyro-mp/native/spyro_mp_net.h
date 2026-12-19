@@ -42,7 +42,7 @@ typedef struct SpyroMpSnapshot {
     uint8_t  flame[SPYRO_MP_FLAME];  /* raw flame breath state */
     uint32_t frame;
     uint32_t attack_id;
-    uint8_t attack, in_water, can_hit, interactions, effect;
+    uint8_t attack, in_water, can_hit, interactions, effect, cheats;
 } SpyroMpSnapshot;
 
 typedef struct SpyroMpChatLine {
@@ -76,6 +76,11 @@ void spyro_mp_net_publish(const SpyroMpSnapshot* snap);
 int spyro_mp_net_peers(SpyroMpPeer* out, int max);
 int spyro_mp_net_roster(SpyroMpPeer* out, int max);
 int spyro_mp_net_chat_send(const char* line);
+int spyro_mp_take_command(char* out);
+void spyro_mp_feedback(const char* text);
+extern double spyro_mp_speed;
+enum { MP_SPEED = 1, MP_TELEPORT = 2 };
+int spyro_mp_room_cheats(void);
 int spyro_mp_net_chat_lines(SpyroMpChatLine* out, int max);
 /* Opaque game messages (world sync), at most SPYRO_MP_MSG_MAX bytes, sent to
  * every other player through the host. Unreliable, like the snapshots.

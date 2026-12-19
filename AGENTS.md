@@ -6,8 +6,31 @@ multiplayer, starting with Spyro 2. This repo is our MIT OpenPete fork
 The Spyro 2 online implementation lives in `mods/spyro-mp/`. The earlier
 standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 
+## Multiplayer design
+
+- Orb challenges share live progress, including mistakes and simultaneous
+  contributions. Preserve the native dialogue, camera and relocation for
+  whoever triggered them. Joining a room must not roll back its progress.
+- The host sets room-wide gameplay cheat permissions. Guests never bring
+  their own permissions into a room.
+- Trace each native conversation through the action that starts it, including
+  follow-ups after a camera move or checkpoint zap. Keep personal NPC state
+  and its linked cutscene controller local via `local_script_actor` or
+  `mark_local_links`. Sync the objective through its gameplay actors or
+  events. Check both send and receive paths, including late-join summaries.
+- A recent network update alone cannot identify who requested a conversation.
+  Spyro 2 consumes the talk queue before `StartDialog`. Preserve the native
+  eligibility check and test automatic dialogue, Triangle and the spectator
+  separately. See `games/spyro-2/RAM_MAP.md` for Glimmer and Idol Springs.
+- For desyncs, compare the same actor on both clients. Check AI allocation
+  boundaries, local pointers and shared data before copying memory. The last
+  fixed actor can have a zero inferred AI size despite needing motion data.
+
 ## Owner rules
 
+- When a fix reveals a reusable development lesson, add concise guidance to
+  this file for future agents without waiting for the owner to ask. Put
+  game-specific addresses, evidence and verification status in the RAM map.
 - Rebuild after code changes. Run `bash scripts/dev/build-mod.sh` for the
   multiplayer mod and `bash scripts/dev/build-engine.sh` for engine changes.
   Build both for mod API changes. Add `game` to the engine script when the

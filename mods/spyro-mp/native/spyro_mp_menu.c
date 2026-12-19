@@ -518,7 +518,17 @@ static void draw_roster(float width, float height, float unit) {
     ImGui_PopStyleColorEx(2);
 }
 
+static int recall_message(ImGuiInputTextCallbackData* data) {
+    const char* last = data->UserData;
+    if (data->EventKey == ImGuiKey_UpArrow && *last) {
+        ImGuiInputTextCallbackData_DeleteChars(data, 0, data->BufTextLen);
+        ImGuiInputTextCallbackData_InsertChars(data, 0, last, NULL);
+    }
+    return 0;
+}
+
 static void draw_chat(const openpete_mod_ui_t* ui, float width, float height, float unit) {
+    static char last[SPYRO_MP_CHAT_CAP];
     static char draft[SPYRO_MP_CHAT_CAP];
     static int focused, send_failed;
     int editing = atomic_load(&s_chat_open);
@@ -578,10 +588,11 @@ static void draw_chat(const openpete_mod_ui_t* ui, float width, float height, fl
                 focused = 1;
             }
             ImGui_SetNextItemWidth(-1);
-            const int sent = ImGui_InputTextWithHint("##message", "Room chat", draft, sizeof draft,
-                                                       ImGuiInputTextFlags_EnterReturnsTrue);
-            if ((has_input && ImGui_IsKeyPressed(ImGuiKey_Escape)) ||
-                (sent && (!draft[0] || spyro_mp_net_chat_send(draft))))
+            const int sent = ImGui_InputTextWithHintEx("##message", "Room chat", draft, sizeof draft,
+                ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackHistory, recall_message, last);
+            const int accepted = sent && draft[0] && spyro_mp_net_chat_send(draft);
+            if (accepted) snprintf(last, sizeof last, "%s", draft);
+            if ((has_input && ImGui_IsKeyPressed(ImGuiKey_Escape)) || accepted || (sent && !draft[0]))
                 atomic_store(&s_chat_open, 0);
             else if (sent) {
                 send_failed = 1;

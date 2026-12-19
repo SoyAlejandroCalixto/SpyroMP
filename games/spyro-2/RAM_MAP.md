@@ -220,3 +220,97 @@ populate the active slot and the three expected timestamps at 0x80067E54.
 The autosave check at 0x80076674 matches the selected timestamp to the record
 word at offset 0x0C. That word identifies the record, while 0x5A8 is the byte
 sum used to validate its contents.
+
+## Glimmer checkpoint tutorial (level 11)
+
+The generated NTSC-U Glimmer overlay dispatches type 0x110 at 0x8007057C.
+Two Glimmer captures identified fixed moby 27 with AI word 0 masked by
+0x00FF00FF equal to 3 (the check at 0x80073E70–80). Moby 173 has value 5.
+The first conversation checks 0x8003A98C before StartDialog at 0x800743B0.
+The post-zap continuation tests AI +0x1D at 0x800746C4 and calls StartDialog
+directly at 0x80074718, then enters state 11. Keep the entire tutorial actor
+local. The overlay checks and writes its seen bit at 0x80073DD8–0x80073E50
+and 0x800743BC–0x8007442C using the moby index in the collectible table.
+Level index 1, bit 27 at 0x8006ACA4 belongs to this tutorial. Verified actor
+selection and bit isolation in replay. Live two-player follow-up pending.
+
+## Idol Springs multiplayer (level 12)
+
+Static evidence from NTSC-U `level_12/moby_update/func_level_12_80071080.s`
+and the generated overlay C. The owner confirmed both quests working in
+multiplayer on 2026-12-19 before the general Triangle and Glimmer changes.
+
+- Type 0x121 (dispatch 0x800712C0) has AI words +0 and +4 indexing the
+  linked idol and type 0x122 controller. The controller reads the HUD count
+  from AI +4 (s16) at 0x8007E46C/490 and writes it to 0x80067084 in HUD mode
+  2. It tests AI +6 (s16) for six at 0x8007E350. Dancer phases 1, 2 and 5
+  follow the first increment (0x8007D5C8), phase 5 follows the second
+  (0x8007D888). Regeneration decrements both at 0x8007D990/994 before
+  phase 6. At the OctDistance call returning to 0x8007E2B8, s3 is the
+  controller and s1 its AI. The mod recounts before the native tests.
+- 0x8007E388 starts the camera via 0x8001F4A4 (camera +0x168 becomes 10).
+  0x8007EBF8 moves Spyro via 0x8001F524 after setting the reward NPC's
+  AI byte +5 to 2. Puzzle calls to that relocation function occur at
+  0x8007F3D8, 0x8007F7D4, 0x8007FA8C and 0x80082E68. Return addresses
+  are call PC +8. The 0x80082DAC path follows the adjacent tile checks.
+- Both live 6/6 captures on 2026-12-19 showed controller 215 in state 7.
+  Its 0x28-byte AI links at +0x20 to NPC 247 (0x232), in state 2 with
+  AI +5 zero on both clients. Level code 0x8007EAF8 enters NPC state 2
+  and 0x8007EB70 queues AI +5 = 2 before relocation. In state 2 the NPC
+  checks 0x8003A98C at 0x80083130 then calls StartDialog at 0x80083144.
+  Main code 0x8003AC08–0x8003AC88 accepts Triangle (0x800683A4 bit 4)
+  or a queued talk and clears +5 before returning success. A rejected
+  StartDialog therefore loses the queue. Zero still permits manual talk.
+  These transitions are from disassembly.
+
+### Fishing and late joins
+
+Read-only captures of two NTSC-U games on 2026-12-19, checked against
+the level 12 moby update assembly. The observed values predate the fix.
+
+- Foremen 268, 267, 269 (type 0x124) have AI byte 0 equal to 3, 4 and 5.
+  Their prerequisites are bytes 0x8006ABF8, F9 and FA. At 0x8007EDD8
+  missing the first flag hides 267 in state 0x60. The hand-off at
+  0x8007F464 sets +0x4C to 0x20, clears +0x48 and calls 0x80041538.
+  Both clients had 267 hidden, with the first flag 1 on host and 0 on
+  guest. Platform 176 was complete on host and unsolved on guest.
+- The fishing foreman links to 224 at AI +0x34. 0x8007F684 starts
+  dialogue, state 2 resumes it and 0x8007F7D4 places the accepting player.
+  Yellow and fishing completion share 0x8007F3D8. The type 0x1E5 tile
+  toggle calls sound at 0x800827D4. Types 0x223–0x228 compare Spyro
+  +0x144 against the tile at 0x80082B1C and link at AI +4 to the six flags.
+- Moby 224 (0x404) has six tally halfwords at AI +0..+0xA, four good
+  and two red. AI +0x10 is 10. AI +0xE is the mouth cycle, with phase 2
+  accepting fish. Both clients had 3/10 and phase 2. Terrain animation 8
+  was stopped (flags 2) at frame 0 on host and 5 on guest across lists
+  2, 4 and 6. The controller checks animation 8 at 0x80081F70 and
+  advances it at 0x80081FE0. Completion clears phase and state at
+  0x80082094/9C. Local throw sound returns to 0x8008128C. The tally
+  increments at 0x8008199C before the sound returning to 0x800819F0.
+- Fish 216's AI occupies 0x30 bytes. Its AI +0x10 points to the shared
+  reservation (0x8019835C in both captures), and +4 points to the route
+  four bytes later. The next fixed allocation is 0x110 bytes away.
+  0x8008097C–0x800809C4 requires a zero word to reserve a phase-1 fish.
+  Phase 2 holds the fish pointer with bit 0 set until 0x80080F0C.
+  Earlier captures 1,795 ticks apart showed a stale 1, all 17 fish
+  in phases 0/1 and both players at 5/10. A 1 during flight is valid.
+- At 4/10 both live clients had fish 277 (last fixed moby, AI 0x80199760)
+  in phase 4 below Z -71000000, still holding the reservation. AI +0xC
+  indexes 16-byte waypoints starting at route +12, with count at route +0.
+  Point 0 was (121395, 75971, 11653). AI +0x16 and +0x18 are speed
+  and vertical velocity (halfwords). Level code 0x80081298–0x8008151C
+  applies gravity and tests proximity to advance. No next allocation
+  exists to infer this fish's 0x30-byte AI length.
+- Foreman 268 checks moby +0x49 at 0x8007EDA8–0x8007EDC4. Value 1
+  hides him. The native departure path writes it at 0x8007F42C–0x8007F4A0.
+- Level 12 reads fish moby +0x18 bit 16 at 0x80081194 during phase 4.
+  Local flame contact sets up the launch using Spyro's yaw, then enters
+  phase 5 at 0x80081294. Mouth contact enters phase 6 at 0x800816B8.
+  After the tally increment, 0x800819F0 returns the fish to phase 1.
+  Two live 2/10 captures showed mouth phase 2 on both clients but fish
+  251 in phases 3 and 4 at different waypoints. The contact sequence
+  comes from assembly.
+- Camera assembly: 0x8001F1E4 writes the requested mode and argument at
+  camera +0x168/+0x16C. 0x800216D8 enters the selected mode and writes
+  +0x4C. The /tp path requests mode 0 and enters it after moving Spyro.
+  Visual verification of the new camera and terrain behavior is pending.

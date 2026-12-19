@@ -38,7 +38,17 @@ static int can_interact(void) {
     return (group <= 6 || group == 9 || group == 15 || in_water()) && !(player(0x20c) & 0x8000);
 }
 
+double spyro_mp_speed = 1.0;
+
 static void on_move(CPUState* cpu) {
+    if (spyro_mp_speed != 1.0 && (spyro_mp_room_cheats() & MP_SPEED) &&
+        !psx_mod_read_word(GAME_STATE) && can_interact()) {
+        for (unsigned off = 0x7c; off <= 0x80; off += 4) {
+            double delta = (int32_t)player(off) * spyro_mp_speed;
+            if (delta >= INT32_MIN && delta <= INT32_MAX)
+                psx_mod_write_word(SPYRO + off, (uint32_t)(int32_t)delta);
+        }
+    }
     if (s_reaction > 0 && psx_mod_read_word(GAME_STATE) == 0 &&
         psx_mod_read_word(LEVEL) == s_level && can_interact()) {
         const double scale = s_reaction / 10.0;
@@ -150,6 +160,10 @@ void spyro_mp_interaction_tick(openpete_mod_t* self, SpyroMpSnapshot* me, CPUSta
     me->frame = ++s_frame;
     const int slot = spyro_mp_net_my_slot();
     me->interactions = slot == 0 && g_mp_api->config_bool(self, "session.interactions", 1) != 0;
+    if (slot == 0) {
+        if (g_mp_api->config_bool(self, "developer.speed", 0)) me->cheats |= MP_SPEED;
+        if (g_mp_api->config_bool(self, "developer.teleport", 0)) me->cheats |= MP_TELEPORT;
+    }
     const uint16_t level = me->game_state == 0 ? me->level : 0;
     if (slot != s_slot || level != s_level) {
         s_cooldown = s_reaction = s_bonk_pending = s_bonk_played = s_bash_window = s_last_action = s_hit_started = 0;

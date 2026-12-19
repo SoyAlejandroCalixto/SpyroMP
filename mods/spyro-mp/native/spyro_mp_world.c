@@ -88,13 +88,6 @@
 #define W_DEMO_ADDR   0x80067024u
 #define W_LEVEL_ADDR  0x80066F90u  /* current level id */
 #define W_GLIMMER     11u
-#define W_IDOL_SPRINGS 12u
-#define W_IDOL_FOREMAN 0x124u
-#define W_IDOL_FISH 0x19Fu
-#define W_IDOL_PLATFORM 0x1E5u
-#define W_IDOL_BOARD_SIZE 8u
-#define W_IDOL_BOARD_MSG 'I'
-#define W_IDOL_BOARD_BYTES (12 + 4 * SPYRO_MP_MAX_PLAYERS)
 #define W_GLIMMER_CUTTER 0x1CCu
 #define W_GLIMMER_LAMP 0x21Cu
 #define W_GLIMMER_LAMP_LIGHT 0x22Cu
@@ -155,17 +148,8 @@
 #define W_PROBE_HIT_WATER 0x8006ABA4u
 #define W_SWIM_PROBE_EXTRA_HEIGHT (0x1000u - 0x264u)
 #define W_SWIM_PROBE_DEEP_EXTRA_HEIGHT (0x1C00u - 0x264u)
-#define W_RELOCATE_SPYRO 0x8001F524u
+#define W_AQUARIA_SWIM_ENTRY 0x8001F524u
 #define W_AQUARIA_SWIM_ENTRY_RETURN 0x8007BB14u
-#define W_IDOL_FISH_RETURN 0x8007EC00u
-#define W_IDOL_FOREMAN_RETURN 0x8007F3E0u
-#define W_IDOL_FOREMAN_DIALOG_RETURN 0x8007F7DCu
-#define W_IDOL_FOREMAN_SCENE_RETURN 0x8007FA94u
-#define W_IDOL_TILE_RETURN 0x80082E70u
-#define W_IDOL_START_DIALOG_RETURN 0x8007F68Cu
-#define W_IDOL_CONTACT 0x8006A134u
-#define W_MOBY_SOUND 0x800506ACu
-#define W_MOBY_SOUND_ALT 0x80050648u
 #define W_WATER_ROOM_MARGIN 0x400
 #define W_SET_ACTION 0x800351D8u
 #define W_SWIM_UNDERWATER 0x29u
@@ -234,20 +218,8 @@ static struct {
 } s_glimmer;
 static uint32_t s_water_level_tick;
 static uint32_t s_water_surface_ai[2];
-static struct {
-    uint32_t talker, pressed_tile;
-    unsigned platform_frame, fish_frame, tile_frame;
-    uint8_t thrown_fish[W_MAX_MOBYS];
-} s_idol;
-static struct {
-    uint32_t ai[W_IDOL_BOARD_SIZE];
-    uint32_t revision[SPYRO_MP_MAX_PLAYERS]; /* press count in high bits, cumulative XOR in low byte */
-    uint32_t round;
-    uint8_t initial;
-} s_idol_board;
 static void on_water_probe(CPUState* cpu);
-static void on_relocate_spyro(CPUState* cpu);
-static void on_idol_moby_sound(CPUState* cpu);
+static void on_aquaria_swim_entry(CPUState* cpu);
 static int32_t aquaria_water_plane(void);
 
 static openpete_mod_t* s_self;
@@ -259,9 +231,7 @@ int spyro_mp_world_init(openpete_mod_t* self) {
     if (!s_volume_offset || !view) return -1;
     memset(view, 0, 3 * sizeof(uint32_t));
     if (g_mp_api->override_addr(self, W_GROUND_PROBE, on_water_probe) != 0) return -1;
-    if (g_mp_api->override_addr(self, W_MOBY_SOUND, on_idol_moby_sound) != 0 ||
-        g_mp_api->override_addr(self, W_MOBY_SOUND_ALT, on_idol_moby_sound) != 0) return -1;
-    return g_mp_api->override_addr(self, W_RELOCATE_SPYRO, on_relocate_spyro);
+    return g_mp_api->override_addr(self, W_AQUARIA_SWIM_ENTRY, on_aquaria_swim_entry);
 }
 
 static FILE* s_test_log;
@@ -280,7 +250,6 @@ static int cmp_u32(const void* a, const void* b) {
 static uint32_t moby_type(uint32_t moby);
 static uint32_t hash_object(uint32_t moby, int ai_len);
 static uint16_t rd16(uint32_t a);
-static void wr16(uint32_t a, uint16_t v);
 
 /* A new level (or a reloaded one): count the mobys and size their blocks. */
 #define W_ARRAY_END  0x800670BCu  /* end of the level's fixed moby array */
@@ -300,9 +269,6 @@ static void scan(uint32_t base, uint16_t level) {
     s_base = base;
     s_level = level;
     s_count = 0;
-    memset(&s_idol, 0, sizeof s_idol);
-    memset(&s_idol_board, 0, sizeof s_idol_board);
-    unsigned idol_blocks = 0;
     s_water_applied = 0;
     s_water_level_tick = 0;
     memset(s_water_surface_ai, 0, sizeof s_water_surface_ai);
@@ -348,11 +314,6 @@ static void scan(uint32_t base, uint16_t level) {
         s_ai_len[i] = (uint16_t)(len & ~3u);
         s_ai_ptr[i] = p;
         const uint32_t type = moby_type(m);
-        if (level == W_IDOL_SPRINGS && type == W_IDOL_PLATFORM && idol_blocks < W_IDOL_BOARD_SIZE &&
-            len >= 0x10 && in_ram(p)) {
-            s_idol_board.ai[idol_blocks] = p;
-            s_idol_board.initial |= (uint8_t)((rd16(p + 2) & 1u) << idol_blocks++);
-        }
         if (level == W_COLOSSUS && type == W_YETI_TYPE && len >= 0x30)
             mark_local_links(i, p, 0x24, 0x2C);
         if (level == W_COLOSSUS && type == W_COLOSSUS_MONK && len >= 0x68 &&
@@ -432,8 +393,6 @@ static uint32_t moby_type(uint32_t moby) { return psx_mod_read_word(moby + 0x34)
  * travel through the level event or purchase summaries. */
 static int local_script_actor(int i, uint32_t type) {
     if (s_local_actor[i]) return 1;
-    if (s_level == W_IDOL_SPRINGS && type == W_IDOL_PLATFORM && s_idol_board.ai[W_IDOL_BOARD_SIZE - 1])
-        return 1;
     if (s_level == W_GLIMMER) {
         switch (type) {
         /* The big gem's lamp mask launches the camera sequence. Keep its
@@ -949,191 +908,9 @@ static void on_water_probe(CPUState* cpu) {
     }
 }
 
-static int idol_foreman_role(uint32_t moby, uint32_t type) {
-    if (type != W_IDOL_FOREMAN) return 0;
-    const uint32_t ai = psx_mod_read_word(moby);
-    if (!in_ram(ai)) return 0;
-    const int role = psx_mod_read_byte(ai);
-    return role >= 3 && role <= 5 ? role : 0;
-}
-
-static int idol_platforms_yellow(void) {
-    for (int i = 0; i < s_count; ++i) {
-        const uint32_t moby = s_base + (uint32_t)i * W_MOBY;
-        if (moby_type(moby) != W_IDOL_PLATFORM) continue;
-        const uint32_t ai = psx_mod_read_word(moby);
-        if (!in_ram(ai) || rd16(ai) != 1) return 0;
-    }
-    return 1;
-}
-
-static uint8_t idol_board_read(void) {
-    uint8_t colors = 0;
-    for (unsigned i = 0; i < W_IDOL_BOARD_SIZE; ++i)
-        colors |= (uint8_t)((rd16(s_idol_board.ai[i]) & 1u) << i);
-    return colors;
-}
-
-static uint8_t idol_board_colors(void) {
-    uint8_t colors = s_idol_board.initial;
-    for (unsigned i = 0; i < SPYRO_MP_MAX_PLAYERS; ++i)
-        colors ^= (uint8_t)s_idol_board.revision[i];
-    return colors;
-}
-
-static void idol_board_press(int slot) {
-    if (!s_idol_board.ai[W_IDOL_BOARD_SIZE - 1]) return;
-    /* The native press has already flipped all three blocks. Publish that
-     * change as one XOR mask, with a cumulative revision for retransmits. */
-    const uint8_t colors = idol_board_read();
-    const uint8_t changed = colors ^ idol_board_colors();
-    s_idol_board.revision[slot] = (s_idol_board.revision[slot] + 0x100u) ^ changed;
-    if (test_mode_log())
-        fprintf(s_test_log, "idol: board press slot=%d change=%02x colors=%02x\n", slot, changed, colors);
-}
-
-static void idol_board_check_reset(int slot) {
-    if (!s_idol_board.ai[W_IDOL_BOARD_SIZE - 1] || idol_board_colors() == s_idol_board.initial ||
-        idol_board_read() != s_idol_board.initial) return;
-    /* Foreman's native reset restores the preset colors in one pass. */
-    s_idol_board.round = (s_idol_board.round / SPYRO_MP_MAX_PLAYERS + 1) * SPYRO_MP_MAX_PLAYERS + slot;
-    memset(s_idol_board.revision, 0, sizeof s_idol_board.revision);
-    s_idol.platform_frame = 0;
-    test_log_line("idol: platform board reset");
-}
-
-static void idol_board_send(void) {
-    if (!s_idol_board.ai[W_IDOL_BOARD_SIZE - 1]) return;
-    uint8_t msg[W_IDOL_BOARD_BYTES] = { W_IDOL_BOARD_MSG };
-    int len = 4;
-    put32(msg, &len, s_base);
-    put32(msg, &len, s_idol_board.round);
-    for (unsigned i = 0; i < SPYRO_MP_MAX_PLAYERS; ++i)
-        put32(msg, &len, s_idol_board.revision[i]);
-    spyro_mp_net_send_msg(msg, len);
-}
-
-static void idol_board_apply(const uint8_t* msg) {
-    if (s_level != W_IDOL_SPRINGS || !s_idol_board.ai[W_IDOL_BOARD_SIZE - 1]) return;
-    uint32_t base, round;
-    memcpy(&base, msg + 4, sizeof base);
-    memcpy(&round, msg + 8, sizeof round);
-    if (base != s_base || round < s_idol_board.round) return;
-    int updated = round > s_idol_board.round;
-    if (updated) {
-        s_idol_board.round = round;
-        memset(s_idol_board.revision, 0, sizeof s_idol_board.revision);
-    }
-    for (unsigned i = 0; i < SPYRO_MP_MAX_PLAYERS; ++i) {
-        uint32_t revision;
-        memcpy(&revision, msg + 12 + 4 * i, sizeof revision);
-        if ((revision >> 8) <= (s_idol_board.revision[i] >> 8)) continue;
-        s_idol_board.revision[i] = revision;
-        updated = 1;
-    }
-    if (!updated) return;
-    const uint8_t colors = idol_board_colors();
-    if (colors != UINT8_MAX) s_idol.platform_frame = 0;
-    for (unsigned i = 0; i < W_IDOL_BOARD_SIZE; ++i)
-        wr16(s_idol_board.ai[i], (colors >> i) & 1u);
-    if (test_mode_log()) fprintf(s_test_log, "idol: board merged colors=%02x\n", colors);
-}
-
-static int idol_fish_goal(uint32_t ai) {
-    const unsigned goal = rd16(ai + 0x10);
-    return goal && rd16(ai + 8) == 0 && rd16(ai + 0xA) == 0 &&
-        rd16(ai) + rd16(ai + 2) + rd16(ai + 4) + rd16(ai + 6) >= (int)goal;
-}
-
-static int idol_tiles_selected(uint32_t ai, uint32_t tile_ai) {
-    const unsigned selected = rd16(tile_ai);
-    for (unsigned i = 0; i < 6; ++i)
-        if (i != selected && rd16(ai + 2 * i) != 1) return 0;
-    return 1;
-}
-
-static void on_idol_moby_sound(CPUState* cpu) {
-    const int slot = spyro_mp_net_my_slot();
-    if (s_level == W_IDOL_SPRINGS && s_base &&
-        psx_mod_read_word(W_LEVEL_ADDR) == W_IDOL_SPRINGS && slot >= 0) {
-        const uint32_t moby = cpu->a0;
-        const unsigned i = (moby - s_base) / W_MOBY;
-        if (moby >= s_base && i < (unsigned)s_count && moby == s_base + i * W_MOBY) {
-            switch (cpu->ra) {
-            case 0x800827DCu:  /* A local step changes the platform colours. */
-                idol_board_press(slot);
-                s_idol.platform_frame = idol_platforms_yellow() ? s_frame : 0;
-                break;
-            case 0x8008128Cu:  /* A flamed fish begins its throw. */
-                s_idol.thrown_fish[i] = 1;
-                break;
-            case 0x800816B0u:  /* The fish was swallowed. */
-            case 0x800819F0u:
-                if (cpu->ra == 0x800816B0u || idol_fish_goal(cpu->s4))
-                    s_idol.fish_frame = s_idol.thrown_fish[i] ? s_frame : 0;
-                s_idol.thrown_fish[i] = 0;
-                break;
-            case 0x80082CE4u:  /* The tile begins its press animation. */
-                if (psx_mod_read_word(W_IDOL_CONTACT) == moby) {
-                    s_idol.pressed_tile = moby;
-                    if (idol_tiles_selected(cpu->s4, cpu->s2)) s_idol.tile_frame = s_frame;
-                }
-                break;
-            case 0x80082DA4u:  /* The press finished without relocating Spyro. */
-                if (s_idol.pressed_tile == moby) s_idol.pressed_tile = 0;
-                break;
-            }
-        }
-    }
-    g_mp_api->base(cpu);
-}
-
-static int idol_recent(unsigned frame) {
-    return frame && s_frame - frame <= 300;
-}
-
-static int idol_local_relocation(const CPUState* cpu) {
-    switch (cpu->ra) {
-    case W_IDOL_FISH_RETURN:
-        return idol_recent(s_idol.fish_frame);
-    case W_IDOL_FOREMAN_RETURN:
-        return idol_foreman_role(cpu->s3, W_IDOL_FOREMAN) == 3 ?
-            idol_recent(s_idol.platform_frame) : idol_recent(s_idol.fish_frame);
-    case W_IDOL_FOREMAN_DIALOG_RETURN:
-        return s_idol.talker == cpu->s3;
-    case W_IDOL_FOREMAN_SCENE_RETURN:
-        return idol_recent(s_idol.tile_frame);
-    case W_IDOL_TILE_RETURN:
-        if (s_idol.pressed_tile != cpu->s3) return 0;
-        s_idol.pressed_tile = 0;
-        if (idol_tiles_selected(cpu->s4, cpu->s2)) s_idol.tile_frame = s_frame;
-        return 1;
-    default:
-        return 1;
-    }
-}
-
-static void on_relocate_spyro(CPUState* cpu) {
-    const uint32_t level = psx_mod_read_word(W_LEVEL_ADDR);
-    const int online = spyro_mp_net_my_slot() >= 0;
-    if (online && level == W_IDOL_SPRINGS) {
-        const int local = idol_local_relocation(cpu);
-        const int scripted = cpu->ra == W_IDOL_FISH_RETURN || cpu->ra == W_IDOL_FOREMAN_RETURN ||
-            cpu->ra == W_IDOL_FOREMAN_DIALOG_RETURN || cpu->ra == W_IDOL_FOREMAN_SCENE_RETURN ||
-            cpu->ra == W_IDOL_TILE_RETURN;
-        if (scripted && test_mode_log()) {
-            fprintf(s_test_log, "idol: relocation return=%08x local=%d\n", cpu->ra, local);
-            fflush(s_test_log);
-        }
-        if (cpu->ra == W_IDOL_FOREMAN_DIALOG_RETURN && local) s_idol.talker = 0;
-        if (!local && (cpu->ra == W_IDOL_TILE_RETURN || cpu->ra == W_IDOL_FOREMAN_DIALOG_RETURN)) return;
-        if (!local) {
-            /* Shared completion scripts still need their camera transition. */
-            cpu->a0 = W_SPYRO_ADDR;
-            cpu->a1 = psx_mod_read_byte(W_SPYRO_ADDR + 0x0E);
-        }
-    }
-    if (online && level == W_AQUARIA && cpu->ra == W_AQUARIA_SWIM_ENTRY_RETURN) {
+static void on_aquaria_swim_entry(CPUState* cpu) {
+    if (cpu->ra == W_AQUARIA_SWIM_ENTRY_RETURN && psx_mod_read_word(W_LEVEL_ADDR) == W_AQUARIA &&
+        spyro_mp_net_my_slot() >= 0) {
         /* Finish the activator's native cutscene at their current position.
          * The shared water physics handles the movement state afterwards. */
         cpu->a0 = W_SPYRO_ADDR;
@@ -1344,16 +1121,9 @@ static void send_level_events(void) {
  * is the dialog. The player who talks to an NPC is the one closest to it,
  * who owns it and gets no updates for it. Returns 1 to refuse. */
 #define W_TALK_REMOTE 300   /* 5 s: the talker sends nothing while its dialog is open */
-int spyro_mp_world_refuse_dialog(uint32_t moby, uint32_t return_addr) {
+int spyro_mp_world_refuse_dialog(uint32_t moby) {
     if (!s_base || moby < s_base || (moby - s_base) % W_MOBY) return 0;
     const int i = (int)((moby - s_base) / W_MOBY);
-    if (i < s_count && s_level == W_IDOL_SPRINGS &&
-        return_addr == W_IDOL_START_DIALOG_RETURN && idol_foreman_role(moby, moby_type(moby))) {
-        /* This call follows the native local input check at 0x8007F57C. */
-        s_idol.talker = moby;
-        test_log_line("idol: local Foreman dialogue accepted");
-        return 0;
-    }
     return i < s_setup && s_applied_at[i] && s_frame - s_applied_at[i] <= W_TALK_REMOTE;
 }
 
@@ -1910,7 +1680,6 @@ static void glimmer_apply(const uint8_t* msg, int len, int from, const Player* m
 }
 
 static void apply(const uint8_t* msg, int len, int from, const Player* me, const Player* others, int n_others) {
-    if (len == W_IDOL_BOARD_BYTES && msg[0] == W_IDOL_BOARD_MSG) { idol_board_apply(msg); return; }
     if (len >= 6 && msg[0] == W_GLIMMER_MSG) { glimmer_apply(msg, len, from, me, others, n_others); return; }
     if (len == W_LEVEL_EVENT_BYTES && msg[0] == 'U') {
         uint16_t level;
@@ -2042,19 +1811,6 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         /* The sender thought it was the closest; if we see ourselves closer,
          * we keep ours (and send it). */
         if (we_own(me, others, n_others, rd(m + 0x0C), rd(m + 0x10), rd(m + 0x14))) { ++s_kept_n[idx]; continue; }
-        const int idol_foreman = level == W_IDOL_SPRINGS && idol_foreman_role(m, type);
-        const uint8_t local_state = psx_mod_read_byte(m + 0x48);
-        const int local_dialog = idol_foreman && (local_state == 1 || local_state == 2);
-        const int remote_dialog = idol_foreman && (src[0x48] == 1 || src[0x48] == 2);
-        if (local_dialog) continue;
-        if (level == W_IDOL_SPRINGS) {
-            if (type == W_IDOL_FISH && src[0x48] >= 5 && local_state < 5)
-                s_idol.thrown_fish[idx] = 0;
-            if (type >= 0x223 && type <= 0x228 && src[0x48] == 2 && local_state != 2) {
-                if (s_idol.pressed_tile == m) s_idol.pressed_tile = 0;
-                s_idol.tile_frame = 0;
-            }
-        }
         ++s_applied_n[idx];
         s_applied_at[idx] = s_frame ? s_frame : 1;
         {   /* how far the update moves it (smoothing stats) */
@@ -2073,15 +1829,11 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
          * once the new position is in another sector. */
         for (uint32_t off = (gone || !in_ram(p)) ? 0 : 4; off < W_MOBY; off += 4) {
             if (off == 0x04 || off == 0x34) continue;
-            if (remote_dialog && (off == 0x3C || off == 0x40)) continue;
             uint32_t w; memcpy(&w, src + off, 4);
-            if (remote_dialog && off == 0x48)
-                w = (w & ~0xFFu) | local_state;
             psx_mod_write_word(m + off, w);
         }
         if (!gone)
             for (int off = 0; off < ai; off += 4) {
-                if (idol_foreman && off == 4) continue;  /* local dialogue cursor and scene mode */
                 uint32_t w; memcpy(&w, src + W_MOBY + off, 4);
                 psx_mod_write_word(sp + (uint32_t)off, w);
             }
@@ -2103,8 +1855,6 @@ void spyro_mp_world_reset(void) {
     memset(s_dyn_seen_n, 0, sizeof s_dyn_seen_n);
     memset(s_dyn_seen_at, 0, sizeof s_dyn_seen_at);
     memset(&s_glimmer, 0, sizeof s_glimmer);
-    memset(&s_idol, 0, sizeof s_idol);
-    memset(&s_idol_board, 0, sizeof s_idol_board);
 }
 
 static void world_vblank(CPUState* cpu) {
@@ -2143,7 +1893,6 @@ static void world_vblank(CPUState* cpu) {
         return;
     }
     if (base != s_base || level != s_level) scan(base, level);
-    if (level == W_IDOL_SPRINGS) idol_board_check_reset(my_slot);
 
     Player me = { rd(W_SPYRO_ADDR), rd(W_SPYRO_ADDR + 4), rd(W_SPYRO_ADDR + 8), my_slot };
     static SpyroMpPeer peers[SPYRO_MP_MAX_PLAYERS];
@@ -2198,7 +1947,6 @@ static void world_vblank(CPUState* cpu) {
     if (n_others) { announce_gems(); announce_despawns(); }
     if (n > 0 && s_frame % W_PROGRESS == 0) send_progress();
     if (n > 0 && s_frame % W_BITS_EVERY == 30) send_bits();
-    if (level == W_IDOL_SPRINGS && n_others && s_frame % W_EVERY == 0) idol_board_send();
     if (n_others && s_frame % W_SUMMARY == 0) {
         send_summary();
         send_level_events();

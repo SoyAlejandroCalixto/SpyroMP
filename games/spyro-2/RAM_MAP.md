@@ -176,7 +176,7 @@ progress by snapshot).
 | Aquaria respawn and switch appearance | In a local death reload `0x80067008` rolls back while the level remains 22. Native completed buttons end with moby `+0x3C` and `+0x3D` both 1, `+0x3E`–`+0x40` zero and `+0x4A` zero. The main surface animation restarts at frame 27 on native completion (`0x8007BB1C`). | Live paired dumps distinguished native pressed buttons from remote replicas, which had logic state 2 but pose 0 and `+0x4A` still 0x10. In an isolated death the level tick rolled from 165 to 16. The restored first switch recovered the pressed pose and water mesh Z 15,360 from the retained stage mask. After the final stage the isolated player kept action 41 when moved from the eastern platform to the first pool. |
 | Aquaria Moneybags submarine | Moneybags is type `0x149` (moby 201). His AI word `+0x34` links the submarine of type `0xA0` (206). The submarine spawns a second moby of the same type at `0x8007899C`–`0x800789BC`. The route and landing guide are pointers at Moneybags AI `+0x38` and `+0x40`. His purchase is entry 1. | Live NTSC-U RAM after the two-player reproduction showed the fixed and spawned boats at the far dock in both clients. The Moneybags script writes the local Spyro position at `0x8007BE4C` (boarding during replay), `0x8007C6B4` (passage) and `0x8007C99C` (disembark). The landing guide resolves to X 97,679, Y 42,629, Z 20,634 for its first endpoint, with the local water exit near X 98,800, Y 48,770. |
 | Aquaria Hunter manta ride | Hunter is type `0x14E` (moby 215), the manta is `0xAC` (213), and the manta AI word `+0x14` links the route controller of type `0xA1` (217). The paths reference the 26 targets of type `0x152`. | Live NTSC-U RAM and overlay. Hunter boards the local Spyro at `0x8007CD60`–`0x8007CE60` and disembarks via `0x8001F524` at `0x8007CF90`. The manta reads the local Spyro position at `0x8007B1BC`. These objects belong to the separate Hunter challenge. |
-| Colossus hockey | The hockey coach is moby 19, type `0x10F` with AI byte 0 equal to 5. AI words `+0x5C`, `+0x60` and `+0x64` link fixed actors 20–22. AI `+0x68` points to the spawned puck of type `0x153`. The duplicated rink actors retain their parent's index at moby `+0x3A`. | NTSC-U Colossus RAM and overlay. Type dispatch `0x800705CC`, puck spawn `0x8007A498`, local HUD mode at `0x8007B1FC` and `0x8007B3F4`, native transitions via `0x8001F524` at `0x8007AEF4` and `0x8007C2A8`. The mod keeps the coach, the rink actors and the puck local so those transitions never receive their phase from a peer. |
+| Colossus hockey | The hockey coach is moby 19, type `0x10F` with AI byte 0 equal to 5. AI words `+0x5C`, `+0x60` and `+0x64` link fixed actors 20–22. AI `+0x68` points to the spawned puck of type `0x153`. The duplicated rink actors retain their parent's index at moby `+0x3A`. | NTSC-U Colossus RAM and overlay. Type dispatch `0x800705CC`, puck spawn `0x8007A498`, local HUD mode at `0x8007B1FC` and `0x8007B3F4`, native transitions via `0x8001F524` at `0x8007AEF4` and `0x8007C2A8`. The starter runs the match until a teammate scores. The scorer consumes the goal locally. Rink snapshots exclude the coach, pointers and setup copies. |
 | 0x8007DED0 | Glimmer (level_11 overlay): Moneybags' AI case. Under 10 ticks into the level with entry 3 paid: TerrainAnimFlags(1, 0xFC, 0), TerrainAnimFrame(1, 58, 0) (the bridge out at once), +0x49 = 1, Despawn(himself). After a live payment (0x8007E090, when [0x80067ED4] & 2): TerrainAnimFlags(1, 0xFC, 0) (the bridge animates out), +0x48 = 91. The bridge is terrain animation 1. | Recompiled C, `generated/level_11`. Not yet seen on screen from the mod's call. |
 | Glimmer gem lamps | Class `0x21C` updates the owning big gem's lamp mask at moby +0x49 (store at `0x80079AF4`). Big gems (class `0x40C`, fixed indices 25 and 28) in state 0 start the local camera sequence via `0x8001F24C` when the mask is 0x3F (call at `0x8007AA5C`). The sequence drives the subsequent gem states. | Recompiled `level_11`. Both gems were in state 3 with mask 0x3F on both clients after the reported cutscenes. |
 | 0x800175A4 | PauseOpen: state 4, substate 0, plays the pause sound. Called by gameplay on Start; the mod calls it to reach Save Game and Exit Level. |
@@ -340,3 +340,49 @@ the level 12 moby update assembly. The observed values predate the fix.
   camera +0x168/+0x16C. 0x800216D8 enters the selected mode and writes
   +0x4C. The /tp path requests mode 0 and enters it after moving Spyro.
   Visual verification of the new camera and terrain behavior is pending.
+
+## Colossus hockey (level 13)
+
+NTSC-U level_13 moby_update and hud_update, checked against isolated two-client logs.
+
+- Coach 19 phase +0x49 = 2 for timed practice or 5 for versus. AI +4 choices
+  1 and 8 enter those challenges (0x8007B1D8, 0x8007B39C). HUD mode
+  0x80066F30 = 1 or 2. Player goals 0x80066FEC, CPU goals 0x80067084,
+  clock 0x8006708C starts at 7200. See 0x8006FF98 and 0x8007B1FC–B46C.
+- Coach AI +0x5C and +0x60 index the two goalies (CPU score first,
+  team score second), +0x64 the skater. Fixed types at 20–22 are 117,
+  113, 117 hex. AI +8 and +C are local puck and setup-copy pointers.
+  Goalie +0x35 counts goals, +0x36 latches a goal (0x8007FA18–FA70).
+  Skater moby +0x18 bit 0x10000 triggers knockback state 9 (0x8007DAEC–DBBC).
+- Puck states 1 and 6 attach to local Spyro. State 2 aims with local
+  camera and target AI +C, then state 3 carries the computed shot
+  (0x80082BDC–83118). AI +0..8 velocity, +0x10 timer, +0x12 angle,
+  +0x14 pickup delay, +0x16 local sound handle. State 5 is CPU possession.
+- Injected coach choices, score and skater hit reproduced across two clients.
+  An injected state 2 shot followed the same X trajectory on both clients.
+- A goalie sets AI +0x36 to 1 after the coach update. The next coach
+  tick consumes it (0x8007AD60–ADF8) and enters state 0x5D. That state
+  calls the local camera at 0x8007C064, then 0x8007C18C or 0x8007C2A8
+  relocates the player. Hand off the unconsumed goal once, before that tick.
+- At five team goals the coach writes phase 4 or 7 and sets bit 0 or 1
+  of 0x80067148 (0x8007AA68–AABC, 0x8007ABCC–AC10). Orb pickup sets
+  0x80066FF0 and the permanent byte at 0x80069FD3 (0x80072140–219C).
+  StartDialog calls 0x8003A0D8, which checks both live masks at
+  0x8003A1E4–A210. The coach also checks phase at 0x8007A974.
+- Two isolated clients, injected shot and puck placement in the goal volume
+  (goalie AI +0x10, 0x8007F98C). The native goalie counted the goal.
+  Only the shooter reached state 0x5D for both a regular and a winning goal.
+  In timed practice the shooter entered reward dialogue and both clients
+  reached phase 4 with both masks and permanent bit 0 set during dialogue.
+  In versus, with the first orb seeded, both clients reached phase 7 and
+  both live masks and the guidebook showed 0x03. The owner later reported that the first invitation still repeated.
+- Re-talk depends on coach AI +2 in addition to the phase and masks.
+  StartDialog 0x80015D0C calls 0x8003A0D8, then 0x80015D14–D28 reads
+  AI +2, copies it to +4 and selects the script at AI +0x10 + 4*index.
+  The live table (AI +3 = 17) has practice at 0, reward at 7, versus
+  invitation at 11 (accept selects 8), second reward at 12 and free
+  practice at 14. Observed 11 and 14 after the native rewards.
+  With the first orb seeded, a direct StartDialog probe reproduced index
+  0 despite phase 4 and both masks. After the fix, seeding only slot 1
+  gave index 11 and +4 = 11 on all three clients. This tests dialogue
+  selection, not manual Triangle input or accepting the offer.

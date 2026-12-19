@@ -18,6 +18,9 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   and its linked cutscene controller local via `local_script_actor` or
   `mark_local_links`. Sync the objective through its gameplay actors or
   events. Check both send and receive paths, including late-join summaries.
+- For repeat NPC challenges, verify the dialogue selected by StartDialog
+  after shared progress arrives. The saved reward and actor phase can both
+  be correct while the NPC still selects the first invitation.
 - A recent network update alone cannot identify who requested a conversation.
   Spyro 2 consumes the talk queue before `StartDialog`. Preserve the native
   eligibility check and test automatic dialogue, Triangle and the spectator
@@ -25,6 +28,8 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - For desyncs, compare the same actor on both clients. Check AI allocation
   boundaries, local pointers and shared data before copying memory. The last
   fixed actor can have a zero inferred AI size despite needing motion data.
+- For carried objects, check which states read the local player or camera.
+  Share the resulting launch vector and keep aim targets and sound handles local.
 - For one-way doors, check whether starting the animation again closes it.
   Share completion so duplicate messages and late joins preserve progress.
   Check mesh and collision tracks separately, since their end frames can differ.

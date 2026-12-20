@@ -26,6 +26,14 @@ group = "Developer"
 help = "Allow everyone in the hosted room to use /tp within a level."
 
 [[config]]
+key = "developer.free_flight"
+type = "bool"
+default = false
+label = "Free flight command (host)"
+group = "Developer"
+help = "Allow everyone in the hosted room to toggle free flight with /ff."
+
+[[config]]
 key = "developer.complete_new_game"
 type = "bool"
 default = false

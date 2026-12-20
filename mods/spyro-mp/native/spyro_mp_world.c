@@ -2439,6 +2439,17 @@ static void cheat_command(char* line, const Player* me, const Player* others, in
         spyro_mp_feedback(reply);
         return;
     }
+    if (!strncmp(line, "/ff", 3)) {
+        if (!(spyro_mp_room_cheats() & MP_FLIGHT)) {
+            spyro_mp_feedback("The host has disabled /ff.");
+            return;
+        }
+        spyro_mp_free_flight = !spyro_mp_free_flight;
+        spyro_mp_feedback(spyro_mp_free_flight ?
+            "Free flight on. D-pad moves, Cross rises, Square sinks, R1 is faster. /ff again to land." :
+            "Free flight off.");
+        return;
+    }
     if (!teleport_enabled()) {
         spyro_mp_feedback("The host has disabled /tp.");
         return;
@@ -3355,6 +3366,7 @@ static void world_vblank(CPUState* cpu) {
     const uint32_t state = psx_mod_read_word(W_STATE_ADDR);
     if (my_slot < 0 || (spyro_mp_speed != 1 && !(spyro_mp_room_cheats() & MP_SPEED)))
         spyro_mp_speed = 1;
+    if (my_slot < 0 || !(spyro_mp_room_cheats() & MP_FLIGHT)) spyro_mp_free_flight = 0;
     const uint16_t level = (uint16_t)psx_mod_read_word(W_LEVEL_ADDR);
     const uint32_t base = psx_mod_read_word(W_MOBYS_PTR);
     /* A death can reload Aquaria at the same addresses. The progress lives

@@ -40,7 +40,63 @@ static int can_interact(void) {
 
 double spyro_mp_speed = 1.0;
 
+/* Free flight (/ff). The collision dispatch below moves Spyro by the tick's
+ * accumulated vector (+0x7C..+0x87, 1/64 units). Replacing it with the
+ * player's input discards gravity and every state's own motion while walls
+ * and floors still collide. Camera yaw: g_Camera (0x80067E84) +0x48, a
+ * 12-bit angle. The d-pad moves relative to it, cross rises, square sinks
+ * and R1 triples the speed. */
+#define CAMERA_YAW   0x80067ECCu
+#define FRAME_DELTA  0x80067018u
+#define FLY_UP       0x0010u
+#define FLY_RIGHT    0x0020u
+#define FLY_DOWN     0x0040u
+#define FLY_LEFT     0x0080u
+#define FLY_BOOST    0x0800u   /* R1 */
+#define FLY_RISE     0x4000u   /* cross */
+#define FLY_SINK     0x8000u   /* square */
+#define FLY_SPEED    96.0      /* position units per frame */
+int spyro_mp_free_flight;
+static openpete_mod_t* s_self;
+
+int spyro_mp_flight_active(void) {
+    return spyro_mp_free_flight && (spyro_mp_room_cheats() & MP_FLIGHT) &&
+           spyro_mp_net_my_slot() >= 0 && !psx_mod_read_word(GAME_STATE) && psx_mod_read_word(LEVEL);
+}
+
+uint32_t spyro_mp_flight_block(void) {
+    return spyro_mp_flight_active() ?
+        FLY_UP | FLY_RIGHT | FLY_DOWN | FLY_LEFT | FLY_BOOST | FLY_RISE | FLY_SINK : 0;
+}
+
+static void fly(void) {
+    const uint32_t held = ~g_mp_api->pad_unfiltered(s_self) & 0xFFFFu;
+    const double forward = !!(held & FLY_UP) - !!(held & FLY_DOWN);
+    const double right = !!(held & FLY_RIGHT) - !!(held & FLY_LEFT);
+    const double up = !!(held & FLY_RISE) - !!(held & FLY_SINK);
+    const double yaw = (psx_mod_read_word(CAMERA_YAW) & 0xFFFu) * (6.283185307179586 / 4096);
+    double dx = forward * cos(yaw) + right * sin(yaw);
+    double dy = forward * sin(yaw) - right * cos(yaw);
+    const double flat = sqrt(dx * dx + dy * dy);
+    if (flat > 1) { dx /= flat; dy /= flat; }
+    uint32_t frames = psx_mod_read_word(FRAME_DELTA);
+    if (frames < 1 || frames > 4) frames = 1;
+    const double step = FLY_SPEED * 64 * frames * (held & FLY_BOOST ? 3 : 1);
+    psx_mod_write_word(SPYRO + 0x7c, (uint32_t)(int32_t)(dx * step));
+    psx_mod_write_word(SPYRO + 0x80, (uint32_t)(int32_t)(dy * step));
+    psx_mod_write_word(SPYRO + 0x84, (uint32_t)(int32_t)(up * step));
+    if (flat > 0) {   /* face the flight direction (+0x6C becomes yaw byte +0xE) */
+        const double heading = atan2(dy, dx) * (4096 / 6.283185307179586);
+        psx_mod_write_word(SPYRO + 0x6c, (uint32_t)((int32_t)lround(heading) & 0xFFF));
+    }
+}
+
 static void on_move(CPUState* cpu) {
+    if (spyro_mp_flight_active()) {
+        fly();
+        g_mp_api->base(cpu);
+        return;
+    }
     if (spyro_mp_speed != 1.0 && (spyro_mp_room_cheats() & MP_SPEED) &&
         !psx_mod_read_word(GAME_STATE) && can_interact()) {
         for (unsigned off = 0x7c; off <= 0x80; off += 4) {
@@ -62,6 +118,7 @@ static void on_move(CPUState* cpu) {
 }
 
 int spyro_mp_interaction_init(openpete_mod_t* self) {
+    s_self = self;
     return g_mp_api->override_addr(self, MOVE, on_move);
 }
 
@@ -163,6 +220,7 @@ void spyro_mp_interaction_tick(openpete_mod_t* self, SpyroMpSnapshot* me, CPUSta
     if (slot == 0) {
         if (g_mp_api->config_bool(self, "developer.speed", 0)) me->cheats |= MP_SPEED;
         if (g_mp_api->config_bool(self, "developer.teleport", 0)) me->cheats |= MP_TELEPORT;
+        if (g_mp_api->config_bool(self, "developer.free_flight", 0)) me->cheats |= MP_FLIGHT;
     }
     const uint16_t level = me->game_state == 0 ? me->level : 0;
     if (slot != s_slot || level != s_level) {

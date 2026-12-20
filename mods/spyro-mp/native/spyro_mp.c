@@ -423,6 +423,7 @@ static void on_read_pad(CPUState* cpu) {
             spyro_mp_menu_pad(~g_mp_api->pad_unfiltered(g_self) & 0xFFFFu, &menu_block);
             block |= menu_block;
         }
+        block |= spyro_mp_flight_block();   /* /ff reads these itself */
         if (block) { g_mp_api->pad_filter(g_self, 0, block, 2); filtering = 1; }
         else if (filtering) { g_mp_api->pad_filter(g_self, 0, 0, 0); filtering = 0; }
         return;

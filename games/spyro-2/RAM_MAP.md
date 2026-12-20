@@ -68,6 +68,8 @@ Tools: `tools/dis.py <exe> <addr> [n]`, `tools/xref.py <exe> <seeds> <lo> <hi>`
 | 0x80066F14 | pointer to the moby array of the current level | Glimmer: 0x801706FC; 201 fixed mobys, then Sparx (index 201) and others spawned at level setup (218 counted up to the first all-zero moby). Seen. |
 | 0x800670BC | pointer to the end of the fixed moby array | Despawn: below it = 0xFD, else 0xFE and 0x80066F3C -= 1. (end - array) / 0x58 = 201 in Glimmer on two instances (seen, December 2026): the same on every player, unlike a count that runs into spawned mobys. |
 | Sunny Beach (level 23) | 202 fixed mobys, 8 spawned at setup. The swim-ring enemy: type 176 (index 11 seen), its ring a separate moby of type 184 spawned at setup with +0x3A = the enemy's index (index 204 seen); five type-184 rings in the level. | Seen in the user's game with scripts/dev/read-ram.py, December 2026. |
+| Sunny Beach pressure plate, type `0xBC` | Fixed mobys 4, 20, 33 and 68. AI word `+0` is the terrain animation it drives (20: animation 3, the door). AI `+0x10` counts linked crates at AI `+4...`. AI `+0x14` is a release delay counted down by the frame delta. Byte `+0x18 = 2` latches it down after a crate press. The plate is pressed when `g_Spyro+0x144` (`0x8006A134`, the moby Spyro stands on) is the plate and `g_Spyro+0x58 != 4`, or when a linked crate lies within 500 units. State 0 runs the door backward with `TerrainAnimFrame`. A press plays its sound, sets `+0x48 = 1` and the pose (`+0x40 = 0x72`, `+0x3D = 1`). State 1 restarts the door with `TerrainAnimFlags(id, 0xFC, 0)` and returns to state 0 once no press is left, `+0x18 != 2` and `+0x14 == 0`. | NTSC-U `level_23` type dispatch `0x80071610`, handler `0x8007D6F8`–`0x8007DA14`, delay `0x80037EF0` mode 4. Live RAM on both clients in December 2026 had host plate 20 in state 1 with `0x8006A134` equal to the plate, and guest plate 20 in state 0. Plates 4, 33 and 68 have one crate each and were latched on both clients. The multiplayer fix runs crate-free plates locally and reports presses (message `X`). It is awaiting two-player verification. |
+| Superflame shot, type `0x1E3` | With the superflame timer `g_Spyro+0x1D8` or the permanent flag `0x800698BB` set, the flame button sets head state `g_Spyro+0x16C = 6`. At `0x80030700` this calls the level's spawn function `[0x800670B4](type, 0)`. The type is `0x1E3`, `0x1F8` underwater, or `0x270`/`0x2C2` for other head-state words. The `0x1E3` spawn with no parent places the shot 500 units ahead of the local Spyro, or ahead of the camera in camera mode 7. AI holds an s16 velocity at `+0`, `+2` and `+4` with magnitude `0x1B8`, lifetime byte `+7 = 0x6E`, a trail pointer at `+8` into the type `0x407` actor, and the sound handle at `+0xC`. Angles go to moby `+0x45` and `+0x46`. On the first update (`+0x49 == 0`) the shot initializes the trail at that pointer: halfwords 1 and 1, then its position. It then tests the line from itself to the local Spyro (`0x8003CE38`) and explodes if the line is blocked. Spawned trail children share type `0x1E3` but have a parent and zero velocity. | NTSC-U `func_8002FC20` and the `level_23` spawn at `0x80080EAC`–`0x8008111C`. The flight handler is at `0x8007DE40`. Live Sunny Beach RAM showed despawned type 483 dynamic mobys. The mod replicates `0x1E3` shots with message `F`, pending in-game verification. |
 | setup-spawned mobys | between the fixed array's end and the end marker (+0x48 = 0xFF), spawned while the level loads: the same list, at the same indices, on two instances (Glimmer: 17, types 120 Sparx, 260, 556; Sunny Beach: 8, types 120, 184, 260). | Seen with two instances (world log "scan" line). |
 | spawned mobys | after the fixed array; the level overlay's spawn function (Glimmer 0x8007E1F8 (type, parent moby), via 0x80041290) clears the moby, sets +0x36 = type and +0x3A = the parent's index (0xFF = none) | Gems out of baskets and vases are spawned this way, so their index differs between instances and Despawn leaves 0xFE (not 0xFD) in their +0x48. From the decomp (`moby_spawn/func_level_11_8007E1F8.s`). |
 | 0x80067008 | level tick: ticks since the level began running | Level overlays build load-time state while it is < 10 (Glimmer's Moneybags). From skip_to_level.c and the Glimmer overlay. |
@@ -386,3 +388,39 @@ NTSC-U level_13 moby_update and hud_update, checked against isolated two-client 
   0 despite phase 4 and both masks. After the fix, seeding only slot 1
   gave index 11 and +4 = 11 on all three clients. This tests dialogue
   selection, not manual Triangle input or accepting the offer.
+- Post-orb free practice, read-only comparison of two live Colossus clients.
+  Both had orb bits 0x03, coach state 0, phase 7, prompt 14 and HUD mode 0.
+  The skater was in state 7 carrying puck 214 in state 5 at different positions.
+  Goalie 20 had AI +0x35 values 11 and 9 respectively, goalie 22 had 5 and 0.
+  Practice therefore needs the full byte and must keep HUD mode 0.
+  Two isolated clients with seeded orbs, a simulated remote shot and puck
+  placement in the goal volume reached 12 from 11 on both, still in phase 7
+  with HUD off. The free-play wire mode 3 is never written to native RAM.
+
+## Colossus statues (level 13)
+
+- Live read-only comparison after the reported missed burn: both games had
+  mobys 73 and 74 in state 4, +0x49 = 1, but only 1 in the HUD and professor
+  count. Professor 24 (type 0x193) links ghost controller 71 (0x23) at AI
+  +0x38. Statues 25–29 and 72–76 (0x1E4) link 24 and 71 at AI +4 and +8.
+- NTSC-U overlay 0x800772B0–73C8 checks hit bit 0x10000 and professor phase,
+  marks +0x49 = 1, starts state 3 with timer 90, increments professor AI
+  halfword +0x3C and sets +0x3E. State 4 is the burned pose (0x80077888).
+  State 2 is green. HUD mode 3 at 0x80066F30 reads 0x80067088.
+- 0x80075B1C starts the local introduction, professor states 20/21 and
+  controller phase 0x80. Camera at 0x80075FD8, zaps at 0x800760E0/61DC.
+  Phase 0x80 and ten burns tick AI +0x40 at 0x8007594C then queue +5 = 2,
+  phase 0x82 and zap at 0x80075A48. Completion uses orb bit 4 (0x80075C58).
+  The Yeti tests its room box via 0x8003873C at 0x80081E80, before state 1.
+- Isolated two-client test with seeded active phase and native flame hit
+  flags (.ignore/hk-2edcd1). Both reached 10, guest finished and entered
+  dialogue at (112661,57327). Host stayed near spawn. Both received orb 4
+  and cleared HUD mode 3. Natural flame targeting still needs a playtest.
+- Yeti overlap test (.ignore/hk-6cd549). Guest entered the room 30 ticks
+  after the remote claim, stayed in state 0 without bars, then left the
+  trigger area. Host sent one terrain event, guest replayed one. Both
+  recorded defeat and eight terrain entries at frame 39, one at frame 1.
+  Actual rendering and simultaneous entry before delivery remain unverified.
+- Isolated introduction (.ignore/hk-924f64), forced successful talk check
+  near the professor. Host entered state 20 with ghost phase 0x80. Guest
+  stayed near spawn with professor state 0, phase 1 and HUD mode 3.

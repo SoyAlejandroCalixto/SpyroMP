@@ -33,6 +33,20 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - For one-way doors, check whether starting the animation again closes it.
   Share completion so duplicate messages and late joins preserve progress.
   Check mesh and collision tracks separately, since their end frames can differ.
+- For one-time objectives with several actors, merge completed actor IDs and
+  derive the count. Sample local hits before applying remote updates so a
+  replay cannot claim the last hit. Test concurrent and duplicate hits.
+- For a cutscene that consumes a shared terrain animation, test a second
+  player entering mid-scene. Track playback separately from completion and
+  expire the playback flag if the first player disconnects.
+- For pressure plates and other objects that test whether the local Spyro
+  stands on them, never stream their state or forward their terrain
+  animation. Run them locally and send each player's press, then hold the
+  native object down on receivers.
+- Player projectiles are dynamic mobys, so moby streaming never carries them.
+  Announce the spawn and respawn it through the level's spawn function.
+  Overwrite what the spawn took from the local Spyro or camera. Check its
+  first update for line-of-sight tests against the local Spyro.
 
 ## Owner rules
 

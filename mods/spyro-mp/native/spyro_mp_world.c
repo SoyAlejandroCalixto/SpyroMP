@@ -67,6 +67,17 @@
  * orb flags are OR'ed and the orb total (0x8006702C) goes up
  * by the new bits; talismans are OR'ed.
  *
+ * Sunny Beach pressure plates without crates run locally on every client.
+ * Each player reports the plates its own Spyro stands on, on change and
+ * every W_PLATE_REFRESH frames while pressing:
+ *   u8 'X', u8 plate mask (order of scan()), u16 level, u32 moby array address
+ * Receivers hold those plates down natively (plate_tick).
+ *
+ * A superflame shot (type 0x1E3) is a dynamic moby. Its spawn is announced
+ * once and replicated through the level's spawn function (shot_receive):
+ *   u8 'F', u8 0, u16 level, u32 moby array address, 3 x s32 position,
+ *   moby +0x44 word (angles), AI words +0 and +4 (velocity, lifetime)
+ *
  * Debug server: {"cmd":"mod_cmd","name":"world","args":"status"}
  * Tests with a second instance (no debug server): SPYRO_MP_WORLD_LOG=<file>
  * appends the status and the positions of the objects listed in
@@ -114,6 +125,13 @@
 #define W_GLIMMER_CONTEXT    0x80066F30u
 #define W_GLIMMER_HUD        0x80066FECu
 #define W_COLOSSUS    13u
+#define W_PROFESSOR 24
+#define W_PROFESSOR_TYPE 0x193u
+#define W_STATUE_TYPE 0x1E4u
+#define W_STATUE_GHOST 71
+#define W_STATUE_ALL 0x3FFu
+#define W_STATUE_HUD 0x80067088u
+#define W_COLOSSUS_MODE 0x80066F30u
 #define W_YETI_TYPE   0x11Au
 #define W_YETI_DEFEATED 0x80066F44u
 #define W_YETI_TERRAIN 2u
@@ -157,6 +175,15 @@
 #define W_SET_ACTION 0x800351D8u
 #define W_SWIM_UNDERWATER 0x29u
 #define W_SWIM_PURCHASE 0x80064682u
+#define W_SUNNY       23u
+#define W_PLATE_TYPE  0xBCu        /* Sunny Beach pressure plate */
+#define W_MAX_PLATES  8
+#define W_PLATE_HOLD  8            /* plate AI +0x14 release delay while a remote player presses */
+#define W_PLATE_EXPIRE 30          /* frames a remote press lasts without a refresh */
+#define W_PLATE_REFRESH 6
+#define W_SHOT_TYPE   0x1E3u       /* superflame shot, spawned by 0x80030758 */
+#define W_SHOT_LEN    32
+#define W_SPYRO_GROUND 0x8006A134u /* g_Spyro + 0x144: moby the local Spyro stands on */
 #define W_SPYRO_ADDR  0x80069FF0u  /* Spyro x,y,z (s32) */
 #define W_MOBYS_PTR   0x80066F14u  /* pointer to the level's moby array */
 #define W_MOBY        0x58
@@ -211,9 +238,26 @@ static int s_setup;                       /* s_count .. s_setup: spawned at leve
 static uint16_t s_setup_type[W_MAX_MOBYS];
 static unsigned s_applied_at[W_MAX_MOBYS];   /* s_frame of the last update applied from another player */
 static CPUState* s_cpu;                    /* this tick's, for game calls */
+/* Sunny Beach plates run locally. Each client reports the plates its own
+ * Spyro stands on; a remote press holds the receiver's native plate down. */
+static int s_plate_n;
+static uint16_t s_plate_idx[W_MAX_PLATES];
+static uint32_t s_plate_anims;             /* terrain animation ids driven by plates */
+static uint8_t s_plate_sent;
+static uint8_t s_plate_from[SPYRO_MP_MAX_PLAYERS];
+static unsigned s_plate_until[SPYRO_MP_MAX_PLAYERS];
+static uint8_t s_shot_seen[W_MAX_MOBYS];  /* dynamic superflame shot already announced or replicated */
+static unsigned s_shot_sent, s_shot_recv;
 static uint32_t s_volume_offset;           /* guest Vec3 passed to the volume mover */
 static uint8_t s_water_finished, s_water_applied;
-static uint8_t s_yeti_finished;
+static uint8_t s_yeti_finished, s_yeti_playing;
+static unsigned s_yeti_remote_until;
+static void yeti_room_check(CPUState* cpu);
+static struct {
+    uint16_t mask;
+    uint8_t started, rank, finisher;
+    unsigned completed_at;
+} s_statues;
 static uint8_t s_local_actor[W_MAX_MOBYS];
 /* Glimmer's mole challenge runs locally on every client; only its progress
  * (lizard step + route waypoint) is shared, by snapshot. */
@@ -256,6 +300,7 @@ static void idol_sequence_camera(CPUState* cpu);
 
 int spyro_mp_world_init(openpete_mod_t* self) {
     s_self = self;
+    if (g_mp_api->override_addr(self, 0x8003873Cu, yeti_room_check) != 0) return -1;
     if (g_mp_api->override_addr(self, 0x8003A98Cu, on_talk_check) != 0) return -1;
     if (g_mp_api->override_addr(self, 0x8001BF6Cu, idol_controller) != 0 ||
         g_mp_api->override_addr(self, 0x8001F4A4u, idol_camera) != 0) return -1;
@@ -301,7 +346,7 @@ static void mark_local_links(int i, uint32_t ai, uint32_t first, uint32_t last) 
     }
 }
 
-static int hockey_remote;
+static int hockey_remote, hockey_practice;
 static void hockey_reset(void);
 
 static void scan(uint32_t base, uint16_t level) {
@@ -318,6 +363,11 @@ static void scan(uint32_t base, uint16_t level) {
     memset(s_water_surface_ai, 0, sizeof s_water_surface_ai);
     memset(s_local_actor, 0, sizeof s_local_actor);
     memset(&s_glimmer, 0, sizeof s_glimmer);
+    s_plate_n = 0;
+    s_plate_anims = 0;
+    s_plate_sent = 0;
+    memset(s_plate_from, 0, sizeof s_plate_from);
+    memset(s_shot_seen, 0, sizeof s_shot_seen);
     /* Only the fixed array: the mobys spawned after it (gems out of a
      * basket, ...) are not at the same index on every instance, and a count
      * that took some of them in differed between players, so every level
@@ -377,6 +427,8 @@ static void scan(uint32_t base, uint16_t level) {
          * Streaming either can skip the hand-off or consume the forced talk. */
         if (level == 12 && type == 0x122 && len >= 0x24)
             mark_local_links(i, p, 0x20, 0x20);
+        if (level == W_COLOSSUS && i == W_PROFESSOR && type == W_PROFESSOR_TYPE && len >= 0x44)
+            mark_local_links(i, p, 0x38, 0x38);
         if (level == W_COLOSSUS && type == W_YETI_TYPE && len >= 0x30)
             mark_local_links(i, p, 0x24, 0x2C);
         if (level == W_COLOSSUS && type == W_COLOSSUS_MONK && len >= 0x68 &&
@@ -384,6 +436,14 @@ static void scan(uint32_t base, uint16_t level) {
             mark_local_links(i, p, 0x5C, 0x64);
         if (level == W_AQUARIA && type == W_HUNTER_MANTA && len >= 0x18)
             mark_local_links(i, p, 0x14, 0x14);
+        /* AI +0 is the plate's terrain animation (the door), +0x10 the
+         * count of linked crates. Crate plates latch through shared crates. */
+        if (level == W_SUNNY && type == W_PLATE_TYPE && len >= 0x1C && s_plate_n < W_MAX_PLATES &&
+            psx_mod_read_word(p + 0x10) == 0) {
+            s_plate_idx[s_plate_n++] = (uint16_t)i;
+            const uint32_t anim = psx_mod_read_word(p);
+            if (anim < 32) s_plate_anims |= 1u << anim;
+        }
         /* gems: only changes from here on (no first send, no resends) */
         s_sent_hash[i] = moby_type(base + (uint32_t)i * W_MOBY) == 1 ? hash_object(base + (uint32_t)i * W_MOBY, 0) : 0;
         s_sent_age[i] = 0;
@@ -460,6 +520,10 @@ static int local_script_actor(int i, uint32_t type) {
     if (s_level == 12 && ((type == 0x124 && i >= 267 && i <= 269) ||
         (type == 0x404 && i == W_MOUTH) || (type == 0x1E5 && (s_puzzle.stages & 1)))) return 1;
     if (s_local_actor[i]) return 1;
+    /* A plate reads only the local Spyro. Remote presses arrive as 'X'. */
+    if (s_level == W_SUNNY && type == W_PLATE_TYPE)
+        for (int k = 0; k < s_plate_n; ++k)
+            if (s_plate_idx[k] == i) return 1;
     if (s_level == W_GLIMMER) {
         /* The checkpoint zap continues directly into a second dialogue
          * at 0x80074718. Only this Spyro can advance that tutorial. */
@@ -486,7 +550,8 @@ static int local_script_actor(int i, uint32_t type) {
             return 0;
         }
     }
-    if (s_level == W_COLOSSUS) return type == W_YETI_TYPE || type == W_HOCKEY_PUCK;
+    if (s_level == W_COLOSSUS) return type == W_YETI_TYPE || type == W_HOCKEY_PUCK ||
+        type == W_STATUE_TYPE || type == W_PROFESSOR_TYPE || i == W_STATUE_GHOST;
     return s_level == W_AQUARIA && (type == W_WATER_SWITCH || type == W_SUBMARINE ||
         type == W_SUBMARINE_MONEYBAGS || type == W_HUNTER_MANTA || type == W_MANTA_HUNTER ||
         type == W_MANTA_TARGET);
@@ -858,6 +923,9 @@ int spyro_mp_world_gate_started(uint32_t id) {
 
 static int local_terrain_anim(uint32_t id) {
     if (s_level == 12 && (id < 5 || id == 8)) return 1;
+    /* Each plate restarts its door every frame while held and reverses it
+     * after release. Forwarded starts toggled the other client's door. */
+    if (s_level == W_SUNNY && id < 32 && (s_plate_anims & (1u << id))) return 1;
     /* The initial drop plays on both clients. A completed room also calls
      * TerrainAnimFlags before setting frame 38, so ignore that effect. */
     return water_anim(id) || (s_level == W_COLOSSUS && id == W_YETI_TERRAIN &&
@@ -1370,15 +1438,31 @@ static void sync_underwater(CPUState* cpu, const Player* me, uint8_t remote_fill
 /* The Yeti's idle script checks the defeated flag before its local room
  * trigger. It restores the rock, terrain and actors via the native branch
  * at 0x80081CA4 without requesting a camera or moving the local Spyro. */
+/* Only suppress the room trigger while another player is watching. The
+ * original drop plays through terrain sync and the defeated branch seats
+ * the rock at frame 38. Expire the claim if that player leaves. */
+static void yeti_room_check(CPUState* cpu) {
+    if (cpu->ra == 0x80081E88u && s_base && s_level == W_COLOSSUS &&
+        s_frame < s_yeti_remote_until && cpu->a0 == W_SPYRO_ADDR &&
+        psx_mod_read_word(W_LEVEL_ADDR) == W_COLOSSUS) {
+        cpu->v0 = 0;
+        return;
+    }
+    g_mp_api->base(cpu);
+}
+
 static void sync_yeti_progress(void) {
     if (s_level != W_COLOSSUS) return;
     if (psx_mod_read_byte(W_YETI_DEFEATED) == 1) s_yeti_finished = 1;
     else if (s_yeti_finished) psx_mod_write_byte(W_YETI_DEFEATED, 1);
+    uint32_t m = s_base + 16 * W_MOBY;
+    unsigned state = s_count > 16 && moby_type(m) == W_YETI_TYPE ? psx_mod_read_byte(m + 0x48) : 0;
+    s_yeti_playing = !s_yeti_finished && ((state >= 1 && state <= 5) || state == 0x61 || state == 0x62);
 }
 
 static void send_level_events(void) {
     const uint8_t completed = s_level == W_AQUARIA ? s_water_finished
-        : s_level == W_COLOSSUS ? s_yeti_finished : 0;
+        : s_level == W_COLOSSUS ? s_yeti_finished | (s_yeti_playing << 1) : 0;
     if (!completed) return;
     uint8_t msg[W_LEVEL_EVENT_BYTES] = { 'U', completed };
     memcpy(msg + 2, &s_level, 2);
@@ -1391,7 +1475,13 @@ static void send_level_events(void) {
  * decides proximity, facing, eligibility and which dialogue to start. */
 static void on_talk_check(CPUState* cpu) {
     const uint32_t npc = cpu->a0;
-    if (hockey_remote && s_level == W_COLOSSUS && npc == s_base + 19 * W_MOBY) {
+    if (s_level == W_COLOSSUS && npc == s_base + W_PROFESSOR * W_MOBY &&
+        s_statues.completed_at && s_frame - s_statues.completed_at < 600 &&
+        s_statues.finisher != spyro_mp_net_my_slot() && !(psx_mod_read_byte(W_LEVEL_ORBS + 3) & 4)) {
+        cpu->v0 = 0;
+        return;
+    }
+    if (hockey_remote && !hockey_practice && s_level == W_COLOSSUS && npc == s_base + 19 * W_MOBY) {
         cpu->v0 = 0;
         return;
     }
@@ -2388,6 +2478,7 @@ static void cheat_command(char* line, const Player* me, const Player* others, in
 /* One coach runs the match. Its phase also drives local zaps,
  * so publish the HUD and the three linked actors separately. All slots
  * below are encoded as slot + 1 (zero means no owner). */
+#define HK_PRACTICE 3u  /* wire only. The native HUD stays off. */
 #define HK_MODE  0x80066F30u
 #define HK_US    0x80066FECu
 #define HK_THEM  0x80067084u
@@ -2435,7 +2526,7 @@ static struct {
 
 static void hockey_reset(void) {
     memset(&hk, 0, sizeof hk);
-    hockey_remote = 0;
+    hockey_remote = hockey_practice = 0;
 }
 
 static uint32_t hockey_coach(void) {
@@ -2572,9 +2663,14 @@ static void hockey_progress(void) {
     }
 }
 
+static int hockey_free_rink(const HockeyLinks* l) {
+    return hockey_stage() == 7 && psx_mod_read_byte(l->coach + 0x49) == 7 &&
+           !psx_mod_read_word(HK_MODE);
+}
+
 static void hockey_end(void) {
     hk.shooter = hk.offer_until = 0;
-    if (hockey_remote) {
+    if (hockey_remote && !hockey_practice) {
         HockeyLinks l;
         if (hockey_links(&l)) {
             hockey_rink(&l, &hk.idle, 1);
@@ -2584,7 +2680,7 @@ static void hockey_end(void) {
         }
         psx_mod_write_word(HK_MODE, 0);
     }
-    hockey_remote = hk.owner = hk.carrier = hk.claim = hk.retries = 0;
+    hockey_practice = hockey_remote = hk.owner = hk.carrier = hk.claim = hk.retries = 0;
 }
 
 static void hockey_receive(const uint8_t* msg, int len, int from, const Player* me,
@@ -2603,7 +2699,7 @@ static void hockey_receive(const uint8_t* msg, int len, int from, const Player* 
         hk.input[from] = f->tick;
         if (f->kind == 'H') {
             uint32_t m = l.rink[2];
-            if (psx_mod_read_word(HK_MODE) == 2)
+            if (hockey_practice || psx_mod_read_word(HK_MODE) == 2)
                 psx_mod_write_word(m + 0x18, psx_mod_read_word(m + 0x18) | 0x10000);
             return;
         }
@@ -2620,11 +2716,16 @@ static void hockey_receive(const uint8_t* msg, int len, int from, const Player* 
         }
         return;
     }
+    const int practice = s.mode == HK_PRACTICE;
     if (f->kind != 'R' || f->owner != peer || f->tick <= hk.seen[from] ||
-        s.mode > 2 || s.us > 5 || s.them > 5 || f->carrier > SPYRO_MP_MAX_PLAYERS) return;
+        s.mode > HK_PRACTICE || f->carrier > SPYRO_MP_MAX_PLAYERS) return;
+    if (practice) {
+        if (!hockey_free_rink(&l) || s.scorer || s.round || s.clock ||
+            (hk.owner && (!hockey_practice || hk.owner < peer))) return;
+    } else if (hockey_practice || s.us > 5 || s.them > 5) return;
     hk.seen[from] = f->tick;
     if (s.round > 5 || s.scorer > SPYRO_MP_MAX_PLAYERS) return;
-    if (hk.match == f->match && s.round < hk.round) return;
+    if (!practice && hk.match == f->match && s.round < hk.round) return;
     if (s.scorer && (!s.mode || !s.us || s.round != s.us || !s.goal[1] ||
         !hockey_remote || hk.owner != peer || hk.match != f->match || hk.round >= s.round)) return;
     if (!s.mode) {
@@ -2633,16 +2734,17 @@ static void hockey_receive(const uint8_t* msg, int len, int from, const Player* 
     }
     /* Only simultaneous starters need a tie break. Once following a
      * match, a newcomer cannot displace it with a lower slot. */
-    if (hk.owner && hk.owner != peer && (hockey_remote || hk.owner < peer) &&
+    if (!practice && hk.owner && hk.owner != peer && (hockey_remote || hk.owner < peer) &&
         !(hockey_remote && hk.match == f->match && s.round > hk.round)) return;
     if (s.clock > 7200 || f->puck.body.pose[12] > 0x60) return;
     for (unsigned i = 0; i < 3; ++i)
         if (s.rink[i].pose[12] >= 0x63) return;
     if (hk.match != f->match || hk.owner != peer) hk.claim = hk.retries = 0;
-    if (!hockey_remote) {
+    if (!practice && !hockey_remote) {
         hockey_rink(&l, &hk.idle, 0);
         hockey_puck(l.puck, &hk.idle.frame.puck, 0);
     }
+    hockey_practice = practice;
     hockey_remote = 1;
     hk.owner = s.scorer ? s.scorer : peer;
     hk.round = s.round;
@@ -2650,10 +2752,12 @@ static void hockey_receive(const uint8_t* msg, int len, int from, const Player* 
     hk.match = f->match;
     hk.last = s_frame;
     hk.carrier = f->carrier;
-    psx_mod_write_word(HK_MODE, s.mode);
-    psx_mod_write_word(HK_US, s.us);
-    psx_mod_write_word(HK_THEM, s.them);
-    psx_mod_write_word(HK_CLOCK, s.clock);
+    if (!practice) {
+        psx_mod_write_word(HK_MODE, s.mode);
+        psx_mod_write_word(HK_US, s.us);
+        psx_mod_write_word(HK_THEM, s.them);
+        psx_mod_write_word(HK_CLOCK, s.clock);
+    }
     hockey_rink(&l, &s, 1);
     hk.cpu_state = s.rink[2].pose[12];
     if (s.scorer == self) {
@@ -2693,6 +2797,15 @@ static void hockey_tick(const Player* me, const Player* others, int n) {
     unsigned state = psx_mod_read_byte(l.puck + 0x48);
     unsigned mode = psx_mod_read_word(HK_MODE);
     unsigned phase = psx_mod_read_byte(l.coach + 0x49);
+    /* Free practice has no starter. Only publish from the vicinity of
+     * the ice. Concurrent publishers converge on the lowest active slot.
+     * A spectator can take over without restoring the pre-match rink. */
+    const int practice = n && hockey_free_rink(&l);
+    const int nearby = practice && dist2(me, rd(l.coach + 12), rd(l.coach + 16),
+        rd(l.coach + 20)) < 30000LL * 30000;
+    if (hockey_practice && (!practice || (!hockey_remote && !nearby) ||
+        (hockey_remote && (s_frame - hk.last > 60 || !find_player(hk.owner - 1, me, others, n)))))
+        hockey_end();
     if (hockey_remote) {
         if (hk.offer_until && s_frame < hk.offer_until) {
             spyro_mp_net_send_msg(&hk.offer, sizeof hk.offer);
@@ -2726,7 +2839,9 @@ static void hockey_tick(const Player* me, const Player* others, int n) {
         }
         return;
     }
-    int active = (phase == 2 && mode == 1) || (phase == 5 && mode == 2);
+    if (nearby && !hk.owner && !psx_mod_read_byte(l.coach + 0x48))
+        hockey_practice = 1;
+    int active = hockey_practice || (phase == 2 && mode == 1) || (phase == 5 && mode == 2);
     if (!active && !hk.owner) {
         if (!mode && !psx_mod_read_byte(l.coach + 0x48)) {
             hockey_rink(&l, &hk.idle, 0);
@@ -2744,9 +2859,13 @@ static void hockey_tick(const Player* me, const Player* others, int n) {
     HockeyState s = { .frame = { 'K', 'R', self, hockey_held(state) ? self : hk.carrier, hk.match, s_frame } };
     s.round = hk.round;
     if (active) {
-        s.mode = mode;
-        s.us = psx_mod_read_word(HK_US);
-        s.them = mode == 2 ? psx_mod_read_word(HK_THEM) : 0;
+        s.mode = hockey_practice ? HK_PRACTICE : mode;
+        /* Practice counters continue past five. Keep them on the goalies
+         * without starting a challenge, camera handoff or reward. */
+        s.us = hockey_practice ? psx_mod_read_byte(psx_mod_read_word(l.rink[1]) + 0x35)
+                               : psx_mod_read_word(HK_US);
+        s.them = hockey_practice ? psx_mod_read_byte(psx_mod_read_word(l.rink[0]) + 0x35)
+                                 : mode == 2 ? psx_mod_read_word(HK_THEM) : 0;
         s.clock = mode == 1 ? psx_mod_read_word(HK_CLOCK) : 0;
         hockey_rink(&l, &s, 0);
         hk.end_retries = 6;
@@ -2755,7 +2874,7 @@ static void hockey_tick(const Player* me, const Player* others, int n) {
         /* The goalie updates after the coach. Transfer the one outstanding
          * goal before the next coach tick starts the camera. Repeat the
          * same snapshot until a newer round arrives from the scorer. */
-        if (s.goal[1] == 1 && s.us > hk.round && hk.shooter && hk.shooter != self &&
+        if (!hockey_practice && s.goal[1] == 1 && s.us > hk.round && hk.shooter && hk.shooter != self &&
             find_player(hk.shooter - 1, me, others, n) && !psx_mod_read_byte(l.coach + 0x48)) {
             s.round = hk.round = s.us;
             s.scorer = hk.owner = hk.shooter;
@@ -2771,7 +2890,247 @@ static void hockey_tick(const Player* me, const Player* others, int n) {
     if (!active && --hk.end_retries == 0) hockey_end();
 }
 
+/* Each statue contributes once, even when two players flame it on the
+ * same tick. The professor and the flying spirit never travel as mobys. */
+static const uint8_t statue_indices[] = {25,26,27,28,29,72,73,74,75,76};
+
+static unsigned statue_count(unsigned mask) {
+    return popcount8(mask & 255) + popcount8(mask >> 8);
+}
+
+static uint32_t professor_ai(void) {
+    if (s_level != W_COLOSSUS || s_count <= 76 || !s_base) return 0;
+    uint32_t m = s_base + W_PROFESSOR * W_MOBY, ai = psx_mod_read_word(m);
+    if (moby_type(m) != W_PROFESSOR_TYPE || !in_ram(ai) || !in_ram(ai + 0x43) ||
+        psx_mod_read_word(ai + 0x38) != W_STATUE_GHOST ||
+        moby_type(s_base + W_STATUE_GHOST * W_MOBY) != 0x23) return 0;
+    return ai;
+}
+
+/* Rank is the number of distinct burns known at the moment of a local
+ * contribution. Concurrent final hits converge on the lower slot. */
+static void statue_vote(unsigned rank, unsigned slot) {
+    if (rank > s_statues.rank || (rank == s_statues.rank && slot < s_statues.finisher)) {
+        s_statues.rank = rank;
+        s_statues.finisher = slot;
+    }
+}
+
+static void statue_send(void) {
+    if (!s_statues.started || (psx_mod_read_byte(W_LEVEL_ORBS + 3) & 4)) return;
+    uint8_t msg[12] = {'V', W_COLOSSUS, s_statues.mask, s_statues.mask >> 8,
+                       s_statues.rank, s_statues.finisher};
+    memcpy(msg + 8, &s_base, 4);
+    spyro_mp_net_send_msg(msg, sizeof msg);
+}
+
+static void statue_receive(const uint8_t* msg) {
+    uint32_t base;
+    memcpy(&base, msg + 8, 4);
+    unsigned mask = msg[2] | ((unsigned)msg[3] << 8);
+    if (s_level != W_COLOSSUS || msg[1] != W_COLOSSUS || base != s_base ||
+        mask > W_STATUE_ALL || msg[4] > statue_count(mask) ||
+        msg[5] >= SPYRO_MP_MAX_PLAYERS || (!!msg[4] != !!mask)) return;
+    s_statues.started = 1;
+    s_statues.mask |= mask;
+    statue_vote(msg[4], msg[5]);
+}
+
+static void statue_tick(unsigned slot, int sample) {
+    uint32_t ai = professor_ai();
+    if (!ai) return;
+    uint32_t m = s_base + W_PROFESSOR * W_MOBY;
+    unsigned phase = psx_mod_read_byte(m + 0x49), state = psx_mod_read_byte(m + 0x48);
+    const int awarded = psx_mod_read_byte(W_LEVEL_ORBS + 3) & 4;
+    if (sample) {
+        /* Observe native hits before draining packets. A remote projection
+         * already has its bit, so it can never become our contribution. */
+        if (!phase || awarded) return;
+        unsigned before = s_statues.mask, started = s_statues.started;
+        s_statues.started = 1;
+        for (unsigned j = 0; j < sizeof statue_indices; ++j) {
+            uint32_t a = s_base + statue_indices[j] * W_MOBY;
+            if (moby_type(a) == W_STATUE_TYPE && psx_mod_read_byte(a + 0x49) == 1)
+                s_statues.mask |= 1u << j;
+        }
+        if (s_statues.mask != before)
+            statue_vote(statue_count(s_statues.mask), slot);
+        if (!started || before != s_statues.mask) statue_send();
+        return;
+    }
+    if (!s_statues.started && !awarded) return;
+    unsigned mask = awarded ? W_STATUE_ALL : s_statues.mask;
+    unsigned count = statue_count(mask);
+    unsigned prior = rd16(ai + 0x3C);
+    if (count != prior) wr16(ai + 0x3C, count);
+    for (unsigned j = 0; j < sizeof statue_indices; ++j) {
+        if (!(mask & (1u << j))) continue;
+        uint32_t a = s_base + statue_indices[j] * W_MOBY, p = psx_mod_read_word(a);
+        if (moby_type(a) != W_STATUE_TYPE || !in_ram(p) || !in_ram(p + 11) ||
+            psx_mod_read_word(p + 4) != W_PROFESSOR || psx_mod_read_byte(a + 0x49) == 1) continue;
+        /* Replay just the colour fade. Injecting a hit here would increment
+         * the counter again and launch the shared spirit on this client. */
+        psx_mod_write_byte(a + 0x49, 1);
+        wr16(p, 90);
+        psx_mod_write_byte(a + 0x48, 3);
+    }
+    unsigned mode = psx_mod_read_word(W_COLOSSUS_MODE);
+    if (awarded) {
+        if (mode == 3) psx_mod_write_word(W_COLOSSUS_MODE, 0);
+        if (!state && phase != 0x82) {
+            psx_mod_write_byte(m + 0x49, 0x82);
+            psx_mod_write_byte(ai + 2, 4);
+            psx_mod_write_byte(0x80067148u, psx_mod_read_byte(0x80067148u) | 4);
+            psx_mod_write_byte(0x80066FF0u, psx_mod_read_byte(0x80066FF0u) | 4);
+        }
+        return;
+    }
+    if (!phase) {
+        /* Enable the flame test without starting states 20/21 or the zap. */
+        psx_mod_write_byte(m + 0x49, 1);
+        psx_mod_write_byte(s_base + W_STATUE_GHOST * W_MOBY + 0x49, 1);
+    }
+    if (mask == W_STATUE_ALL) {
+        if (!s_statues.completed_at) {
+            s_statues.completed_at = s_frame;
+            wr16(ai + 0x40, 120);
+        }
+        /* The native completion check precedes the state dispatch, even
+         * when the original speaker is still in the introduction. */
+        if (phase != 0x82 && slot != s_statues.finisher) psx_mod_write_byte(m + 0x49, 1);
+        else if (!state && phase != 0x82) psx_mod_write_byte(m + 0x49, 0x80);
+    }
+    if (!mode && state != 20 && state != 21) psx_mod_write_word(W_COLOSSUS_MODE, 3);
+    if (!mode || mode == 3) psx_mod_write_word(W_STATUE_HUD, count);
+    if (test_mode_log() && (prior != count || s_frame % 60 == 0)) {
+        char line[160];
+        snprintf(line, sizeof line, "statues mask=%03x count=%u native=%u state=%u phase=%u finisher=%u",
+                 mask, count, prior, state, phase, s_statues.finisher);
+        test_log_line(line);
+    }
+}
+
+/* Sunny Beach plates: report which of them our Spyro stands on and hold
+ * down the ones another player stands on. The native plate then opens and
+ * closes its own door. AI +0x14 is a release delay counted down by the
+ * frame delta (0x80037EF0 mode 4), so refreshing it keeps state 1. */
+static void plate_tick(int n_others) {
+    if (s_level != W_SUNNY || !s_plate_n) return;
+    const uint32_t ground = psx_mod_read_word(W_SPYRO_GROUND);
+    const int counts = psx_mod_read_word(W_SPYRO_ADDR + 0x58) != 4;   /* the native test */
+    uint8_t mine = 0;
+    for (int k = 0; k < s_plate_n; ++k)
+        if (counts && ground == s_base + (uint32_t)s_plate_idx[k] * W_MOBY) mine |= (uint8_t)(1u << k);
+    if (n_others && (mine != s_plate_sent || (mine && s_frame % W_PLATE_REFRESH == 0))) {
+        uint8_t msg[8] = { 'X', mine };
+        memcpy(msg + 2, &s_level, 2);
+        memcpy(msg + 4, &s_base, 4);
+        if (spyro_mp_net_send_msg(msg, sizeof msg) || !mine) s_plate_sent = mine;
+    }
+    uint8_t remote = 0;
+    for (int s = 0; s < SPYRO_MP_MAX_PLAYERS; ++s)
+        if (s_plate_until[s] > s_frame) remote |= s_plate_from[s];
+    for (int k = 0; k < s_plate_n; ++k) {
+        if (!(remote & (1u << k))) continue;
+        const uint32_t m = s_base + (uint32_t)s_plate_idx[k] * W_MOBY, ai = psx_mod_read_word(m);
+        if (!in_ram(ai)) continue;
+        if (psx_mod_read_byte(m + 0x48) == 0) {   /* the native press, without its sound */
+            const uint8_t pose = psx_mod_read_byte(m + 0x3D), next = psx_mod_read_byte(m + 0x3F);
+            if (pose != 1) {
+                psx_mod_write_byte(m + 0x40, 0x72);
+                psx_mod_write_byte(m + 0x3D, 1);
+                psx_mod_write_byte(m + 0x3F, 0);
+                psx_mod_write_byte(m + 0x3C, pose);
+                psx_mod_write_byte(m + 0x3E, next);
+            }
+            psx_mod_write_byte(m + 0x48, 1);
+        }
+        if (psx_mod_read_word(ai + 0x14) < W_PLATE_HOLD) psx_mod_write_word(ai + 0x14, W_PLATE_HOLD);
+    }
+}
+
+/* Superflame shots are dynamic mobys, so moby streaming never carries them.
+ * Announce each new local shot once with its position, angles and the first
+ * eight AI bytes (s16 velocity x/y/z, lifetime at +7). Children of a shot
+ * share its type but start with no velocity. */
+static void shot_tick(int n_others) {
+    for (int i = s_count; i < W_MAX_MOBYS; ++i) {
+        const uint32_t m = s_base + (uint32_t)i * W_MOBY;
+        if (!in_ram(m + 0x57) || psx_mod_read_byte(m + 0x48) == 0xFF) break;
+        const uint32_t ai = psx_mod_read_word(m);
+        if (moby_type(m) != W_SHOT_TYPE || psx_mod_read_byte(m + 0x48) >= 0x80 ||
+            psx_mod_read_byte(m + 0x3A) != 0xFF || !in_ram(ai) ||
+            (!psx_mod_read_word(ai) && !(psx_mod_read_word(ai + 4) & 0xFFFF))) {
+            s_shot_seen[i] = 0;
+            continue;
+        }
+        if (s_shot_seen[i]) continue;
+        s_shot_seen[i] = 1;
+        if (!n_others || psx_mod_read_byte(m + 0x48) != 0) continue;   /* already exploding */
+        uint8_t msg[W_SHOT_LEN] = { 'F' };
+        int len = 2;
+        put16(msg, &len, s_level);
+        put32(msg, &len, s_base);
+        for (uint32_t off = 0x0C; off < 0x18; off += 4) put32(msg, &len, psx_mod_read_word(m + off));
+        put32(msg, &len, psx_mod_read_word(m + 0x44));
+        put32(msg, &len, psx_mod_read_word(ai));
+        put32(msg, &len, psx_mod_read_word(ai + 4));
+        if (spyro_mp_net_send_msg(msg, len)) ++s_shot_sent;
+    }
+}
+
+/* Spawn the shot through the level's own spawn function, then replace what
+ * it took from our Spyro and camera. The shot's first update also tests the
+ * line from itself to the local Spyro and explodes when blocked, so do that
+ * update's trail setup here and mark it done (+0x49). The trail record and
+ * sound handle stay local. */
+static void shot_receive(const uint8_t* msg) {
+    const uint32_t fn = psx_mod_read_word(W_SPAWN_FN_PTR);
+    const uint32_t slot = psx_mod_read_word(W_SPAWN_NEXT), limit = psx_mod_read_word(W_SPAWN_LIMIT);
+    if (!s_cpu || !in_ram(fn) || !in_ram(slot) || !in_ram(limit) ||
+        slot < psx_mod_read_word(W_ARRAY_END) || slot >= limit - W_MOBY) return;
+    CPUState* c = s_cpu;
+    const uint32_t a0 = c->a0, a1 = c->a1, a2 = c->a2, a3 = c->a3, v0 = c->v0, v1 = c->v1;
+    c->a0 = W_SHOT_TYPE;
+    c->a1 = 0;
+    g_mp_api->call(c, fn);
+    const uint32_t m = c->v0;
+    c->a0 = a0; c->a1 = a1; c->a2 = a2; c->a3 = a3; c->v0 = v0; c->v1 = v1;
+    if (!in_ram(m) || m < s_base || (m - s_base) % W_MOBY || moby_type(m) != W_SHOT_TYPE) return;
+    const uint32_t ai = psx_mod_read_word(m);
+    if (!in_ram(ai)) return;
+    const uint32_t index = (m - s_base) / W_MOBY;
+    if (index < W_MAX_MOBYS) s_shot_seen[index] = 1;
+    uint32_t w;
+    for (int k = 0; k < 3; ++k) { memcpy(&w, msg + 8 + 4 * k, 4); psx_mod_write_word(m + 0x0C + 4u * (uint32_t)k, w); }
+    memcpy(&w, msg + 20, 4); psx_mod_write_word(m + 0x44, w);
+    memcpy(&w, msg + 24, 4); psx_mod_write_word(ai, w);
+    memcpy(&w, msg + 28, 4); psx_mod_write_word(ai + 4, w);
+    const uint32_t trail = psx_mod_read_word(ai + 8);
+    if (in_ram(trail) && in_ram(trail + 0x0F)) {
+        wr16(trail, 1);
+        wr16(trail + 2, 1);
+        for (int k = 0; k < 3; ++k) psx_mod_write_word(trail + 4 + 4u * (uint32_t)k, psx_mod_read_word(m + 0x0C + 4u * (uint32_t)k));
+    }
+    psx_mod_write_byte(m + 0x49, 1);
+    ++s_shot_recv;
+}
+
 static void apply(const uint8_t* msg, int len, int from, const Player* me, const Player* others, int n_others) {
+    if ((len == 8 && msg[0] == 'X') || (len == W_SHOT_LEN && msg[0] == 'F')) {
+        uint16_t level;
+        uint32_t base;
+        memcpy(&level, msg + 2, 2);
+        memcpy(&base, msg + 4, 4);
+        if (level != s_level || base != s_base) return;
+        if (msg[0] == 'F') shot_receive(msg);
+        else if (from >= 0 && from < SPYRO_MP_MAX_PLAYERS) {
+            s_plate_from[from] = msg[1];
+            s_plate_until[from] = s_frame + W_PLATE_EXPIRE;
+        }
+        return;
+    }
+    if (len == 12 && msg[0] == 'V') { statue_receive(msg); return; }
     if (len && msg[0] == 'K') { hockey_receive(msg, len, from, me, others, n_others); return; }
     if (me && len == IDOL_BYTES && msg[0] == 'I' && msg[1] == 'S') {
         idol_receive(msg, from, me->slot);
@@ -2793,7 +3152,10 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         memcpy(&base, msg + 4, 4);
         if (level == s_level && base == s_base) {
             if (level == W_AQUARIA) s_water_finished |= msg[1] & W_AQUARIA_SWITCH_MASK;
-            if (level == W_COLOSSUS) s_yeti_finished |= msg[1] & 1u;
+            if (level == W_COLOSSUS) {
+                s_yeti_finished |= msg[1] & 1u;
+                if (msg[1] & 2) s_yeti_remote_until = s_frame + 90;
+            }
         }
         return;
     }
@@ -2969,7 +3331,8 @@ void spyro_mp_world_reset(void) {
     s_manual_talk = 0;
     s_test_gem = 0;
     s_water_finished = 0;
-    s_yeti_finished = 0;
+    s_yeti_finished = s_yeti_playing = s_yeti_remote_until = 0;
+    memset(&s_statues, 0, sizeof s_statues);
     memset(s_pay_live, 0, sizeof s_pay_live);
     memset(s_dyn, 0, sizeof s_dyn);
     memset(s_dyn_seen_n, 0, sizeof s_dyn_seen_n);
@@ -2997,7 +3360,10 @@ static void world_vblank(CPUState* cpu) {
     /* A death can reload Aquaria at the same addresses. The progress lives
      * for the whole visit, while the applied projection belongs to one load. */
     if (my_slot < 0 || (level && level != W_AQUARIA)) s_water_finished = 0;
-    if (my_slot < 0 || (level && level != W_COLOSSUS)) s_yeti_finished = 0;
+    if (my_slot < 0 || (level && level != W_COLOSSUS)) {
+        s_yeti_finished = s_yeti_playing = s_yeti_remote_until = 0;
+        memset(&s_statues, 0, sizeof s_statues);
+    }
     int from, len;
     const int demo = psx_mod_read_word(W_DEMO_ADDR) != 0;
     if (my_slot < 0 || demo || state != 0 || !level || !in_ram(base)) {
@@ -3006,13 +3372,13 @@ static void world_vblank(CPUState* cpu) {
         const int same = my_slot >= 0 && !demo && level && s_base && base == s_base && level == s_level;
         if (!same) { s_base = 0; hockey_reset(); }
         while ((len = spyro_mp_net_recv_msg(buf, sizeof(buf), &from)) > 0)
-            if (same && (buf[0] == 'G' || buf[0] == 'H' || buf[0] == 'A' || buf[0] == 'J' || buf[0] == 'U' || buf[0] == W_GLIMMER_MSG))
+            if (same && (buf[0] == 'G' || buf[0] == 'H' || buf[0] == 'A' || buf[0] == 'J' || buf[0] == 'U' || buf[0] == 'V' || buf[0] == W_GLIMMER_MSG))
                 apply(buf, len, from, 0, 0, 0);
         if (same) {
             send_dyn_gems();
             glimmer_send_finished();
             /* The coach can offer the next match before dialogue ends. */
-            if (level == W_COLOSSUS && state == 1 && hockey_stage() && s_frame % 15 == 0)
+            if (level == W_COLOSSUS && state == 1 && (psx_mod_read_byte(W_LEVEL_ORBS + 3) & 7) && s_frame % 15 == 0)
                 send_progress();
             if ((state == 1 || state == 4) && s_frame % W_SUMMARY == 0) send_level_events();
         }
@@ -3044,20 +3410,30 @@ static void world_vblank(CPUState* cpu) {
         s_puzzle.school = idol_school(&me, others, n_others);
     }
     char line[SPYRO_MP_CHAT_CAP];
-    if (level == W_COLOSSUS) hockey_tick(&me, others, n_others);
+    if (level == W_COLOSSUS) {
+        statue_tick(my_slot, 1);
+        hockey_tick(&me, others, n_others);
+    }
     if (spyro_mp_take_command(line)) cheat_command(line, &me, others, n_others);
     while ((len = spyro_mp_net_recv_msg(buf, sizeof(buf), &from)) > 0) {
         ++s_stat_recv;
         apply(buf, len, from, &me, others, n_others);
     }
-    if (level == W_COLOSSUS && (!hk.owner || hockey_remote)) hockey_progress();
+    plate_tick(n_others);
+    shot_tick(n_others);
+    if (level == W_COLOSSUS) {
+        statue_tick(my_slot, 0);
+        if (n && s_frame % 30 == 0) statue_send();
+        if (!hk.owner || hockey_remote) hockey_progress();
+    }
     if (level == 12) idol_sync(cpu, my_slot);
     tick_glimmer(&me, others, n_others);
     const uint8_t water_before = s_water_finished;
-    const uint8_t yeti_before = s_yeti_finished;
+    const uint8_t yeti_before = s_yeti_finished, playing_before = s_yeti_playing;
     const uint8_t remote_fills = sync_water_progress(cpu);
     sync_yeti_progress();
-    if (n_others && (s_water_finished != water_before || s_yeti_finished != yeti_before)) send_level_events();
+    if (n_others && (s_water_finished != water_before || s_yeti_finished != yeti_before ||
+        s_yeti_playing != playing_before || (s_yeti_playing && s_frame % 15 == 0))) send_level_events();
     sync_underwater(cpu, &me, remote_fills);
     run_pay_live(cpu);
     {   /* SPYRO_MP_TEST_PAY=<entry> (tests): pays that Moneybags entry 600 ticks into gameplay */
@@ -3119,7 +3495,8 @@ static void debug_log(void) {
     fprintf(f, "sum s%u r%u g%u desp s%u a%u ", s_sum_sent, s_sum_recv, s_sum_gems, s_desp_sent, s_desp_applied);
     fprintf(f, "dyn s%u r%u pay m%u glimmer=%u drops=%u ", s_dyn_sent, s_dyn_recv, s_pay_merged,
             rd16(W_PAY_TABLE + 4 * 3 + 2), s_drop_spawned);
-    fprintf(f, "anim s%u r%u setup=%d ", s_anim_sent, s_anim_recv, s_setup - s_count);
+    fprintf(f, "anim s%u r%u setup=%d shot s%u r%u plates=%d sent=%02x ", s_anim_sent, s_anim_recv, s_setup - s_count,
+            s_shot_sent, s_shot_recv, s_plate_n, s_plate_sent);
     fprintf(f, "bits s%u r%u m%u visited=%08x idx=%d ", s_bits_sent, s_bits_recv, s_bits_merged, psx_mod_read_word(W_VISITED),
             rd(W_LEVEL_INDEX));
     fprintf(f, "f=%u level=%u mobys=%d sent=%u recv=%u applied=%u gone s/r/a=%u/%u/%u", s_frame, s_level, s_count,

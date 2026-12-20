@@ -106,6 +106,13 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   Use read-only RAM inspection when useful. Never take screenshots of the
   owner's running game unless they are strictly necessary to diagnose or
   verify the issue and the evidence cannot be obtained through diagnostics.
+- For gameplay logic and desyncs, prefer RAM traces and repeatable in-process
+  simulations over navigating by screenshots and repeated inputs. In isolated
+  host and guest runs, inject the conditions that trigger the bug, let native
+  code process them, then compare both clients before, during and after the
+  event. Include relevant edge cases such as death or simultaneous actions.
+  Report what was injected, what ran natively and what still needs visual
+  verification. Camera state alone cannot confirm framing or rendering.
 - Never send OS-level clicks or keystrokes to the game. Use only its
   in-process injection if a scripted check is warranted. The owner authorizes
   stopping open Spyro game processes when needed, including to unblock a
@@ -113,7 +120,11 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - Protect real memory cards and save data. Tests use an isolated copy or fresh
   cards, never the active cards. The owner runs sudo and handles passwords.
 - The executable boots straight into the game. Settings belong in the
-  in-game menus. Commit and push only when asked.
+  in-game menus.
+- Commit and push only when asked. When the owner requests both, run
+  `git add -A` from the repository root, commit all changes and push the
+  current branch directly. Skip preliminary investigation and file selection
+  unless the owner explicitly limits the scope. Verify the remote commit.
 
 ## Workspace
 

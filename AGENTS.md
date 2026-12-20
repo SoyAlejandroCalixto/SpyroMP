@@ -8,6 +8,20 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 
 ## Multiplayer design
 
+- When a replica skips native movement, verify its local collision bucket
+  after crossing a cell boundary. Test the actual attack from the guest.
+  Injecting damage directly only tests the reaction to an existing hit.
+
+- For reversible objectives, restore both ends of each object link and
+  rebuild reservations from live actors. Check deaths before and after the
+  award. If native cleanup visits a removed actor again, ensure its bucket
+  index is -1 after unlinking. Test the reward while the dialogue stays open.
+
+- For shared consumables, compare the HUD, pickup IDs and occupied sockets
+  on both clients. Keep placement timers local. Test a checkpoint reload,
+  then have everyone leave and re-enter without restarting. Clear visit
+  state on exit even when the next load reuses the same addresses.
+
 - Orb challenges share live progress, including mistakes and simultaneous
   contributions. Preserve the native dialogue, camera and relocation for
   whoever triggered them. Joining a room must not roll back its progress.
@@ -48,12 +62,31 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   stands on them, never stream their state or forward their terrain
   animation. Run them locally and send each player's press, then hold the
   native object down on receivers.
+  If a linked actor can latch a plate permanently, merge that latch
+  separately from temporary presses and keep it across checkpoint reloads.
+  Verify distant doors after terrain setup. The plate may stop updating
+  offscreen or reload as pressed while its collision track stays closed.
+  Verify live collision triangles after playback. Setting a stopped track's
+  frame can leave the old triangles in place. Resume closed tracks separately.
 - Player projectiles are dynamic mobys, so moby streaming never carries them.
   When a replicated shot can finish an objective, preserve pending local
   damage across the replay and let the shooter report the hit.
   Announce the spawn and respawn it through the level's spawn function.
   Overwrite what the spawn took from the local Spyro or camera. Check its
   first update for line-of-sight tests against the local Spyro.
+
+- Test hidden enemies before activation and on the first shared action.
+  Check pending damage before replacing their local visibility.
+- When a streamed enemy consumes a link or despawns, check which local
+  effects the skipped update would have triggered on the linked actor.
+- For reward sequences, trace the camera through every timer and back to
+  gameplay on both clients. An orb bit and a successful zap alone do not
+  verify the scene.
+- Check the challenge HUD after reward teleports. The native script may
+  expect the player to walk through an exit trigger to clear it.
+- Test ending an introduction outside the challenge area. A prop may
+  already be idle when control changes hands, so publish its first free
+  position even if no motion or score change remains to send.
 
 ## Owner rules
 
@@ -99,8 +132,16 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   results and any follow-up still pending.
 - See [the development reference](scripts/dev/README.md) for WSL setup,
   troubleshooting, and optional in-process tests.
+- For an idle virtual pad in scripted runs, start the injection file with
+  `1ms pad south 0`. Otherwise the diagnostic pad cycles buttons and axes.
 
 ## Reverse engineering
+
+- To identify an actor, match its type, position and controller links on
+  both clients, then trace the native update that changes its state. Log
+  the actor index, level tick and objective count around a controlled hit.
+  A despawn can mean death, escape or cleanup. Confirm which path ran
+  before counting a kill. See the Hurricos intro in the Spyro 2 RAM map.
 
 Read `games/<game>/RAM_MAP.md` before reverse engineering or accessing game
 memory. Record reusable discoveries there as soon as they are found, with

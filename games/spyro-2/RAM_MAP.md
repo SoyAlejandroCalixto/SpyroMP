@@ -73,7 +73,9 @@ Tools: `tools/dis.py <exe> <addr> [n]`, `tools/xref.py <exe> <seeds> <lo> <hi>`
 | Sunny Beach chef | 31 (BB) links pot 39 via AI +30. AI +94 phases 1/5 await entry, 2/6 run, 3/7 trigger rewards (bits 2/4). AI +40/+41 are cumulative limits 3/13, +42 cursor, +43 active, +48/+4A timers. Entry checks at 0x8007CF7C/CF94. Failure decrements phase, saves it and starts the camera at 0x8007D014–D0E4. The second retry restores cursor from +40 at 0x8007D6D0. | NTSC-U level_23 0x8007CD10–D6F0. December 20 live dumps of both clients showed phase 5, prompt 4, cursor and active zero, no dynamic turtles, permanent bit 2 on both but 0x80067148 differed (0 vs 2). Prompt 4 asks the player to approach the pot, 3 is the final taunt. Retry fix pending gameplay verification. |
 | Sunny Beach overhead camera | Pot 39 (125) checks 0x80066F30 and calls 0x8001F1E4(pot, 0x13) or clears mode 0x13. Mode and target are 0x80067FEC and 0x80067FF0. Chef AI +0x4C and +0x64 are entry strips. Both exclude the center of play. Helpers now use a pot-relative radius of 12288 (13312 to leave), Z at least pot Z minus 1024. These are mod thresholds. | NTSC-U level_23 0x8007CF74–CFB0, 0x8007DD24–DD64 and 0x8003873C. December 20 suspended snapshots at (92664,35822) and (92332,34451) fail both native strip tests. Offline checks passed with those coordinates and all three spawn lanes. Suspended snapshots cannot establish live packet timing. Two-player visual check pending. |
 | Sunny Beach baby turtles | Dynamic B3 spawned at 0x8007D2B8 has AI +0 pointing to chef, halfword +E zero. Fixed B3 instead has +E = 1 and +2C linking a box. Hit handlers at 0x8007AA08–AC1C use local Spyro to derive AI +6/+8/+A and enter 2 or 4. State 12 can set chef +49 at 0x8007B3DC. Chef ignores states 3/13 in its completion scan. | NTSC-U level_23 disassembly and fixed mobys in December dumps. Dynamic replication and hit direction pending two-player verification. |
-| Sunny Beach pressure plate, type `0xBC` | Fixed mobys 4, 20, 33 and 68. AI word `+0` is the terrain animation it drives (20: animation 3, the door). AI `+0x10` counts linked crates at AI `+4...`. AI `+0x14` is a release delay counted down by the frame delta. Byte `+0x18 = 2` latches it down after a crate press. The plate is pressed when `g_Spyro+0x144` (`0x8006A134`, the moby Spyro stands on) is the plate and `g_Spyro+0x58 != 4`, or when a linked crate lies within 500 units. State 0 runs the door backward with `TerrainAnimFrame`. A press plays its sound, sets `+0x48 = 1` and the pose (`+0x40 = 0x72`, `+0x3D = 1`). State 1 restarts the door with `TerrainAnimFlags(id, 0xFC, 0)` and returns to state 0 once no press is left, `+0x18 != 2` and `+0x14 == 0`. | NTSC-U `level_23` type dispatch `0x80071610`, handler `0x8007D6F8`–`0x8007DA14`, delay `0x80037EF0` mode 4. Live RAM on both clients in December 2026 had host plate 20 in state 1 with `0x8006A134` equal to the plate, and guest plate 20 in state 0. Plates 4, 33 and 68 have one crate each and were latched on both clients. The multiplayer fix runs crate-free plates locally and reports presses (message `X`). It is awaiting two-player verification. |
+| Sunny Beach pressure plate, type `0xBC` | Fixed mobys 4, 20, 33 and 68. AI word `+0` is the terrain animation it drives (20: animation 3, the door). AI `+0x10` counts linked turtles at AI `+4...`. AI `+0x14` is a release delay counted down by the frame delta. Byte `+0x18 = 2` latches it down after a turtle press. The plate is pressed when `g_Spyro+0x144` (`0x8006A134`, the moby Spyro stands on) is the plate and `g_Spyro+0x58 != 4`, or when a linked turtle lies within 500 units. State 0 runs the door backward with `TerrainAnimFrame`. A press plays its sound, sets `+0x48 = 1` and the pose (`+0x40 = 0x72`, `+0x3D = 1`). State 1 restarts the door with `TerrainAnimFlags(id, 0xFC, 0)` and returns to state 0 once no press is left, `+0x18 != 2` and `+0x14 == 0`. | NTSC-U `level_23` type dispatch `0x80071610`, handler `0x8007D6F8`–`0x8007DA14`, delay `0x80037EF0` mode 4. Live RAM on both clients in December 2026 had host plate 20 in state 1 with `0x8006A134` equal to the plate, and guest plate 20 in state 0. Plates 4, 33 and 68 link to type B5 actors 5, 8 and 69 and drive animations 0, 1 and 2. At 0x8007D98C–D9A0 a non-player hold records the latch for checkpoints. December 20 dumps with orb flags 7 on both clients had only plate 4 latched. Earlier dumps had all three latched. All plates now run locally. X bit 0 is plate 20, bits 1–3 are plates 4/33/68. U merges only the latter three latches during a visit. Paired native reward tests passed on December 20. |
+| Sunny Beach open door frames | Plate AI +0x20 selects direction. Animations 0/1/2 stop with flags 2 on frames 10/0/10. Check all 21 entries in terrain lists 2, 4 and 6. A distant plate can stay in state 0 despite latch 2. A checkpoint reload can restore state 1 but leave animation 1 at closed frame 10. Reapply after terrain setup. | NTSC-U 0x8007D920–D95C and paired sandbox traces. Simulated final breaks and chef phases 3/7 triggered native StartDialog for 41/31/31. Both clients reached orb masks 1/3/7. All tracks returned to open after forced spectator resets and a death reload on the recipient. No manual traversal test. |
+| Sunny Beach physical doors | List 6 entry +4/+6 holds u16 triangle count/start. Live triangles are 12 bytes each at [[0x800673FC]+0x14]. NTSC-U 0x80022B90-0x80022C94 skips stopped entries before updating triangles. Setting a stopped frame alone left doors closed. Resume each stopped closed track independently. | December 20 paired dumps with mask 7. At (35322,61902) door 1 (68 triangles at 0x800DD7EC) matched closed geometry despite frame 0. At (48685,74255) door 2 (180 at 0x800DDB1C) matched closed despite frame 10. Paired sandbox playback matched open triangle checksums after simulated rewards, spectator resets and checkpoint reload. Manual crossing pending. |
 | Superflame shot, type `0x1E3` | With the superflame timer `g_Spyro+0x1D8` or the permanent flag `0x800698BB` set, the flame button sets head state `g_Spyro+0x16C = 6`. At `0x80030700` this calls the level's spawn function `[0x800670B4](type, 0)`. The type is `0x1E3`, `0x1F8` underwater, or `0x270`/`0x2C2` for other head-state words. The `0x1E3` spawn with no parent places the shot 500 units ahead of the local Spyro, or ahead of the camera in camera mode 7. AI holds an s16 velocity at `+0`, `+2` and `+4` with magnitude `0x1B8`, lifetime byte `+7 = 0x6E`, a trail pointer at `+8` into the type `0x407` actor, and the sound handle at `+0xC`. Angles go to moby `+0x45` and `+0x46`. On the first update (`+0x49 == 0`) the shot initializes the trail at that pointer: halfwords 1 and 1, then its position. It then tests the line from itself to the local Spyro (`0x8003CE38`) and explodes if the line is blocked. Spawned trail children share type `0x1E3` but have a parent and zero velocity. | NTSC-U `func_8002FC20` and the `level_23` spawn at `0x80080EAC`–`0x8008111C`. The flight handler is at `0x8007DE40`. Live Sunny Beach RAM showed despawned type 483 dynamic mobys. The mod replicates `0x1E3` shots with message `F`, pending in-game verification. |
 | setup-spawned mobys | between the fixed array's end and the end marker (+0x48 = 0xFF), spawned while the level loads: the same list, at the same indices, on two instances (Glimmer: 17, types 120 Sparx, 260, 556; Sunny Beach: 8, types 120, 184, 260). | Seen with two instances (world log "scan" line). |
 | spawned mobys | after the fixed array; the level overlay's spawn function (Glimmer 0x8007E1F8 (type, parent moby), via 0x80041290) clears the moby, sets +0x36 = type and +0x3A = the parent's index (0xFF = none) | Gems out of baskets and vases are spawned this way, so their index differs between instances and Despawn leaves 0xFE (not 0xFD) in their +0x48. From the decomp (`moby_spawn/func_level_11_8007E1F8.s`). |
@@ -429,3 +431,127 @@ NTSC-U level_13 moby_update and hud_update, checked against isolated two-client 
 - Isolated introduction (.ignore/hk-924f64), forced successful talk check
   near the professor. Host entered state 20 with ghost phase 0x80. Guest
   stayed near spawn with professor state 0, phase 1 and HUD mode 3.
+
+### Hurricos diode inventory and gates
+
+NTSC-U level 21, overlay moby update at 0x8007BCC4–0x8007C7FC and paired
+live RAM reads during the stuck third placement. Fixed type 0x38 indices
+163, 164, 166, 167, 197, 210. AI +8 selects slot 0/1 (-1 before use).
+Indexed words at +0x0C, +0x48 and +0x54 give terrain ID, socket actor
+(type 185) and fence actor (91). Pairs 164/166 and 167/210 share sockets.
+The latter pair opens IDs 2/3. Actor 197 opens ID 0.
+
+0x80066F50 increments at 0x8007BDDC and decrements at 0x8007C54C.
+AI +0x44 phases are idle, carried, placing, seating, seated (0–4).
+Moby +0x49 nonzero dispatches by phase. Phase 3 sets socket +0x49,
+starts the fence at +0x48 and plays terrain. Collision list 6 IDs 0–5
+showed frame 1 for opened 0/2 and frame 0 for closed 1/3/4/5.
+Both instances had 197/167 seated and 210 carried but HUD words 0 and 1.
+Guest 210 had moby +0x49 = 2 with AI phase 1. The earlier crossing check
+did not cover split pickup and placement. Offline replay verified mask
+merge, HUD and collision restart flags. Live traversal and re-entry pending.
+
+### Hurricos storm thieves (orb bit 2 in level index 4)
+
+NTSC-U level_21 moby_update/func_level_21_8006F7A8.s, hud_update at
+0x8006F620, paired RAM reads and isolated two-client simulation. The group
+table at [0x800670E0] lists eight posts (180,188,189,190,192–195), ten
+thieves (238,245,247,249–253,256,258), then eight balls (178,179,182–186,191).
+254/255 share the thief type 47 but pass 178 in the intro (AI +0xC = 99).
+NPC 42 links 223,255,254 at AI +0x34..3C. Controller 223 counts occupied
+posts at +0x14 and dispatches via +4 (0x8007D524–598).
+
+- 0x8007BA3C stores the post in ball AI +0x20 and the ball in post AI
+  +0x10. The resting Z is post Z +130. Post +0x14 reserves a target.
+  0x800779A8–9E4 skips empty, reserved and nearby targets. Thief AI +0x30
+  holds the target and +0x2C the stolen ball. 0x800780CC–F0 detaches both
+  links. 0x800772A0 handles damage, states 2/3 are dying. State 1 skips
+  path selection while still accepting damage. HUD 0x80066FEC counts survivors.
+- 0x80079EA4 queries group 1. Guard NPC +0x49 there, before 0x8007A224
+  checks it, sets 0x80067148 bit 2, queues AI +5 = 2 and calls 0x8001F524
+  at 0x8007A2F0. A nonzero survivor count with bit 2 set runs group cleanup.
+  A test hung at 0x8004134C from 0x80079FAC on already unlinked actor 238.
+  Native despawn with bucket -1 and preserving zero survivors fixed the replay.
+- Verified with two isolated game processes. Injected falling balls (state 5),
+  damage, stale reservations and falls below the level, leaving the game to
+  seat balls, dispatch thieves, process deaths, zap and enter dialogue.
+  Saw state 3 and tick rollback, simultaneous death with 10 kills and 3 posts
+  retained, actor 258 entering state 15 and stealing in a separate run, and
+  winner-only dialogue for both last kill and last placement. Spectator kept
+  position and gained bit 2 while dialogue was open. A further checkpoint
+  restored all eight reciprocal links and ten removals. Normal controller
+  pickup/aim and visual presentation remain unverified.
+
+### Hurricos guest flame collision
+
+Actor 251 at (124596,73765,17536) had the same pose location and +8 hit
+geometry on both live clients. Its +0x34 bucket was 303 on the host and
+272 on the guest. State 1 skips movement and therefore spatial updates.
+NTSC-U asm/updatemobys.s 0x800415DC–0x80041668 uses flag 2 on 0x80041538
+to relink locally to (x >> 13) + 32 * (y >> 13). Flag 1 updates geometry.
+Verified in two isolated instances with actor 251 at the observed position.
+At guest (123346,72575,17765), yaw 31, the native flame missed in bucket
+272. After relinking to 303, the same shot set +0x18 to 0x10000 and entered
+state 3. Both peers reached 0xFD and nine remaining. The test injected
+Circle into the first pad sample (0x800683B4, 0x8002FC78–FD98), not damage.
+
+### Hurricos entrance contacts and tower
+
+Live guest RAM showed charge damage 0x20000 on hidden 249 and 250 at
+(119665,60416). NTSC-U 0x800772A0 consumes damage before route selection.
+Moby +0x4C starts at 32 offscreen, becomes 0 at 0x8007783C and reaches
+40 on dispatch at 0x80077A20. A two-client test reproduced two false
+kills when the first ball and hidden contact coincided with pose replay.
+Filtering before both replay and overlay update retained ten survivors.
+
+Actor 257 runs 0x800736A4. After the group query at 0x80073734 it calls
+the camera at 0x8007377C and runs timers 90, 30 and 120 before signaling
+NPC 42 +0x49 at 0x80073898. Live host had phase 3 and camera 9 stuck.
+Verified via isolated client logs with guest first and last placement
+and host contributions. Guest ran phases 2/0, 2/1, 2/2 then zap and
+dialogue. Host stayed in camera 0. Both ended in 3/3 with bit 2,
+camera 0 and letterbox off. Tests used injected contacts and placements.
+
+### Hurricos delayed electric fences
+
+NTSC-U level 21 and paired live reads. Type 44 robots 134 and 153 link
+to type 91 fences 225 and 276 via AI +0x28. Damage (0x8007674C) and route
+progress (0x80076B40) clear fence AI +0x18. Only the latter consumes the
+link (-1). At 0x8007D13C a closed fence waits on this flag before creating
+four local type 67 beams at AI +0..0xC. Diode 197 starts shutdown at
+0x8007C730. In both live games 134 was gone with link -1. Only the guest
+still had hold 1 and four null pointers on 225. In isolated games, host
+damage to 153 reproduced this mismatch on 276. Retest with simulated link
+consumption on 134 and host damage to 153 showed four beams on both peers
+for each fence. Guest phase 3 placement followed by approaching 225 yielded
+phase 4 and fence state 0xFD on both. No visual or crossing check.
+
+### Hurricos fan switches and challenge HUD
+
+NTSC-U overlay 21 and paired RAM reads. Type 123 buttons 170/171/172
+use bits 0/1/2 of 0x800671C0. AI +0x0C links type 77 fans 161/165/273.
+AI +0x10 links covers 135/139/136. Damage sets +0x49 at 0x800732E0.
+That branch locks Spyro and calls the camera at 0x8007337C. The saved
+bit path at 0x800732E4 instead advances the fan at 0x800734B0 without
+camera control. Fan AI +0x18 slows from 128 to +0x1C (11/7/4) at
+0x8007CD74. Remote button updates need range 255 until phase 2.
+Isolated paired runs injected button hits after cover removal. Alternating
+guest, host, guest gave camera 9 only on the hitter, both cameras returned
+to 0, and all three speeds converged even after guest checkpoint reload.
+
+HUD 0x8006F620 branches on 0x80066F30 before drawing 10 minus 0x80066FEC.
+0x8007A1CC tests the exit volume before clearing the context. Live owner
+guest had context 1 and zero survivors with the orb, host had context 0.
+Injected the same completed HUD state on guest and observed context 0
+through all three camera sequences and respawn. No visual verification.
+
+### Hurricos intro release outside the HUD area
+
+Live host 13644 had 254/255 both 0xFD and ball 178 idle. Guest 12960
+had states 7/8 and ball state 3. Both HUD contexts were zero with ten
+survivors. NTSC-U 0x80077550 checks the partner before leaving the pass
+loop. In paired simulation host damage to 254 left ball 178 idle by tick
+791 while 255 escaped only after tick 821. Publishing the initial resting
+pose put both clients at (120805,54068,16454) with both actors gone.
+Guest checkpoint reload retained that pose and guest placement registered
+post 1 on both clients. Neither intro actor counted as a challenge kill.

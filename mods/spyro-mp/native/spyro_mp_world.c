@@ -67,10 +67,11 @@
  * orb flags are OR'ed and the orb total (0x8006702C) goes up
  * by the new bits; talismans are OR'ed.
  *
- * Sunny Beach pressure plates without crates run locally on every client.
+ * Sunny Beach pressure plates run locally on every client.
  * Each player reports the plates its own Spyro stands on, on change and
  * every W_PLATE_REFRESH frames while pressing:
- *   u8 'X', u8 plate mask (order of scan()), u16 level, u32 moby array address
+ *   u8 'X', u8 plate mask (temporary first, then doors 0..2), u16 level, u32 moby array address
+ * 'U' carries permanent turtle latches separately, including on late join.
  * Receivers hold those plates down natively (plate_tick).
  *
  * A superflame shot (type 0x1E3) is a dynamic moby. Its spawn is announced
@@ -143,6 +144,15 @@
 #define W_DIODE_TYPE  0x38u
 #define W_DIODE_PHASE 0x44u   /* word in the AI block */
 #define W_DIODE_PLACING 2u
+#define W_DIODE_COUNT 0x80066F50u
+/* Fixed NTSC-U pickup IDs. Two pairs can each serve either of two sockets. */
+static const unsigned diode_ids[6] = {163, 164, 166, 167, 197, 210};
+#define W_HURRICOS_SWITCHES 0x800671C0u
+static uint8_t s_diodes, s_sockets, s_fan_buttons;
+static const uint8_t h_balls[] = {178,179,182,183,184,185,186,191};
+static const uint8_t h_posts[] = {180,188,189,190,192,193,194,195};
+static const uint16_t h_thieves[] = {238,245,247,249,250,251,252,253,256,258};
+static int h_reward_player(void);
 #define W_AQUARIA     22u
 #define W_WATER_SWITCH 0x141u
 #define W_SUBMARINE 0xA0u
@@ -251,6 +261,9 @@ static CPUState* s_cpu;                    /* this tick's, for game calls */
  * Spyro stands on; a remote press holds the receiver's native plate down. */
 static int s_plate_n;
 static uint16_t s_plate_idx[W_MAX_PLATES];
+static uint8_t s_plate_bit[W_MAX_PLATES];
+static uint8_t s_plate_permanent, s_plate_latched;
+static unsigned s_plate_tick;
 static uint32_t s_plate_anims;             /* terrain animation ids driven by plates */
 static uint8_t s_plate_sent;
 static uint8_t s_plate_from[SPYRO_MP_MAX_PLAYERS];
@@ -306,9 +319,11 @@ static struct {
 } s_puzzle;
 static void idol_action(CPUState* cpu);
 static void idol_sequence_camera(CPUState* cpu);
+static void h_update_actors(CPUState* cpu);
 
 int spyro_mp_world_init(openpete_mod_t* self) {
     s_self = self;
+    if (g_mp_api->override_ovl(self, 9u, 0x8006F7A8u, h_update_actors) != 0) return -1;
     if (g_mp_api->override_addr(self, 0x8003873Cu, yeti_room_check) != 0) return -1;
     if (g_mp_api->override_addr(self, 0x8003A98Cu, on_talk_check) != 0) return -1;
     if (g_mp_api->override_addr(self, 0x80039218u, sunny_count) != 0 ||
@@ -377,6 +392,8 @@ static void scan(uint32_t base, uint16_t level) {
     memset(s_local_actor, 0, sizeof s_local_actor);
     memset(&s_glimmer, 0, sizeof s_glimmer);
     s_plate_n = 0;
+    s_plate_permanent = 0;
+    s_plate_tick = 0;
     s_plate_anims = 0;
     s_plate_sent = 0;
     memset(s_plate_from, 0, sizeof s_plate_from);
@@ -431,6 +448,12 @@ static void scan(uint32_t base, uint16_t level) {
         s_ai_len[i] = (uint16_t)(len & ~3u);
         s_ai_ptr[i] = p;
         const uint32_t type = moby_type(m);
+        if (level == W_HURRICOS && type == 53 && in_ram(p) && in_ram(p + 0x33))
+            mark_local_links(i, p, 0x1C, 0x2C);
+        if (level == W_HURRICOS && type == W_DIODE_TYPE && in_ram(p) && in_ram(p + 0x5B)) {
+            mark_local_links(i, p, 0x48, 0x4C);
+            mark_local_links(i, p, 0x54, 0x58);
+        }
         if (level == 12 && type == W_IDOL_FISH && len == W_FISH_AI &&
             psx_mod_read_word(p + 0x10) == p + W_FISH_AI &&
             psx_mod_read_word(p + 4) == p + W_FISH_AI + 4)
@@ -449,13 +472,17 @@ static void scan(uint32_t base, uint16_t level) {
             mark_local_links(i, p, 0x5C, 0x64);
         if (level == W_AQUARIA && type == W_HUNTER_MANTA && len >= 0x18)
             mark_local_links(i, p, 0x14, 0x14);
-        /* AI +0 is the plate's terrain animation (the door), +0x10 the
-         * count of linked crates. Crate plates latch through shared crates. */
-        if (level == W_SUNNY && type == W_PLATE_TYPE && len >= 0x1C && s_plate_n < W_MAX_PLATES &&
-            psx_mod_read_word(p + 0x10) == 0) {
-            s_plate_idx[s_plate_n++] = (uint16_t)i;
+        /* Keep X bit zero for the original temporary plate. Only plates
+         * with a linked turtle can acquire a permanent latch. */
+        if (level == W_SUNNY && type == W_PLATE_TYPE && len >= 0x1C && s_plate_n < W_MAX_PLATES) {
             const uint32_t anim = psx_mod_read_word(p);
-            if (anim < 32) s_plate_anims |= 1u << anim;
+            if (anim <= 3) {
+                uint8_t bit = anim == 3 ? 1 : (uint8_t)(2u << anim);
+                s_plate_bit[s_plate_n] = bit;
+                s_plate_idx[s_plate_n++] = (uint16_t)i;
+                s_plate_anims |= 1u << anim;
+                if (psx_mod_read_word(p + 0x10)) s_plate_permanent |= bit;
+            }
         }
         /* gems: only changes from here on (no first send, no resends) */
         s_sent_hash[i] = moby_type(base + (uint32_t)i * W_MOBY) == 1 ? hash_object(base + (uint32_t)i * W_MOBY, 0) : 0;
@@ -528,6 +555,13 @@ static uint32_t moby_type(uint32_t moby) { return psx_mod_read_word(moby + 0x34)
 /* These scripts drive local camera or player state. Their shared effects
  * travel through the level event or purchase summaries. */
 static int local_script_actor(int i, uint32_t type) {
+    /* A button's +49 drives the camera and Spyro lock. The fan and its
+     * blades also use local sound handles, platform contacts and links. */
+    if (s_level == W_HURRICOS && (type == 123 || type == 77 || type == 70)) return 1;
+    /* Fence beams are allocated locally, sometimes during the setup scan. */
+    if (s_level == W_HURRICOS && (type == 91 || type == 67)) return 1;
+    if (s_level == W_HURRICOS && (i == 42 || i == 223 || i == 257 || type == 47 || type == 52 || type == 53))
+        return 1;
     if (s_level == W_SUNNY && (type == 0xBA || i == 41 || i == 15 ||
         i == 31 || i == 39 || type == 0xB3)) return 1;
     /* A foreman's dialogue, visibility and camera belong to the local
@@ -937,6 +971,8 @@ int spyro_mp_world_gate_started(uint32_t id) {
 }
 
 static int local_terrain_anim(uint32_t id) {
+    /* Each native diode runs phase 3 once, including collision playback. */
+    if (s_level == W_HURRICOS && (id < 6 || (id >= 11 && id <= 13) || (id >= 17 && id <= 22))) return 1;
     if (s_level == 12 && (id < 5 || id == 8)) return 1;
     /* Each plate restarts its door every frame while held and reverses it
      * after release. Forwarded starts toggled the other client's door. */
@@ -1192,6 +1228,8 @@ static void idol_action(CPUState* cpu) {
 }
 
 static void idol_sequence_camera(CPUState* cpu) {
+    if (s_base && s_level == W_HURRICOS && cpu->ra == 0x80073784u &&
+        psx_mod_read_word(W_LEVEL_ADDR) == W_HURRICOS && !h_reward_player()) return;
     if (s_base && s_level == 12 && (cpu->ra == 0x8007F908u || cpu->ra == 0x8007FACCu) &&
         !idol_recent(s_puzzle.sequence, 900)) return;
     g_mp_api->base(cpu);
@@ -1264,6 +1302,8 @@ static int idol_relocation(CPUState* cpu) {
 }
 
 static void on_aquaria_swim_entry(CPUState* cpu) {
+    if (s_base && s_level == W_HURRICOS && cpu->ra == 0x8007A2F8u &&
+        psx_mod_read_word(W_LEVEL_ADDR) == W_HURRICOS && !h_reward_player()) return;
     if (s_base && s_level == 12 && psx_mod_read_word(W_LEVEL_ADDR) == 12) {
         const int allow = idol_relocation(cpu);
         if (getenv("SPYRO_MP_IDOL_LOG"))
@@ -1500,7 +1540,17 @@ static void sync_yeti_progress(void) {
 }
 
 static void send_level_events(void) {
-    const uint8_t completed = s_level == W_AQUARIA ? s_water_finished
+    if (s_level == W_HURRICOS && (s_diodes || s_fan_buttons)) {
+        uint8_t msg[10] = { 'U', s_diodes };
+        memcpy(msg + 2, &s_level, 2);
+        memcpy(msg + 4, &s_base, 4);
+        msg[8] = s_sockets;
+        msg[9] = s_fan_buttons;
+        spyro_mp_net_send_msg(msg, sizeof msg);
+        return;
+    }
+    const uint8_t completed = s_level == W_SUNNY ? s_plate_latched
+        : s_level == W_AQUARIA ? s_water_finished
         : s_level == W_COLOSSUS ? s_yeti_finished | (s_yeti_playing << 1) : 0;
     if (!completed) return;
     uint8_t msg[W_LEVEL_EVENT_BYTES] = { 'U', completed };
@@ -1514,6 +1564,11 @@ static void send_level_events(void) {
  * decides proximity, facing, eligibility and which dialogue to start. */
 static void on_talk_check(CPUState* cpu) {
     const uint32_t npc = cpu->a0;
+    if (s_level == W_HURRICOS && s_base && npc == s_base + 42 * W_MOBY &&
+        psx_mod_read_byte(npc + 0x49) && !h_reward_player() && !(psx_mod_read_byte(W_LEVEL_ORBS + 4) & 2)) {
+        cpu->v0 = 0;
+        return;
+    }
     if (s_level == W_SUNNY && s_base &&
         ((npc == s_base + 31 * W_MOBY && beach.remote && s_frame < beach.until) ||
          (npc == s_base + 41 * W_MOBY && beach.mask == 127 &&
@@ -3067,17 +3122,68 @@ static void statue_tick(unsigned slot, int sample) {
     }
 }
 
+/* A distant plate may not run its AI at all. Restore the stopped open
+ * frame on every track once, without replaying an already open door. */
+static void resume_door_tracks(uint32_t id, unsigned open) {
+    /* Setting the cursor and stopping skips the native collision update.
+     * Resume each closed track independently. An open track would close
+     * again if restarted along with the others. */
+    for (unsigned l = 2; l <= 6; l += 2) {
+        const uint32_t table = W_ANIM_LISTS + 8u * l;
+        const uint32_t count = psx_mod_read_word(table), list = psx_mod_read_word(table + 4);
+        if (!count || count > 512 || !in_ram(list) || !in_ram(list + 4u * count - 1u)) continue;
+        for (unsigned k = 0; k < count; ++k) {
+            const uint32_t e = psx_mod_read_word(list + 4u * k);
+            if (!in_ram(e) || !in_ram(e + 3) || psx_mod_read_byte(e) != id) continue;
+            const uint8_t flags = psx_mod_read_byte(e + 1);
+            const unsigned frame = psx_mod_read_byte(e + 2);
+            if (!(flags & 2u) || frame == open) continue;
+            psx_mod_write_byte(e + 1, (uint8_t)(flags & 0xFCu));
+            if (test_mode_log()) {
+                char line[112];
+                snprintf(line, sizeof line, "level=%u door=%u list=%u resume=%u target=%u", s_level, id, l, frame, open);
+                test_log_line(line);
+            }
+        }
+    }
+}
+
+static void restore_sunny_door(uint32_t ai) {
+    const uint32_t id = psx_mod_read_word(ai);
+    if (id <= 2) resume_door_tracks(id, psx_mod_read_word(ai + 0x20) ? 10 : 0);
+}
+
 /* Sunny Beach plates: report which of them our Spyro stands on and hold
  * down the ones another player stands on. The native plate then opens and
  * closes its own door. AI +0x14 is a release delay counted down by the
  * frame delta (0x80037EF0 mode 4), so refreshing it keeps state 1. */
 static void plate_tick(int n_others) {
     if (s_level != W_SUNNY || !s_plate_n) return;
+    /* A checkpoint can restore the plate in state 1 before the terrain
+     * loader resets its tracks. Reapply once after setup, even if the
+     * actor never updates because Spyro respawned at the chef. */
+    const unsigned tick = psx_mod_read_word(W_LEVEL_TICK);
+    if (tick < s_plate_tick) s_plate_tick = 0;
+    const int loaded = tick >= W_ANIM_QUIET && s_plate_tick < W_ANIM_QUIET;
+    s_plate_tick = tick;
     const uint32_t ground = psx_mod_read_word(W_SPYRO_GROUND);
     const int counts = psx_mod_read_word(W_SPYRO_ADDR + 0x58) != 4;   /* the native test */
     uint8_t mine = 0;
-    for (int k = 0; k < s_plate_n; ++k)
-        if (counts && ground == s_base + (uint32_t)s_plate_idx[k] * W_MOBY) mine |= (uint8_t)(1u << k);
+    const uint8_t before = s_plate_latched;
+    for (int k = 0; k < s_plate_n; ++k) {
+        const uint32_t m = s_base + (uint32_t)s_plate_idx[k] * W_MOBY;
+        const uint8_t bit = s_plate_bit[k];
+        if (counts && ground == m) mine |= bit;
+        if (!(s_plate_permanent & bit)) continue;
+        const uint32_t ai = psx_mod_read_word(m);
+        if (!in_ram(ai) || !in_ram(ai + 0x18)) continue;
+        /* State 1 also means a Spyro is standing here. Only the native
+         * +0x18 latch survives a release. Restore it after checkpoint
+         * reloads and let the plate drive both terrain tracks locally. */
+        if (psx_mod_read_byte(ai + 0x18) == 2) s_plate_latched |= bit;
+        else if (s_plate_latched & bit) psx_mod_write_byte(ai + 0x18, 2);
+    }
+    if (n_others && before != s_plate_latched) send_level_events();
     if (n_others && (mine != s_plate_sent || (mine && s_frame % W_PLATE_REFRESH == 0))) {
         uint8_t msg[8] = { 'X', mine };
         memcpy(msg + 2, &s_level, 2);
@@ -3088,10 +3194,13 @@ static void plate_tick(int n_others) {
     for (int s = 0; s < SPYRO_MP_MAX_PLAYERS; ++s)
         if (s_plate_until[s] > s_frame) remote |= s_plate_from[s];
     for (int k = 0; k < s_plate_n; ++k) {
-        if (!(remote & (1u << k))) continue;
+        const int latched = s_plate_latched & s_plate_bit[k];
+        if (!((remote | s_plate_latched) & s_plate_bit[k])) continue;
         const uint32_t m = s_base + (uint32_t)s_plate_idx[k] * W_MOBY, ai = psx_mod_read_word(m);
         if (!in_ram(ai)) continue;
-        if (psx_mod_read_byte(m + 0x48) == 0) {   /* the native press, without its sound */
+        const int released = psx_mod_read_byte(m + 0x48) == 0;
+        if (latched && (loaded || released)) restore_sunny_door(ai);
+        if (released) {   /* the native press, without its sound */
             const uint8_t pose = psx_mod_read_byte(m + 0x3D), next = psx_mod_read_byte(m + 0x3F);
             if (pose != 1) {
                 psx_mod_write_byte(m + 0x40, 0x72);
@@ -3102,7 +3211,7 @@ static void plate_tick(int n_others) {
             }
             psx_mod_write_byte(m + 0x48, 1);
         }
-        if (psx_mod_read_word(ai + 0x14) < W_PLATE_HOLD) psx_mod_write_word(ai + 0x14, W_PLATE_HOLD);
+        if (!latched && psx_mod_read_word(ai + 0x14) < W_PLATE_HOLD) psx_mod_write_word(ai + 0x14, W_PLATE_HOLD);
     }
 }
 
@@ -3173,9 +3282,22 @@ static void shot_receive(const uint8_t* msg) {
     ++s_shot_recv;
 }
 
+#include "spyro_mp_hurricos.h"
+
 /* Sunny Beach. Group 1 is queried before Gromit's zap, potentially in
  * the same update as the last break. Wait for concurrent claims to settle. */
 static void sunny_count(CPUState* cpu) {
+    if ((cpu->ra == 0x80079EACu || cpu->ra == 0x8007373Cu) && s_base && s_level == W_HURRICOS &&
+        cpu->a0 == 1 && psx_mod_read_word(W_LEVEL_ADDR) == W_HURRICOS) {
+        g_mp_api->base(cpu);
+        if (cpu->ra == 0x8007373Cu) {
+            /* The tower has a separate group query. Let its native timer
+             * run only after both objectives and the last contributor settle. */
+            if (!h_awarded() && (!storm.finish || s_frame - storm.finish < 15 ||
+                psx_mod_read_word(W_LEVEL_TICK) < 60)) cpu->v0 = 1;
+        } else h_reward_check(cpu);
+        return;
+    }
     int boxes = cpu->ra == 0x8007C418u && s_base && s_level == W_SUNNY &&
         cpu->a0 == 1 && psx_mod_read_word(W_LEVEL_ADDR) == W_SUNNY;
     g_mp_api->base(cpu);
@@ -3474,6 +3596,10 @@ static void sunny_tick(unsigned slot, int peers) {
 }
 
 static void apply(const uint8_t* msg, int len, int from, const Player* me, const Player* others, int n_others) {
+    if (len == sizeof(HRoom) && msg[0] == 'V' && msg[1] == W_HURRICOS) {
+        if (s_level == W_HURRICOS && s_base) h_receive(msg, from);
+        return;
+    }
     if (len >= 2 && s_level == W_SUNNY && msg[1] == W_SUNNY &&
         (msg[0] == 'V' || (me && msg[0] == 'T'))) {
         sunny_receive(msg, len, from);
@@ -3507,6 +3633,16 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         return;
     }
     if (len >= 6 && msg[0] == W_GLIMMER_MSG) { glimmer_apply(msg, len, from, me, others, n_others); return; }
+    if ((len == 9 || len == 10) && msg[0] == 'U' && s_level == W_HURRICOS) {
+        uint32_t base;
+        memcpy(&base, msg + 4, 4);
+        if (base == s_base && msg[2] == W_HURRICOS && !msg[3]) {
+            s_diodes |= msg[1] & 63;
+            s_sockets |= msg[8] & 63;
+            if (len == 10) s_fan_buttons |= msg[9] & 7;
+        }
+        return;
+    }
     if (len == W_LEVEL_EVENT_BYTES && msg[0] == 'U') {
         uint16_t level;
         uint32_t base;
@@ -3514,6 +3650,7 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         memcpy(&base, msg + 4, 4);
         if (level == s_level && base == s_base) {
             if (level == W_AQUARIA) s_water_finished |= msg[1] & W_AQUARIA_SWITCH_MASK;
+            if (level == W_SUNNY) s_plate_latched |= msg[1] & s_plate_permanent;
             if (level == W_COLOSSUS) {
                 s_yeti_finished |= msg[1] & 1u;
                 if (msg[1] & 2) s_yeti_remote_until = s_frame + 90;
@@ -3628,16 +3765,6 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
          * when it is gone here): an AI block written anywhere else lands on
          * someone else's data. */
         if (!gone && ai && sp != p && (in_ram(p) || sp != s_ai_ptr[idx])) continue;
-        /* Phase 2 drives the local Spyro's placement animation. Keep it on
-         * the player who started it and resume syncing when the diode lands.
-         * Phase 3 and the terrain animation still open the shared gate. */
-        if (level == W_HURRICOS && type == W_DIODE_TYPE) {
-            uint32_t remote_phase = 0;
-            if (!gone && ai >= W_DIODE_PHASE + sizeof remote_phase)
-                memcpy(&remote_phase, src + W_MOBY + W_DIODE_PHASE, sizeof remote_phase);
-            if (remote_phase == W_DIODE_PLACING ||
-                (in_ram(p) && psx_mod_read_word(p + W_DIODE_PHASE) == W_DIODE_PLACING)) continue;
-        }
         /* The sender thought it was the closest; if we see ourselves closer,
          * we keep ours (and send it). */
         if (level == 12 && type == W_IDOL_FISH) {
@@ -3689,11 +3816,14 @@ static void debug_log(void);
 static volatile int s_test_gem;
 
 void spyro_mp_world_reset(void) {
+    memset(&storm, 0, sizeof storm);
+    s_diodes = s_sockets = s_fan_buttons = 0;
     if (s_base && s_level == W_SUNNY && psx_mod_read_word(W_LEVEL_ADDR) == W_SUNNY)
         sunny_release_camera();
     s_base = 0;
     s_manual_talk = 0;
     s_test_gem = 0;
+    s_plate_latched = 0;
     s_water_finished = 0;
     s_yeti_finished = s_yeti_playing = s_yeti_remote_until = 0;
     memset(&s_statues, 0, sizeof s_statues);
@@ -3702,6 +3832,128 @@ void spyro_mp_world_reset(void) {
     memset(s_dyn_seen_n, 0, sizeof s_dyn_seen_n);
     memset(s_dyn_seen_at, 0, sizeof s_dyn_seen_at);
     memset(&s_glimmer, 0, sizeof s_glimmer);
+}
+
+/* Merge identities, never a peer's pose or timer. A local phase 2 reserves
+ * its socket until native code debits the HUD and advances to phase 3.
+ * Matching by socket lets peers pick interchangeable diodes in either order. */
+static void hurricos_tick(void) {
+    /* 800732E4 handles an already pressed switch without starting the
+     * local hit timer at 800732D4. Preserve unrelated level flags. */
+    const uint32_t switches = psx_mod_read_word(W_HURRICOS_SWITCHES);
+    const unsigned prior_buttons = s_fan_buttons;
+    for (unsigned j = 0; j < 3; ++j) {
+        unsigned id = 170 + j, bit = 1u << j;
+        if (id >= (unsigned)s_count || moby_type(h_moby(id)) != 123 ||
+            !in_ram(h_ai(id)) || !in_ram(h_ai(id) + 0x13) || psx_mod_read_word(h_ai(id)) != j)
+            continue;
+        unsigned fan = psx_mod_read_word(h_ai(id) + 0x0C);
+        if (fan >= (unsigned)s_count || moby_type(h_moby(fan)) != 77) continue;
+        uint32_t button = h_moby(id);
+        unsigned phase = h_state(id), camera = psx_mod_read_byte(button + 0x49);
+        /* The native hit sets the bit before the camera reaches the fan.
+         * Publish when slowing starts, or immediately for a saved switch. */
+        if ((switches & bit) && !(phase == 1 && camera && !h_state(fan)))
+            s_fan_buttons |= bit;
+        if (!(s_fan_buttons & bit) || camera) continue;
+        /* The short button update radius can leave a distant fan at full
+         * speed even after a checkpoint. Run the saved-switch path once. */
+        if (phase < 2) psx_mod_write_byte(button + 0x4A, 0xFF);
+        else if (phase == 2 && psx_mod_read_byte(button + 0x4A) == 0xFF)
+            psx_mod_write_byte(button + 0x4A, 8);
+    }
+    if (s_fan_buttons != (switches & 7))
+        psx_mod_write_word(W_HURRICOS_SWITCHES, switches | s_fan_buttons);
+    if (prior_buttons != s_fan_buttons) send_level_events();
+    uint32_t ai[6], phase[6];
+    unsigned reserved = 0, carried = 0;
+    const unsigned before = s_diodes | (s_sockets << 8);
+    for (unsigned i = 0; i < 6; ++i) {
+        const uint32_t m = s_base + diode_ids[i] * W_MOBY;
+        if (diode_ids[i] >= (unsigned)s_count || moby_type(m) != W_DIODE_TYPE) return;
+        ai[i] = psx_mod_read_word(m);
+        if (!in_ram(ai[i]) || !in_ram(ai[i] + 0x5B)) return;
+        phase[i] = psx_mod_read_word(ai[i] + W_DIODE_PHASE);
+        if (phase[i] > 4) return;
+    }
+    /* Receiving a robot's consumed link or death skips 80076B40/8007674C.
+     * Release only the spawn delay. The fence owns its four local beams,
+     * and diode placement still owns the shutdown and collision tracks. */
+    static const unsigned robots[] = {134, 153}, fences[] = {225, 276};
+    for (unsigned i = 0; i < 2; ++i) {
+        if (fences[i] >= (unsigned)s_count) continue;
+        uint32_t robot = h_moby(robots[i]), fence = h_moby(fences[i]);
+        if (moby_type(robot) != 44 || moby_type(fence) != 91 || h_state(fences[i])) continue;
+        uint32_t ai_robot = h_ai(robots[i]), ai_fence = h_ai(fences[i]);
+        if (!in_ram(ai_robot) || !in_ram(ai_robot + 0x2B) ||
+            !in_ram(ai_fence) || !in_ram(ai_fence + 0x1B) ||
+            psx_mod_read_word(ai_fence + 0x18) != 1) continue;
+        unsigned state = h_state(robots[i]);
+        if (state != W_DESPAWNED && state != 5 && psx_mod_read_word(ai_robot + 0x28) != UINT32_MAX)
+            continue;
+        psx_mod_write_word(ai_fence + 0x18, 0);
+        if (test_mode_log()) {
+            char line[96];
+            snprintf(line, sizeof line, "Hurricos fence=%u released by robot=%u state=%u",
+                     fences[i], robots[i], state);
+            test_log_line(line);
+        }
+    }
+    for (unsigned i = 0; i < 6; ++i) {
+        if (phase[i]) s_diodes |= 1u << i;
+        if (phase[i] < W_DIODE_PLACING) continue;
+        const unsigned slot = psx_mod_read_word(ai[i] + 8);
+        if (slot > 1) continue;
+        const unsigned gate = psx_mod_read_word(ai[i] + 12 + 4 * slot);
+        if (gate >= 6) continue;
+        reserved |= 1u << gate;
+        if (phase[i] > W_DIODE_PLACING) s_sockets |= 1u << gate;
+        else ++carried;
+        /* Checkpoint setup can reset collision after the diode has settled. */
+        if (phase[i] == 4 && s_frame % 30 == 0 && psx_mod_read_word(W_LEVEL_TICK) >= W_ANIM_QUIET)
+            resume_door_tracks(gate, 1);
+    }
+    for (unsigned i = 0; i < 6; ++i) {
+        if (!(s_diodes & (1u << i)) || phase[i] >= W_DIODE_PLACING) continue;
+        const uint32_t m = s_base + diode_ids[i] * W_MOBY, p = ai[i];
+        if (!phase[i]) {
+            /* Silent equivalent of 8007BE3C. Leave the local save queues alone. */
+            psx_mod_write_byte(m + 0x48, 1);
+            psx_mod_write_byte(m + 0x49, 1);
+            psx_mod_write_byte(m + 0x4A, 0xFF);
+            psx_mod_write_byte(m + 0x4C, 0);
+            psx_mod_write_byte(m + 0x4D, 0);
+            psx_mod_write_byte(m + 0x4F, 0x30);
+            psx_mod_write_word(m + 0x1C, 0);
+            psx_mod_write_word(p + W_DIODE_PHASE, 1);
+        }
+        ++carried;
+        for (unsigned slot = 0; slot < 2; ++slot) {
+            const unsigned gate = psx_mod_read_word(p + 12 + 4 * slot);
+            const unsigned socket = psx_mod_read_word(p + 0x48 + 4 * slot);
+            if (socket >= (unsigned)s_count || gate >= 6 ||
+                !(s_sockets & ~reserved & (1u << gate))) continue;
+            reserved |= 1u << gate;
+            --carried;
+            psx_mod_write_byte(s_base + socket * W_MOBY + 0x49, 1);
+            psx_mod_write_byte(m + 0x44, 0);
+            psx_mod_write_byte(m + 0x4C, 0x18);
+            psx_mod_write_byte(m + 0x4D, 1);
+            psx_mod_write_word(p + 8, slot);
+            psx_mod_write_word(p + W_DIODE_PHASE, 3);
+            break;
+        }
+    }
+    const unsigned prior = psx_mod_read_word(W_DIODE_COUNT);
+    if (prior != carried) psx_mod_write_word(W_DIODE_COUNT, carried);
+    if (before != (unsigned)(s_diodes | (s_sockets << 8))) send_level_events();
+    if (test_mode_log() && (prior != carried || s_frame % 60 == 0)) {
+        char line[160];
+        snprintf(line, sizeof line, "hurricos picked=%02x sockets=%02x reserved=%02x hud=%u/%u phases=%u%u%u%u%u%u",
+                 s_diodes, s_sockets, reserved, prior, carried,
+                 phase[0], phase[1], phase[2], phase[3], phase[4], phase[5]);
+        test_log_line(line);
+    }
 }
 
 static void world_vblank(CPUState* cpu) {
@@ -3725,12 +3977,17 @@ static void world_vblank(CPUState* cpu) {
     /* A death can reload Aquaria at the same addresses. The progress lives
      * for the whole visit, while the applied projection belongs to one load. */
     if (my_slot < 0 || (level && level != W_AQUARIA)) s_water_finished = 0;
+    if (my_slot < 0 || (level && level != W_SUNNY)) s_plate_latched = 0;
+    if (level == W_SUNNY && state == 3) s_plate_tick = 0;
     if (my_slot < 0 || (level && level != W_COLOSSUS)) {
         s_yeti_finished = s_yeti_playing = s_yeti_remote_until = 0;
         memset(&s_statues, 0, sizeof s_statues);
     }
     int from, len;
     const int demo = psx_mod_read_word(W_DEMO_ADDR) != 0;
+    if (my_slot < 0 || demo || level != W_HURRICOS) s_diodes = s_sockets = s_fan_buttons = 0;
+    if (my_slot < 0 || demo || (level && level != W_HURRICOS)) memset(&storm, 0, sizeof storm);
+    if (level == W_HURRICOS && state == 3) storm.reload = 1;
     if (my_slot < 0 || demo || state != 0 || !level || !in_ram(base)) {
         /* Paused or talking in the same level: gems picked up meanwhile by
          * the others still count (only the counters are written). */
@@ -3746,10 +4003,12 @@ static void world_vblank(CPUState* cpu) {
             glimmer_send_finished();
             /* The coach can offer the next match before dialogue ends. */
             if (state == 1 && s_frame % 15 == 0 &&
-                ((level == W_COLOSSUS && (psx_mod_read_byte(W_LEVEL_ORBS + 3) & 7)) ||
+                ((level == W_HURRICOS && h_awarded()) ||
+                 (level == W_COLOSSUS && (psx_mod_read_byte(W_LEVEL_ORBS + 3) & 7)) ||
                  (level == W_SUNNY && (psx_mod_read_byte(W_LEVEL_ORBS + 6) & 7))))
                 send_progress();
             if ((state == 1 || state == 4) && s_frame % W_SUMMARY == 0) send_level_events();
+            if (level == W_HURRICOS && storm.finish && state == 1 && s_frame % 15 == 0) h_send();
         }
         return;
     }
@@ -3787,10 +4046,15 @@ static void world_vblank(CPUState* cpu) {
         statue_tick(my_slot, 1);
         hockey_tick(&me, others, n_others);
     }
+    if (level == W_HURRICOS) h_sample(&me, others, n_others);
     if (spyro_mp_take_command(line)) cheat_command(line, &me, others, n_others);
     while ((len = spyro_mp_net_recv_msg(buf, sizeof(buf), &from)) > 0) {
         ++s_stat_recv;
         apply(buf, len, from, &me, others, n_others);
+    }
+    if (level == W_HURRICOS) {
+        hurricos_tick();
+        h_project(my_slot, n);
     }
     plate_tick(n_others);
     if (level == W_SUNNY) {
@@ -3872,8 +4136,8 @@ static void debug_log(void) {
     fprintf(f, "sum s%u r%u g%u desp s%u a%u ", s_sum_sent, s_sum_recv, s_sum_gems, s_desp_sent, s_desp_applied);
     fprintf(f, "dyn s%u r%u pay m%u glimmer=%u drops=%u ", s_dyn_sent, s_dyn_recv, s_pay_merged,
             rd16(W_PAY_TABLE + 4 * 3 + 2), s_drop_spawned);
-    fprintf(f, "anim s%u r%u setup=%d shot s%u r%u plates=%d sent=%02x ", s_anim_sent, s_anim_recv, s_setup - s_count,
-            s_shot_sent, s_shot_recv, s_plate_n, s_plate_sent);
+    fprintf(f, "anim s%u r%u setup=%d shot s%u r%u plates=%d sent=%02x latched=%02x ", s_anim_sent, s_anim_recv, s_setup - s_count,
+            s_shot_sent, s_shot_recv, s_plate_n, s_plate_sent, s_plate_latched);
     fprintf(f, "bits s%u r%u m%u visited=%08x idx=%d ", s_bits_sent, s_bits_recv, s_bits_merged, psx_mod_read_word(W_VISITED),
             rd(W_LEVEL_INDEX));
     fprintf(f, "f=%u level=%u mobys=%d sent=%u recv=%u applied=%u gone s/r/a=%u/%u/%u", s_frame, s_level, s_count,

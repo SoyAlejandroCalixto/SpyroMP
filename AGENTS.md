@@ -21,6 +21,11 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - For repeat NPC challenges, verify the dialogue selected by StartDialog
   after shared progress arrives. The saved reward and actor phase can both
   be correct while the NPC still selects the first invitation.
+- For area cameras, test actual play positions and exits. A trigger that
+  starts a round may cover only the approach to the arena.
+- For timed waves, check whether fixed and spawned actors share a type.
+  Identify the spawned actors by their local controller link. Keep one
+  spawn schedule and verify its cursor on retries in each round.
 - A recent network update alone cannot identify who requested a conversation.
   Spyro 2 consumes the talk queue before `StartDialog`. Preserve the native
   eligibility check and test automatic dialogue, Triangle and the spectator
@@ -44,6 +49,8 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   animation. Run them locally and send each player's press, then hold the
   native object down on receivers.
 - Player projectiles are dynamic mobys, so moby streaming never carries them.
+  When a replicated shot can finish an objective, preserve pending local
+  damage across the replay and let the shooter report the hit.
   Announce the spawn and respawn it through the level's spawn function.
   Overwrite what the spawn took from the local Spyro or camera. Check its
   first update for line-of-sight tests against the local Spyro.

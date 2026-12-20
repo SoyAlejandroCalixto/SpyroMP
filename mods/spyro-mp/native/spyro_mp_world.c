@@ -231,6 +231,15 @@ static unsigned s_drop_spawned;
 static unsigned s_frame;
 static uint32_t s_manual_talk;
 static void on_talk_check(CPUState* cpu);
+static void sunny_count(CPUState* cpu);
+static void sunny_damage(CPUState* cpu);
+static const uint8_t sunny_boxes[] = {9,12,13,14,34,37,38};
+static struct {
+    unsigned mask, rank, winner, complete;
+    unsigned remote, until, round, seq, active, sent, camera;
+    uint32_t mirrors[13];
+    unsigned ids[13], hit[13], last_hit[SPYRO_MP_MAX_PLAYERS];
+} beach;
 static unsigned s_gems_sent, s_gems_recv;
 static unsigned s_stat_sent, s_stat_recv, s_stat_applied, s_gone_sent, s_gone_recv, s_gone_applied;
 static uint16_t s_sent_n[W_MAX_MOBYS], s_applied_n[W_MAX_MOBYS], s_kept_n[W_MAX_MOBYS];
@@ -302,6 +311,9 @@ int spyro_mp_world_init(openpete_mod_t* self) {
     s_self = self;
     if (g_mp_api->override_addr(self, 0x8003873Cu, yeti_room_check) != 0) return -1;
     if (g_mp_api->override_addr(self, 0x8003A98Cu, on_talk_check) != 0) return -1;
+    if (g_mp_api->override_addr(self, 0x80039218u, sunny_count) != 0 ||
+        g_mp_api->override_addr(self, 0x8004055Cu, sunny_damage) != 0 ||
+        g_mp_api->override_addr(self, 0x8003DC64u, sunny_damage) != 0) return -1;
     if (g_mp_api->override_addr(self, 0x8001BF6Cu, idol_controller) != 0 ||
         g_mp_api->override_addr(self, 0x8001F4A4u, idol_camera) != 0) return -1;
     if (g_mp_api->override_addr(self, 0x80050648u, idol_action) != 0 ||
@@ -354,6 +366,7 @@ static void scan(uint32_t base, uint16_t level) {
     static uint32_t ptrs[W_MAX_MOBYS];
     s_base = base;
     s_level = level;
+    memset(&beach, 0, sizeof beach);
     s_local_finish = s_dancers = 0;
     memset(s_remote_break, 0, sizeof s_remote_break);
     memset(&s_puzzle, 0, sizeof s_puzzle);
@@ -515,6 +528,8 @@ static uint32_t moby_type(uint32_t moby) { return psx_mod_read_word(moby + 0x34)
 /* These scripts drive local camera or player state. Their shared effects
  * travel through the level event or purchase summaries. */
 static int local_script_actor(int i, uint32_t type) {
+    if (s_level == W_SUNNY && (type == 0xBA || i == 41 || i == 15 ||
+        i == 31 || i == 39 || type == 0xB3)) return 1;
     /* A foreman's dialogue, visibility and camera belong to the local
      * script. The room shares the prerequisites, never the NPC image. */
     if (s_level == 12 && ((type == 0x124 && i >= 267 && i <= 269) ||
@@ -1114,6 +1129,11 @@ static int idol_recent(unsigned tick, unsigned limit) {
 /* These calls are inside the native action branches. A received moby
  * snapshot can advance the puzzle without executing the local action. */
 static void idol_action(CPUState* cpu) {
+    if (s_level == W_SUNNY && beach.remote &&
+        (cpu->ra == 0x8007AACCu || cpu->ra == 0x8007AC10u)) {
+        for (int j = 0; j < 13; ++j)
+            if (beach.mirrors[j] == cpu->s3) beach.hit[j] = cpu->ra == 0x8007AACCu ? 4 : 2;
+    }
     if (s_base && s_level == 12 && psx_mod_read_word(W_LEVEL_ADDR) == 12) {
         const uint32_t m = cpu->s3;
         const unsigned idx = (m - s_base) / W_MOBY;
@@ -1442,6 +1462,25 @@ static void sync_underwater(CPUState* cpu, const Player* me, uint8_t remote_fill
  * original drop plays through terrain sync and the defeated branch seats
  * the rock at frame 38. Expire the claim if that player leaves. */
 static void yeti_room_check(CPUState* cpu) {
+    if (s_base && s_level == W_SUNNY && psx_mod_read_word(W_LEVEL_ADDR) == W_SUNNY &&
+        (cpu->ra == 0x8007CF84u || cpu->ra == 0x8007CF9Cu)) {
+        if (beach.remote && s_frame < beach.until) {
+            cpu->v0 = 0;
+            return;
+        }
+        uint32_t ai = psx_mod_read_word(s_base + 31 * W_MOBY);
+        g_mp_api->base(cpu);
+        if (cpu->v0 && in_ram(ai) && in_ram(ai + 0x94)) {
+            /* The two rounds share a schedule. Reset before the first
+             * native countdown, including after a checkpoint restore. */
+            unsigned phase = psx_mod_read_word(ai + 0x94);
+            if (phase == 1 || phase == 5) {
+                psx_mod_write_byte(ai + 0x42, phase == 5 ? psx_mod_read_byte(ai + 0x40) : 0);
+                psx_mod_write_word(ai + 0x48, 0);
+            }
+        }
+        return;
+    }
     if (cpu->ra == 0x80081E88u && s_base && s_level == W_COLOSSUS &&
         s_frame < s_yeti_remote_until && cpu->a0 == W_SPYRO_ADDR &&
         psx_mod_read_word(W_LEVEL_ADDR) == W_COLOSSUS) {
@@ -1475,6 +1514,13 @@ static void send_level_events(void) {
  * decides proximity, facing, eligibility and which dialogue to start. */
 static void on_talk_check(CPUState* cpu) {
     const uint32_t npc = cpu->a0;
+    if (s_level == W_SUNNY && s_base &&
+        ((npc == s_base + 31 * W_MOBY && beach.remote && s_frame < beach.until) ||
+         (npc == s_base + 41 * W_MOBY && beach.mask == 127 &&
+          beach.winner != (unsigned)spyro_mp_net_my_slot() && !(psx_mod_read_byte(W_LEVEL_ORBS + 6) & 1)))) {
+        cpu->v0 = 0;
+        return;
+    }
     if (s_level == W_COLOSSUS && npc == s_base + W_PROFESSOR * W_MOBY &&
         s_statues.completed_at && s_frame - s_statues.completed_at < 600 &&
         s_statues.finisher != spyro_mp_net_my_slot() && !(psx_mod_read_byte(W_LEVEL_ORBS + 3) & 4)) {
@@ -3111,7 +3157,7 @@ static void shot_receive(const uint8_t* msg) {
     const uint32_t ai = psx_mod_read_word(m);
     if (!in_ram(ai)) return;
     const uint32_t index = (m - s_base) / W_MOBY;
-    if (index < W_MAX_MOBYS) s_shot_seen[index] = 1;
+    if (index < W_MAX_MOBYS) s_shot_seen[index] = 2;
     uint32_t w;
     for (int k = 0; k < 3; ++k) { memcpy(&w, msg + 8 + 4 * k, 4); psx_mod_write_word(m + 0x0C + 4u * (uint32_t)k, w); }
     memcpy(&w, msg + 20, 4); psx_mod_write_word(m + 0x44, w);
@@ -3127,7 +3173,312 @@ static void shot_receive(const uint8_t* msg) {
     ++s_shot_recv;
 }
 
+/* Sunny Beach. Group 1 is queried before Gromit's zap, potentially in
+ * the same update as the last break. Wait for concurrent claims to settle. */
+static void sunny_count(CPUState* cpu) {
+    int boxes = cpu->ra == 0x8007C418u && s_base && s_level == W_SUNNY &&
+        cpu->a0 == 1 && psx_mod_read_word(W_LEVEL_ADDR) == W_SUNNY;
+    g_mp_api->base(cpu);
+    if (!boxes || cpu->v0) return;
+    if (psx_mod_read_byte(W_LEVEL_ORBS + 6) & 1) {
+        /* Progress may have arrived after the previous local tick. */
+        psx_mod_write_byte(0x80067148u, psx_mod_read_byte(0x80067148u) | 1);
+    } else if (!beach.complete || s_frame - beach.complete < 12 ||
+               beach.winner != (unsigned)spyro_mp_net_my_slot()) cpu->v0 = 1;
+}
+
+/* A replayed fireball still explodes and hits enemies. Only its sender
+ * decides which crates broke. Preserve any pending local damage. */
+static void sunny_damage(CPUState* cpu) {
+    unsigned i = (cpu->s3 - s_base) / W_MOBY;
+    if (s_level != W_SUNNY || !s_base || i >= W_MAX_MOBYS || s_shot_seen[i] != 2 ||
+        (cpu->ra != 0x8007DF18u && cpu->ra != 0x8007E06Cu && cpu->ra != 0x8007E110u)) {
+        g_mp_api->base(cpu);
+        return;
+    }
+    uint32_t flags[7];
+    for (int j = 0; j < 7; ++j)
+        flags[j] = psx_mod_read_word(s_base + sunny_boxes[j] * W_MOBY + 0x18);
+    g_mp_api->base(cpu);
+    for (int j = 0; j < 7; ++j)
+        psx_mod_write_word(s_base + sunny_boxes[j] * W_MOBY + 0x18, flags[j]);
+}
+
+static void sunny_vote(unsigned rank, unsigned slot) {
+    if (rank > beach.rank || (rank == beach.rank && slot < beach.winner)) {
+        beach.rank = rank;
+        beach.winner = slot;
+    }
+}
+
+static void sunny_boxes_tick(unsigned slot, int sample) {
+    unsigned before = beach.mask;
+    unsigned awarded = psx_mod_read_byte(W_LEVEL_ORBS + 6) & 1;
+    for (unsigned j = 0; j < 7; ++j) {
+        uint32_t m = s_base + sunny_boxes[j] * W_MOBY;
+        if (moby_type(m) != 0xBA) continue;
+        if (sample && despawned(m)) beach.mask |= 1u << j;
+        if (!sample && !awarded && (beach.mask & (1u << j)) && !psx_mod_read_byte(m + 0x48))
+            psx_mod_write_byte(m + 0x48, 1);
+    }
+    if (awarded) return;
+    if (sample && before != beach.mask) sunny_vote(popcount8(beach.mask), slot);
+    if (sample && beach.mask && (before != beach.mask || !(s_frame % 20))) {
+        uint8_t msg[8] = {'V', W_SUNNY, beach.mask, beach.rank, beach.winner};
+        spyro_mp_net_send_msg(msg, sizeof msg);
+    }
+    if (!sample && beach.mask == 127 && !beach.complete) beach.complete = s_frame;
+    if (test_mode_log() && ((sample && before != beach.mask) ||
+        (!sample && beach.complete && s_frame - beach.complete == 12))) {
+        char line[128];
+        snprintf(line, sizeof line, "sunny boxes slot=%u mask=%02x rank=%u finisher=%u",
+            slot, beach.mask, beach.rank, beach.winner);
+        test_log_line(line);
+    }
+}
+
+/* Only the initiating chef runs the schedule, failure camera and reward.
+ * Mirror dynamic turtles by sender index, never by local allocation order. */
+typedef struct {
+    uint32_t id, pos[3], rot;
+    uint8_t state, scale, reserved[2];
+} SunnyTurtle;
+
+typedef struct {
+    uint8_t tag, level, kind, count;
+    uint32_t round, seq;
+    SunnyTurtle turtles[13];
+} SunnyWave;
+
+typedef struct {
+    uint8_t tag, level, kind, state;
+    uint32_t round, seq, id;
+    uint16_t speed, angles, lift;
+} SunnyHit;
+
+static uint32_t sunny_turtle_ai(uint32_t m) {
+    if (!m || m < s_base + s_count * W_MOBY || !in_ram(m + 0x57) ||
+        moby_type(m) != 0xB3 || psx_mod_read_byte(m + 0x48) >= 128) return 0;
+    uint32_t ai = psx_mod_read_word(m);
+    return in_ram(ai) && in_ram(ai + 0x17) && psx_mod_read_word(ai) == s_base + 31 * W_MOBY &&
+        !rd16(ai + 14) ? ai : 0;
+}
+
+static void sunny_remove(int j) {
+    if (sunny_turtle_ai(beach.mirrors[j])) despawn_spawned(beach.mirrors[j]);
+    beach.mirrors[j] = beach.ids[j] = beach.hit[j] = 0;
+}
+
+static uint32_t sunny_spawn(void) {
+    uint32_t fn = psx_mod_read_word(W_SPAWN_FN_PTR), next = psx_mod_read_word(W_SPAWN_NEXT);
+    uint32_t limit = psx_mod_read_word(W_SPAWN_LIMIT);
+    if (!in_ram(fn) || !in_ram(next) || !in_ram(limit) ||
+        next < psx_mod_read_word(W_ARRAY_END) || next >= limit - W_MOBY) return 0;
+    CPUState saved = *s_cpu;
+    s_cpu->a0 = 0xB3;
+    s_cpu->a1 = s_base + 31 * W_MOBY;
+    g_mp_api->call(s_cpu, fn);
+    uint32_t m = s_cpu->v0;
+    *s_cpu = saved;
+    if (!in_ram(m) || !in_ram(m + 0x57) || moby_type(m) != 0xB3) return 0;
+    uint32_t ai = psx_mod_read_word(m);
+    if (!in_ram(ai) || !in_ram(ai + 0x17)) return 0;
+    psx_mod_write_word(ai, s_base + 31 * W_MOBY);
+    wr16(ai + 14, 0);
+    psx_mod_write_byte(m + 0x4C, 28);
+    psx_mod_write_byte(m + 0x4A, 40);
+    return m;
+}
+
+static int sunny_hittable(unsigned state) {
+    return state <= 1 || state == 4 || state == 5 || state == 11 || state == 15;
+}
+
+static void sunny_receive(const uint8_t* msg, int len, int from) {
+    if (from < 0 || from >= SPYRO_MP_MAX_PLAYERS || s_count <= 41 || len < 4) return;
+    if (len == 8 && msg[0] == 'V') {
+        if (msg[2] > 127 || !msg[3] || msg[3] > popcount8(msg[2]) || msg[4] >= SPYRO_MP_MAX_PLAYERS) return;
+        beach.mask |= msg[2];
+        sunny_vote(msg[3], msg[4]);
+        return;
+    }
+    if (msg[0] != 'T') return;
+    if (msg[2] == 1 && len == sizeof(SunnyHit)) {
+        SunnyHit h;
+        memcpy(&h, msg, sizeof h);
+        if (!beach.active || h.round != beach.round || h.seq <= beach.last_hit[from] ||
+            h.id >= W_MAX_MOBYS || (h.state != 2 && h.state != 4) || h.speed > 200 || h.lift > 300) return;
+        beach.last_hit[from] = h.seq;
+        uint32_t m = s_base + h.id * W_MOBY, ai = sunny_turtle_ai(m);
+        if (!ai || !sunny_hittable(psx_mod_read_byte(m + 0x48))) return;
+        wr16(ai + 6, h.speed);
+        wr16(ai + 8, h.angles);
+        wr16(ai + 10, h.lift);
+        psx_mod_write_byte(m + 0x48, h.state);
+        return;
+    }
+    SunnyWave wave;
+    if ((msg[2] != 0 && msg[2] != 2) || len < 12 || msg[3] > 13 ||
+        len != 12 + (int)sizeof(SunnyTurtle) * msg[3] ||
+        (beach.remote && beach.remote != (unsigned)from + 1)) return;
+    memcpy(&wave, msg, len);
+    if (beach.active) {
+        /* Simultaneous starts can race the first packet. Yield before
+         * the first bell rather than running two spawn schedules. */
+        if (wave.kind || from >= spyro_mp_net_my_slot() || s_frame - beach.round > 45) return;
+        uint32_t chef = s_base + 31 * W_MOBY, ai = psx_mod_read_word(chef);
+        if (!in_ram(ai) || !in_ram(ai + 0x94)) return;
+        psx_mod_write_byte(ai + 0x43, 0);
+        psx_mod_write_word(ai + 0x94, psx_mod_read_word(ai + 0x94) == 6 ? 4 : 0);
+        psx_mod_write_word(0x80066F30u, 0);
+        beach.active = 0;
+    }
+    if (wave.round < beach.round && beach.remote) return;
+    if (beach.remote && wave.round == beach.round && wave.seq <= beach.seq) return;
+    if (wave.kind == 2) {
+        if (beach.remote && wave.round == beach.round) {
+            for (int j = 0; j < 13; ++j) sunny_remove(j);
+            beach.remote = 0;
+        }
+        return;
+    }
+    beach.remote = from + 1;
+    beach.until = s_frame + 90;
+    beach.round = wave.round;
+    beach.seq = wave.seq;
+    for (int j = 0; j < 13; ++j) {
+        if (j >= wave.count) { sunny_remove(j); continue; }
+        SunnyTurtle* t = &wave.turtles[j];
+        if (t->id >= W_MAX_MOBYS) continue;
+        if (beach.ids[j] != t->id) sunny_remove(j);
+        if (!sunny_turtle_ai(beach.mirrors[j])) beach.mirrors[j] = sunny_spawn();
+        uint32_t m = beach.mirrors[j];
+        if (!m) continue;
+        beach.ids[j] = t->id;
+        for (int k = 0; k < 3; ++k) psx_mod_write_word(m + 12 + 4*k, t->pos[k]);
+        psx_mod_write_word(m + 0x44, t->rot);
+        psx_mod_write_byte(m + 0x4F, t->scale);
+        /* Never run the jump into the pot (state 12) on a spectator. */
+        psx_mod_write_byte(m + 0x48, sunny_hittable(t->state) ? 0 : 6);
+    }
+}
+
+/* The pot reads the challenge flag independently of the chef's schedule.
+ * The chef's entry strips do not cover the arena around the pot. */
+#define W_SUNNY_CONTEXT 0x80066F30u
+static void sunny_release_camera(void) {
+    if (!beach.camera) return;
+    if (!beach.active && psx_mod_read_word(W_SUNNY_CONTEXT) == 1) {
+        psx_mod_write_word(W_SUNNY_CONTEXT, 0);
+        /* The pot can leave the update list before it clears its mode. */
+        if (psx_mod_read_word(0x80067FECu) == 0x13 &&
+            psx_mod_read_word(0x80067FF0u) == s_base + 39 * W_MOBY)
+            psx_mod_write_word(0x80067FECu, 0);
+    }
+    beach.camera = 0;
+}
+
+static void sunny_camera(void) {
+    const uint32_t pot = s_base + 39 * W_MOBY;
+    const unsigned prior = beach.camera;
+    int inside = 0;
+    if (beach.remote && s_frame < beach.until && s_count > 39 &&
+        moby_type(pot) == 0x125 && psx_mod_read_byte(pot + 0x48) < 0x80) {
+        /* Cover all three spawn lanes, exclude the beach below and leave
+         * a margin at the edge so a small step cannot toggle the camera. */
+        const int64_t dx = (int64_t)rd(W_SPYRO_ADDR) - rd(pot + 12);
+        const int64_t dy = (int64_t)rd(W_SPYRO_ADDR + 4) - rd(pot + 16);
+        const int64_t dz = (int64_t)rd(W_SPYRO_ADDR + 8) - rd(pot + 20);
+        const int radius = prior ? 13312 : 12288;
+        inside = dz >= -1024 && dx * dx + dy * dy <= radius * radius;
+    }
+    if (inside && !psx_mod_read_word(W_SUNNY_CONTEXT)) {
+        psx_mod_write_word(W_SUNNY_CONTEXT, 1);
+        beach.camera = 1;
+    } else if (!inside) sunny_release_camera();
+    if (test_mode_log() && (prior != beach.camera || (beach.remote && s_frame % 60 == 0))) {
+        char line[180];
+        snprintf(line, sizeof line, "sunny camera remote=%u helper=%u pos=%d,%d,%d context=%u mode=%u target=%08x",
+            beach.remote, beach.camera, rd(W_SPYRO_ADDR), rd(W_SPYRO_ADDR + 4), rd(W_SPYRO_ADDR + 8),
+            psx_mod_read_word(W_SUNNY_CONTEXT), psx_mod_read_word(0x80067FECu), psx_mod_read_word(0x80067FF0u));
+        test_log_line(line);
+    }
+}
+
+static void sunny_tick(unsigned slot, int peers) {
+    uint32_t chef = s_base + 31 * W_MOBY, ai = psx_mod_read_word(chef);
+    if (moby_type(chef) != 0xBB || !in_ram(ai) || !in_ram(ai + 0x94)) return;
+    unsigned phase = psx_mod_read_word(ai + 0x94);
+    unsigned active = psx_mod_read_byte(ai + 0x43) && (phase == 2 || phase == 6);
+    unsigned bits = psx_mod_read_byte(W_LEVEL_ORBS + 6) & 7;
+    if (bits) {
+        const uint32_t flags[] = {0x80067148u, 0x80066FF0u};
+        for (int i = 0; i < 2; ++i)
+            psx_mod_write_byte(flags[i], psx_mod_read_byte(flags[i]) | bits);
+        if (!active && !psx_mod_read_byte(chef + 0x48)) {
+            unsigned next = bits & 4 ? 8 : bits & 2 ? 4 : 0;
+            if (phase < next) {
+                psx_mod_write_word(ai + 0x94, next);
+                psx_mod_write_byte(ai + 0x42, psx_mod_read_byte(ai + 0x40));
+                psx_mod_write_byte(ai + 2, next == 4 ? 4 : 3);
+            }
+        }
+    }
+    if (beach.remote) {
+        /* A second invitation may have been accepted in flight. Do not
+         * start a fresh round when the other player's wave ends. */
+        if ((phase == 1 || phase == 5) && !psx_mod_read_byte(chef + 0x48))
+            psx_mod_write_word(ai + 0x94, phase - 1);
+        for (int j = 0; j < 13; ++j) {
+            if (s_frame >= beach.until) { sunny_remove(j); continue; }
+            uint32_t m = beach.mirrors[j], a = sunny_turtle_ai(m);
+            if (!a) continue;
+            if (beach.hit[j]) {
+                SunnyHit h = {'T', W_SUNNY, 1, beach.hit[j], beach.round, ++beach.sent,
+                    beach.ids[j], rd16(a + 6), rd16(a + 8), rd16(a + 10)};
+                spyro_mp_net_send_msg((uint8_t*)&h, sizeof h);
+                beach.hit[j] = 0;
+            }
+            if (psx_mod_read_byte(m + 0x48) != 6) psx_mod_write_byte(m + 0x48, 0);
+        }
+        if (s_frame >= beach.until) beach.remote = 0;
+        return;
+    }
+    if (active != beach.active) {
+        if (active) {
+            beach.round = s_frame;
+            beach.seq = 0;
+            memset(beach.last_hit, 0, sizeof beach.last_hit);
+        }
+        beach.active = active;
+        if (test_mode_log()) {
+            char line[128];
+            snprintf(line, sizeof line, "sunny chef slot=%u round=%u phase=%u active=%u cursor=%u",
+                slot, beach.round, phase, active, psx_mod_read_byte(ai + 0x42));
+            test_log_line(line);
+        }
+    } else if (!active || !peers || (s_frame & 1)) return;
+    SunnyWave wave = {'T', W_SUNNY, active ? 0 : 2, 0, beach.round, ++beach.seq, {{0}}};
+    if (active) for (int i = s_count; i < W_MAX_MOBYS && wave.count < 13; ++i) {
+        uint32_t m = s_base + i * W_MOBY;
+        if (!in_ram(m + 0x57) || psx_mod_read_byte(m + 0x48) == 0xFF) break;
+        if (!sunny_turtle_ai(m)) continue;
+        SunnyTurtle* t = &wave.turtles[wave.count++];
+        t->id = i;
+        for (int k = 0; k < 3; ++k) t->pos[k] = psx_mod_read_word(m + 12 + 4*k);
+        t->rot = psx_mod_read_word(m + 0x44);
+        t->state = psx_mod_read_byte(m + 0x48);
+        t->scale = psx_mod_read_byte(m + 0x4F);
+    }
+    spyro_mp_net_send_msg((uint8_t*)&wave, 12 + wave.count * sizeof(SunnyTurtle));
+}
+
 static void apply(const uint8_t* msg, int len, int from, const Player* me, const Player* others, int n_others) {
+    if (len >= 2 && s_level == W_SUNNY && msg[1] == W_SUNNY &&
+        (msg[0] == 'V' || (me && msg[0] == 'T'))) {
+        sunny_receive(msg, len, from);
+        return;
+    }
     if ((len == 8 && msg[0] == 'X') || (len == W_SHOT_LEN && msg[0] == 'F')) {
         uint16_t level;
         uint32_t base;
@@ -3338,6 +3689,8 @@ static void debug_log(void);
 static volatile int s_test_gem;
 
 void spyro_mp_world_reset(void) {
+    if (s_base && s_level == W_SUNNY && psx_mod_read_word(W_LEVEL_ADDR) == W_SUNNY)
+        sunny_release_camera();
     s_base = 0;
     s_manual_talk = 0;
     s_test_gem = 0;
@@ -3382,6 +3735,8 @@ static void world_vblank(CPUState* cpu) {
         /* Paused or talking in the same level: gems picked up meanwhile by
          * the others still count (only the counters are written). */
         const int same = my_slot >= 0 && !demo && level && s_base && base == s_base && level == s_level;
+        if (s_base && s_level == W_SUNNY && level == s_level && base == s_base &&
+            (!same || s_frame >= beach.until)) sunny_release_camera();
         if (!same) { s_base = 0; hockey_reset(); }
         while ((len = spyro_mp_net_recv_msg(buf, sizeof(buf), &from)) > 0)
             if (same && (buf[0] == 'G' || buf[0] == 'H' || buf[0] == 'A' || buf[0] == 'J' || buf[0] == 'U' || buf[0] == 'V' || buf[0] == W_GLIMMER_MSG))
@@ -3390,7 +3745,9 @@ static void world_vblank(CPUState* cpu) {
             send_dyn_gems();
             glimmer_send_finished();
             /* The coach can offer the next match before dialogue ends. */
-            if (level == W_COLOSSUS && state == 1 && (psx_mod_read_byte(W_LEVEL_ORBS + 3) & 7) && s_frame % 15 == 0)
+            if (state == 1 && s_frame % 15 == 0 &&
+                ((level == W_COLOSSUS && (psx_mod_read_byte(W_LEVEL_ORBS + 3) & 7)) ||
+                 (level == W_SUNNY && (psx_mod_read_byte(W_LEVEL_ORBS + 6) & 7))))
                 send_progress();
             if ((state == 1 || state == 4) && s_frame % W_SUMMARY == 0) send_level_events();
         }
@@ -3422,6 +3779,10 @@ static void world_vblank(CPUState* cpu) {
         s_puzzle.school = idol_school(&me, others, n_others);
     }
     char line[SPYRO_MP_CHAT_CAP];
+    if (level == W_SUNNY) {
+        sunny_boxes_tick(my_slot, 1);
+        sunny_tick(my_slot, n);
+    }
     if (level == W_COLOSSUS) {
         statue_tick(my_slot, 1);
         hockey_tick(&me, others, n_others);
@@ -3432,6 +3793,10 @@ static void world_vblank(CPUState* cpu) {
         apply(buf, len, from, &me, others, n_others);
     }
     plate_tick(n_others);
+    if (level == W_SUNNY) {
+        sunny_boxes_tick(my_slot, 0);
+        sunny_camera();
+    }
     shot_tick(n_others);
     if (level == W_COLOSSUS) {
         statue_tick(my_slot, 0);

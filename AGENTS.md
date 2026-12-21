@@ -8,6 +8,11 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 
 ## Multiplayer design
 
+- For bosses, check which AI fields own temporary actors, trail buffers
+  and sound handles. Keep these local even when the fixed boss has the
+  same address on both clients. Test a reload while another player fights
+  and check that a snapshot skipping cleanup releases local children.
+
 - For shared water changes, probe nearby dry platforms and pools after
   the last fill. Test entry both on foot and already diving with no
   surface plane. Blocking a new dive can leave an existing one active.

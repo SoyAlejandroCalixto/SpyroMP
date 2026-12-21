@@ -337,9 +337,16 @@ static struct {
 static void idol_action(CPUState* cpu);
 static void idol_sequence_camera(CPUState* cpu);
 static void h_update_actors(CPUState* cpu);
+static void crush_spawn(CPUState* cpu);
+#define W_CRUSH 26
+#define W_CRUSH_SPAWN 0x800773A8u
+#define W_SPAWN_FN_PTR  0x800670B4u
+#define W_SPAWN_NEXT    0x80066FD4u
+#define W_SPAWN_LIMIT   0x80066FB4u
 
 int spyro_mp_world_init(openpete_mod_t* self) {
     s_self = self;
+    if (g_mp_api->override_ovl(self, 13u, W_CRUSH_SPAWN, crush_spawn) != 0) return -1;
     if (g_mp_api->override_addr(self, 0x8004D984u, speedway_result_label) != 0) return -1;
     if (g_mp_api->override_ovl(self, 9u, 0x8006F7A8u, h_update_actors) != 0) return -1;
     if (g_mp_api->override_addr(self, 0x8003873Cu, yeti_room_check) != 0) return -1;
@@ -450,6 +457,9 @@ static void scan(uint32_t base, uint16_t level) {
             for (int k = 0; k < np; ++k)
                 if (ptrs[k] > p) { len = ptrs[k] - p; break; }
             if (len > W_AI_MAX) len = W_AI_MAX;
+            /* Crush owns six local shield actors at +0x48 and local effect
+             * links beyond them. Native cleanup must only see our spawns. */
+            if (level == W_CRUSH && i == 0 && moby_type(m) == 143 && len > 0x48) len = 0x48;
             /* the last block (or one followed by the moby array) */
             if (p < base && p + len > base) len = base - p;
         }
@@ -654,6 +664,55 @@ static int we_own(const Player* me, const Player* others, int n, int32_t x, int3
     return 1;
 }
 
+/* Only the nearest player aims the fireball. Native spawn predicts that
+ * player's motion and allocates its own trail from the boss's AI arena. */
+typedef struct {
+    uint8_t tag, level, yaw, spin;
+    uint32_t xyz[3], velocity;
+} CrushShot;
+static int crush_replica, crush_replay;
+
+static void crush_spawn(CPUState* cpu) {
+    if (cpu->a0 != 0x90 || cpu->a1 != s_base || s_level != W_CRUSH ||
+        !s_base || crush_replay || spyro_mp_net_my_slot() < 0) {
+        g_mp_api->base(cpu);
+        return;
+    }
+    if (crush_replica) { cpu->v0 = 0; return; }
+    g_mp_api->base(cpu);
+    uint32_t m = cpu->v0;
+    if (!in_ram(m) || !in_ram(psx_mod_read_word(m))) return;
+    uint32_t ai = psx_mod_read_word(m);
+    CrushShot shot = {'F', W_CRUSH, psx_mod_read_byte(m + 0x46), psx_mod_read_byte(ai + 9),
+                      {0}, psx_mod_read_word(ai)};
+    for (int k = 0; k < 3; ++k) shot.xyz[k] = psx_mod_read_word(m + 12 + k * 4);
+    spyro_mp_net_send_msg(&shot, sizeof shot);
+}
+
+static void crush_receive(const uint8_t* msg) {
+    uint32_t slot = psx_mod_read_word(W_SPAWN_NEXT), limit = psx_mod_read_word(W_SPAWN_LIMIT);
+    if (!in_ram(slot) || !in_ram(limit) || slot < psx_mod_read_word(W_ARRAY_END) ||
+        slot >= limit - W_MOBY) return;
+    if (!s_cpu || !s_base || moby_type(s_base) != 143 ||
+        psx_mod_read_word(W_SPAWN_FN_PTR) != W_CRUSH_SPAWN) return;
+    CrushShot shot;
+    memcpy(&shot, msg, sizeof shot);
+    const CPUState saved = *s_cpu;
+    s_cpu->a0 = 0x90;
+    s_cpu->a1 = s_base;
+    crush_replay = 1;
+    g_mp_api->call(s_cpu, W_CRUSH_SPAWN);
+    crush_replay = 0;
+    const uint32_t m = s_cpu->v0;
+    *s_cpu = saved;
+    if (!in_ram(m) || !in_ram(psx_mod_read_word(m))) return;
+    const uint32_t ai = psx_mod_read_word(m);
+    for (int k = 0; k < 3; ++k) psx_mod_write_word(m + 12 + k * 4, shot.xyz[k]);
+    psx_mod_write_word(ai, shot.velocity);
+    psx_mod_write_byte(ai + 9, shot.spin);
+    psx_mod_write_byte(m + 0x46, shot.yaw);
+}
+
 static uint32_t hash_object(uint32_t moby, int ai_len) {
     uint32_t h = 2166136261u;
     const int gem = moby_type(moby) == 1;
@@ -716,6 +775,21 @@ static void despawn_spawned(uint32_t m) {
     c->a0 = m;
     g_mp_api->call(c, W_DESPAWN_FN);
     c->a0 = a0; c->a1 = a1; c->a2 = a2; c->a3 = a3; c->v0 = v0; c->v1 = v1;
+}
+
+/* A snapshot can skip the update that removes the six shield segments.
+ * Release only children that still belong to this local group. */
+static void crush_clear_shield(uint32_t ai) {
+    uint32_t first = psx_mod_read_word(W_ARRAY_END), limit = psx_mod_read_word(W_SPAWN_LIMIT);
+    if (!in_ram(first) || !in_ram(limit) || !s_cpu) return;
+    for (unsigned i = 0; i < 6; ++i) {
+        uint32_t link = ai + 0x48 + i * 4, child = psx_mod_read_word(link);
+        psx_mod_write_word(link, 0);
+        if (child < first || child >= limit || (child - first) % W_MOBY ||
+            gone_byte(child) || moby_type(child) != 0x219) continue;
+        uint32_t data = psx_mod_read_word(child);
+        if (in_ram(data) && psx_mod_read_word(data + 4) == i) despawn_spawned(child);
+    }
 }
 
 static void despawn_local(int i) {
@@ -834,9 +908,6 @@ static void remove_gem_source(int key) {
  * child. The parent's durable gem bit is authoritative once collected.
  * The dynamic slot and all guest pointers belong to the receiving game. */
 #define W_DROP_GEM      0x80039334u
-#define W_SPAWN_FN_PTR  0x800670B4u
-#define W_SPAWN_NEXT    0x80066FD4u
-#define W_SPAWN_LIMIT   0x80066FB4u
 
 static int gem_container(unsigned key) {
     return key < (unsigned)s_count && key < UINT8_MAX &&
@@ -2018,10 +2089,11 @@ static void send_owned(const Player* me, const Player* others, int n_others) {
         const uint32_t p = psx_mod_read_word(m);
         const int gone = i < s_count && !in_ram(p);
         const int32_t x = rd(m + 0x0C), y = rd(m + 0x10), z = rd(m + 0x14);
-        if (dist2(me, x, y, z) > (int64_t)W_SYNC_DIST * W_SYNC_DIST) continue;
+        const int boss = s_level == W_CRUSH && i == 0 && type == 143;
+        if (!boss && dist2(me, x, y, z) > (int64_t)W_SYNC_DIST * W_SYNC_DIST) continue;
         if (s_level == 12 && type == W_IDOL_FISH) {
             if (!idol_send_fish(i, psx_mod_read_byte(m + 0x48), me->slot)) continue;
-        } else if (!we_own(me, others, n_others, x, y, z)) continue;
+        } else if (!boss && !we_own(me, others, n_others, x, y, z)) continue;
         /* Share rescues via despawns only. Intermediate phases start a
          * camera, queue King Flippy and release the local controls. */
         if (s_level == W_AQUARIA && type == W_AQUARIA_SEAHORSE) continue;
@@ -2044,7 +2116,13 @@ static void send_owned(const Player* me, const Player* others, int n_others) {
         put16(msg, &len, (uint16_t)i);
         put16(msg, &len, (uint16_t)(ai | (gone ? 0x8000 : 0)));
         for (uint32_t off = 0; off < W_MOBY; off += 4) put32(msg, &len, psx_mod_read_word(m + off));
-        for (int off = 0; off < ai; off += 4) put32(msg, &len, psx_mod_read_word(p + (uint32_t)off));
+        for (int off = 0; off < ai; off += 4) {
+            uint32_t word = psx_mod_read_word(p + (uint32_t)off);
+            /* Send shield presence in place of the local sound handle. */
+            if (boss && off == 0x40) word = psx_mod_read_word(p + 0x48) != 0;
+            if (boss && off == 0x24) word = 0;
+            put32(msg, &len, word);
+        }
         ++count;
         s_gone_sent += gone;
         ++s_sent_n[i];
@@ -3730,6 +3808,10 @@ static void sunny_tick(unsigned slot, int peers) {
 }
 
 static void apply(const uint8_t* msg, int len, int from, const Player* me, const Player* others, int n_others) {
+    if (len == sizeof(CrushShot) && msg[0] == 'F' && msg[1] == W_CRUSH) {
+        if (me && s_level == W_CRUSH) crush_receive(msg);
+        return;
+    }
     if (len == sizeof(HRoom) && msg[0] == 'V' && msg[1] == W_HURRICOS) {
         if (s_level == W_HURRICOS && s_base) h_receive(msg, from);
         return;
@@ -3907,7 +3989,21 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         if (!gone && ai && sp != p && (in_ram(p) || sp != s_ai_ptr[idx])) continue;
         /* The sender thought it was the closest; if we see ourselves closer,
          * we keep ours (and send it). */
-        if (level == 12 && type == W_IDOL_FISH) {
+        const int boss = level == W_CRUSH && idx == 0 && type == 143;
+        if (boss) {
+            if (gone || ai != 0x48 || !in_ram(p)) continue;
+            /* A reload starts with seven HP and an idle introduction. Even
+             * when closer, that player must adopt the surviving fight. */
+            const uint8_t* remote = src + W_MOBY;
+            int hp = psx_mod_read_byte(p + 0x28), incoming = remote[0x28];
+            int active = psx_mod_read_byte(p + 0x2E), started = remote[0x2E];
+            if (incoming > 7 || (!incoming && src[0x48] != 20)) continue;
+            if (hp && incoming > hp) continue;
+            if (!hp && psx_mod_read_byte(m + 0x48) == 20) continue;
+            if (hp == incoming && (active > started || (active == started &&
+                we_own(me, others, n_others, rd(m + 12), rd(m + 16), rd(m + 20))))) continue;
+            if (!remote[0x40] && psx_mod_read_word(p + 0x48)) crush_clear_shield(p);
+        } else if (level == 12 && type == W_IDOL_FISH) {
             if (!idol_accept_fish(idx, m, src[0x48], from, me->slot)) continue;
         } else if (we_own(me, others, n_others, rd(m + 0x0C), rd(m + 0x10), rd(m + 0x14))) { ++s_kept_n[idx]; continue; }
         /* A switch from idle delivered by the network is not a local hit,
@@ -3932,6 +4028,7 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
          * once the new position is in another sector. */
         for (uint32_t off = (gone || !in_ram(p)) ? 0 : 4; off < W_MOBY; off += 4) {
             if (off == 0x04 || off == 0x34) continue;
+            if (boss && off == 0x18) continue; /* local flame contact */
             uint32_t w; memcpy(&w, src + off, 4);
             if (level == 12 && type == W_IDOL_FISH && off == 0x18)
                 w &= ~0x10000u;
@@ -3940,6 +4037,7 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         if (!gone)
             for (int off = 0; off < ai; off += 4) {
                 uint32_t w; memcpy(&w, src + W_MOBY + off, 4);
+                if (boss && (off == 0x24 || off == 0x40)) continue;
                 if (level == 12 && type == W_IDOL_FISH) {
                     /* Keep local path pointers, controller index and sound handle. */
                     if (off == 4 || off == 0x10 || off == 0x28) continue;
@@ -4195,6 +4293,8 @@ static void world_vblank(CPUState* cpu) {
         o->slot = peers[i].slot;
     }
 
+    crush_replica = level == W_CRUSH && !we_own(&me, others, n_others,
+        rd(base + 12), rd(base + 16), rd(base + 20));
     if (level == 12) {
         unsigned leader = (unsigned)my_slot;
         for (int i = 0; i < n; ++i)

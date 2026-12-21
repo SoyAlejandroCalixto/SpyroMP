@@ -43,6 +43,19 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - Orb challenges share live progress, including mistakes and simultaneous
   contributions. Preserve the native dialogue, camera and relocation for
   whoever triggered them. Joining a room must not roll back its progress.
+- For every orb, check two common regressions separately. Completing the
+  objective can teleport everyone to the reward NPC or start the cutscene
+  for everyone. Keep a bystander far away and compare position, camera,
+  dialogue and control before, during and after the award. Shared progress
+  must not move bystanders or interrupt their play.
+- Have A accept the mission and B finish it, then swap host and guest roles.
+  Record who receives the orb, who moves and who sees the scene. In separate
+  runs, have A die or disconnect before completion. Check whether B can
+  finish or restart, then verify progress when A respawns or rejoins.
+- After B finishes, have a non-finisher talk to the reward NPC, especially
+  if they missed the orb. Check the actual dialogue, orb flag and totals on
+  both clients before and after talking. Flag missed or duplicate awards,
+  stale invitations and blocked follow-up missions.
 - The host sets room-wide gameplay cheat permissions. Guests never bring
   their own permissions into a room.
 - Trace each native conversation through the action that starts it, including
@@ -107,6 +120,24 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   position even if no motion or score change remains to send.
 
 ## Owner rules
+
+- When the owner names a level for a polish pass, start with a two-client
+  completion audit. Map the route to 100% from the guidebook, native scripts
+  and reliable walkthroughs as needed. Cover gems, orbs, talisman where
+  applicable, access requirements, Moneybags purchases, doors and exits.
+  Check what each action unlocks on both clients, including collision.
+- Use isolated host and guest runs. Prefer in-process inputs that exercise
+  native triggers. Shorten travel with positioning when needed and record
+  skipped steps. Injecting a reward, hit or open door cannot verify the
+  interaction that normally produces it. Check guest initiation, concurrent
+  actions, retries and late joins where relevant. Compare final totals with
+  the expected level totals and verify persistence after re-entry.
+- Report blockers first, with reproduction steps, expected and observed
+  results per client, then verified objectives and gaps. Separate confirmed
+  failures from suspicions. Reserve owner playtesting for specific gaps and
+  visual checks. Never claim a full playthrough from isolated simulations.
+  For diagnosis requests, report before changing gameplay. For requested
+  fixes, rerun the failing cases after the changes.
 
 - When a fix reveals a reusable development lesson, add concise guidance to
   this file for future agents without waiting for the owner to ask. Put

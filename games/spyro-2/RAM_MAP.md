@@ -555,3 +555,101 @@ loop. In paired simulation host damage to 254 left ball 178 idle by tick
 pose put both clients at (120805,54068,16454) with both actors gone.
 Guest checkpoint reload retained that pose and guest placement registered
 post 1 on both clients. Neither intro actor counted as a challenge kill.
+
+## Ocean Speedway (level 25)
+
+Source: NTSC-U level_25/moby_update and speedway assembly, isolated RAM
+and paired runs. The 68 fixed actors include race rings 0–7 (142),
+arches 8–15 (143), controller 16 (402), targets 17–24 (164) and
+25–32 (144), and 20 challenge rings 47–66 (142). Types in hex.
+Ring AI +0 is 1 for race and 0 for challenge. The unused set is
+removed during setup, so despawn alone does not establish a hit.
+
+- 0x8006ABF8 byte selects the challenge, +1 signals failure. Ring state
+  3 at 0x80078080 calls the race scorer or increments 0x80066FEC
+  (challenge). The controller compares with 20 at 0x800764F0.
+- 0x80066F1C points to Ocean scorer 0x800726EC. The four type IDs and
+  time bonuses are at 0x80061920 and +0x20, stride 0x58 per speedway
+  indexed by 0x80069894. Scores at 0x80069898 are four words in order
+  142,143,144,164. Last category at 0x800698A8, clock at 0x800698AC.
+  The scorer skips bonuses after full completion. The native controller
+  enters phase 3 at 8/8 in all four, then handles results and awards.
+- Arch state 1 at 0x8007859C and damage mask 0x30000 at 0x8007870C
+  and 0x80078E64 enter the other scoring branches. 0x80040E94 skips
+  distant actors unless signed +0x4A is negative or +0x4D is set.
+  Paired injection verified distant hits, bonuses, four scores of 8 and
+  phase 3 on both clients. Forced challenge mode and ring states verified
+  separation and late catch-up. The owner completed both the Ocean race
+  and orb challenge in game without issues. Challenge failure was not
+  separately reported.
+
+## Metro, Icy and Canyon Speedway races (35, 45, 55)
+
+Sources: NTSC-U level_35/45/55 moby_update and speedway overlays and
+isolated fixed-array dumps. Types in hex. Each has four groups of eight
+in native score order, with stable IDs given by fixed index within group.
+As in Ocean, the clock skips updates when byte 0x8006ABF8 is nonzero
+(0x8007907C, 0x800794DC, 0x80079AF8 respectively). Keep the challenge
+actors local until their own scripts have been traced.
+
+| Level | Fixed count, timer index, scorer | Actors and native scoring branches |
+|---|---|---|
+| Metro | 50, 7, 0x8007278C | Fixed 206 and 64 point through AI +0 to spawned 207 and 63, scored at 0x800786B8 and 0x80077948. The children enter states 1 and 4. Type 3A enters state 2 after scoring at 0x80076EE8. Arch 208 scores in state 1 at 0x8007898C. |
+| Icy | 86, 7, 0x80072A74 | 265 despawns after 0x80077510. Arch 28D scores in state 1 at 0x80078CD4. Types 25E and 25F leave state 0 on hit at 0x80076FD0 and 0x800772A8. |
+| Canyon | 61, 0, 0x80073034 | 263 and 264 leave state 0 at 0x800769EC and 0x80076C44. Ring 2C8 scores in state 2 at 0x800796AC. Type 261 enters state 5 after 0x80076514. |
+
+Paired isolated tests on all four courses injected overlapping hit states
+and damage flags, then let the guest trigger the remaining targets. Both
+clients reached mask FFFFFFFF and four native counts of 8. This exercises
+scoring and replay. Physical attacks, rewards, retries and the three
+additional orb challenges still need gameplay verification.
+
+### Shared race clock and team elimination
+
+Ocean controller 402 loads the initial clock from 0x80061968 + 0x58
+times the speedway index at 0x80079888. Phase 1 subtracts the frame
+step at 0x80067018 from 0x800698AC and adds it to 0x800698B0 (elapsed
+in 60ths, capped at 35999). Phase 2 mirrors elapsed into the clock on
+replays. Phase 3 stops the clock. A group bonus is at 0x80061940 +
+0x58 times the index + 4 times the native category.
+
+Ocean action 0x2C, substate 1, calls [0x80066F8C] at 0x8006F83C after
+the action timer reaches 61 or input skips the wait. The timer uses the
+same results path on expiry. State 2 runs 0x80070994. In the initial
+results page, once 0x800698F0 reaches 7 (0x80070AB4), pressed bits 0xA000 toggle row 0x800698F4 before 0x840
+confirms retry (row 0) or exit (1). The award routine [0x80066F80]
+reads 0x80069898..A4, even for an eliminated player.
+
+Paired isolated tests injected an eight-second offset, hits and action
+0x2C/1 with timer 65. All four courses converged and continued to update
+scores on the eliminated client. An early retry was blocked,
+both clocks showed 1836 at elimination and the new run began with no
+hits. In another run the guest finished alone and both received 400 gems
+after native results confirmation. Replay clocks caught up. Visual
+placement, pauses and disconnects remain unverified.
+
+### Speedway victory before confirmation
+
+Ocean NTSC-U 0x80070790 checks four category words at 0x80061950 and
+the all-in-one word at 0x80061960 (stride 0x58). Each new award adds
+the value at 0x8006196C (80 gems). The results renderer 0x800712B0
+reads the flags before confirmation. Winners advertise 32/32 in progress
+byte 1 and leave their own flags untouched until native confirmation.
+
+Three isolated Ocean clients verified the transition with team elimination
+enabled. Injected hits on the guest ran through native scoring. While both
+winners stayed in state 2, the newcomer had phase 2, empty targets and
+400 gems. Injected confirmation on the host joined that replay with
+matching targets and 400 gems total. Other courses still need this test.
+
+### Retry highlight
+
+Ocean NTSC-U 0x80071EE4 selects Retry via [0x80061B10 + 4 * language]
+(language at 0x80067118). It calls 0x8004D984 with text, x, y and a
+palette index alternating between 0 and 1 from frame counter bit 3.
+Exit uses x=336 instead of 176. NTSC-U RAM disassembly at 0x8004A374
+shows the palette at 0x800637D4. Index 13 emits 0x64808080 (grey).
+With two isolated clients and injected falls, 46 waiting draws emitted
+0x64808080 and 48 emitted 0x64B8B8B8 at (176,202). The caption shade
+matched each packet. Exit retained gold. Both native gold values returned
+after the last fall. Visual blink contrast still needs playtesting.

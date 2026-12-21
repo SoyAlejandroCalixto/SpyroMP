@@ -69,6 +69,7 @@ static openpete_mod_t* g_self;
 void spyro_mp_world_tick(CPUState* cpu);   /* spyro_mp_world.c */
 void spyro_mp_world_update_game(CPUState* cpu);
 void spyro_mp_world_reset(void);
+void spyro_mp_speedway_pad(void);
 int spyro_mp_world_init(openpete_mod_t* self);
 void spyro_mp_world_add_gem(uint32_t gem);
 uint32_t spyro_mp_world_anim_flags(uint32_t id);
@@ -410,6 +411,7 @@ static void title_join(CPUState* cpu) {
 
 static void on_read_pad(CPUState* cpu) {
     g_mp_api->base(cpu);
+    spyro_mp_speedway_pad();
     static int filtering;
     if (!on_title()) {
         s_title_frame_uploaded = 0;

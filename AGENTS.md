@@ -8,6 +8,24 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 
 ## Multiplayer design
 
+- For timed courses, check each set of removed targets against the native
+  score. Switching modes can remove every unused target of the same type.
+  Test remote hits beyond the local actor update radius.
+  When confirmation awards the prize, test a late join before anyone
+  confirms, then retry on one winner and check the new clock and gem total.
+  Keep the completion flag separate from the current attempt's targets.
+  A player on the results screen can still announce a win without joining
+  the next attempt. Match the attempt and challenge mode before merging hits.
+- For shared countdowns, sync elapsed time and derive bonuses from the
+  objectives already scored locally. Let pending hits run before timeout.
+  Test a player falling early, then have the survivor score and finish.
+  Check that a disconnect releases anyone waiting at the retry menu.
+- For disabled native menu actions, trace cursor movement and confirmation
+  in the same frame. Block only the unavailable action and keep Exit usable.
+  Check whether the native blink selects palette entries. Reuse its timing
+  for the disabled label and hint, then verify adjacent labels keep their
+  colours and the original highlight returns when the action unlocks.
+
 - When a replica skips native movement, verify its local collision bucket
   after crossing a cell boundary. Test the actual attack from the guest.
   Injecting damage directly only tests the reaction to an existing hit.

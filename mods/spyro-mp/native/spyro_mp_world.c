@@ -57,7 +57,7 @@
  * frames each player sends what it has, and receivers merge it in, so the
  * host's save gets what a joiner earns elsewhere (addresses from cheat code
  * lists, see RAM_MAP.md):
- *   u8 'P', u8 0, u16 0, 32 x u32 gems of level n (0x8006AC04 + 4n),
+ *   u8 'P', u8 speedway victories, u16 0, 32 x u32 gems of level n (0x8006AC04 + 4n),
  *   32 bytes orbs of level n (bit flags, 0x80069FD0 + n),
  *   32 bytes talisman of level n (0x8006B264 + n),
  *   37 x u16 Moneybags paid flags (see merge_payments)
@@ -92,6 +92,7 @@
 
 #include <math.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -186,6 +187,14 @@ static int h_reward_player(void);
 #define W_SWIM_UNDERWATER 0x29u
 #define W_SWIM_PURCHASE 0x80064682u
 #define W_SUNNY       23u
+#define W_OCEAN       25u
+#define W_METRO       35u
+#define W_ICY         45u
+#define W_CANYON      55u
+
+static int speedway_level(unsigned level) {
+    return level == W_OCEAN || level == W_METRO || level == W_ICY || level == W_CANYON;
+}
 #define W_PLATE_TYPE  0xBCu        /* Sunny Beach pressure plate */
 #define W_MAX_PLATES  8
 #define W_PLATE_HOLD  8            /* plate AI +0x14 release delay while a remote player presses */
@@ -275,6 +284,7 @@ static uint8_t s_water_finished, s_water_applied;
 static uint8_t s_yeti_finished, s_yeti_playing;
 static unsigned s_yeti_remote_until;
 static void yeti_room_check(CPUState* cpu);
+static void speedway_result_label(CPUState* cpu);
 static struct {
     uint16_t mask;
     uint8_t started, rank, finisher;
@@ -323,6 +333,7 @@ static void h_update_actors(CPUState* cpu);
 
 int spyro_mp_world_init(openpete_mod_t* self) {
     s_self = self;
+    if (g_mp_api->override_addr(self, 0x8004D984u, speedway_result_label) != 0) return -1;
     if (g_mp_api->override_ovl(self, 9u, 0x8006F7A8u, h_update_actors) != 0) return -1;
     if (g_mp_api->override_addr(self, 0x8003873Cu, yeti_room_check) != 0) return -1;
     if (g_mp_api->override_addr(self, 0x8003A98Cu, on_talk_check) != 0) return -1;
@@ -1000,7 +1011,7 @@ void spyro_mp_world_anim_changed(uint32_t id, uint32_t and_mask, uint32_t or_bit
     if (s_anim_remote || !s_base || spyro_mp_net_my_slot() < 0 || psx_mod_read_word(W_STATE_ADDR) != 0 ||
         psx_mod_read_word(W_LEVEL_TICK) < W_ANIM_QUIET)
         return;
-    if (local_terrain_anim(id)) return;
+    if (speedway_level(s_level) || local_terrain_anim(id)) return;
     uint8_t m[10] = { 'A', (uint8_t)id };
     memcpy(m + 2, &s_level, 2);
     memcpy(m + 4, &s_base, 4);
@@ -1727,8 +1738,11 @@ static unsigned s_snap_n, s_snap_big;
 static uint64_t s_snap_sum;
 static int64_t s_snap_max;
 
+static unsigned speedway_victories(void);
+static void speedway_merge_victories(unsigned mask);
+
 static void send_progress(void) {
-    uint8_t msg[W_PROGRESS_LEN] = {'P'};
+    uint8_t msg[W_PROGRESS_LEN] = {'P', (uint8_t)speedway_victories()};
     for (int n = 0; n < W_LEVELS; ++n) {
         const uint32_t g = psx_mod_read_word(W_LEVEL_GEMS + 4u * (uint32_t)n);
         memcpy(msg + 4 + 4 * n, &g, 4);
@@ -3708,7 +3722,11 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         }
         return;
     }
-    if (len == W_PROGRESS_LEN && msg[0] == 'P') { merge_progress(msg); return; }
+    if (len == W_PROGRESS_LEN && msg[0] == 'P') {
+        merge_progress(msg);
+        speedway_merge_victories(msg[1]);
+        return;
+    }
     if (len == W_BITS_LEN && msg[0] == 'B') { merge_bits(msg); return; }
     if (len >= 8 && msg[0] == 'D') {
         uint16_t level; uint32_t base;
@@ -3956,6 +3974,8 @@ static void hurricos_tick(void) {
     }
 }
 
+#include "spyro_mp_speedway.h"
+
 static void world_vblank(CPUState* cpu) {
     static uint8_t buf[SPYRO_MP_MSG_MAX];
     ++s_frame;
@@ -3985,6 +4005,10 @@ static void world_vblank(CPUState* cpu) {
     }
     int from, len;
     const int demo = psx_mod_read_word(W_DEMO_ADDR) != 0;
+    if (!speedway_level(level) || level != s_level || my_slot < 0 || demo || state == 3 || base != s_base) {
+        course.attempt = 0;
+        speedway_wait(0);
+    }
     if (my_slot < 0 || demo || level != W_HURRICOS) s_diodes = s_sockets = s_fan_buttons = 0;
     if (my_slot < 0 || demo || (level && level != W_HURRICOS)) memset(&storm, 0, sizeof storm);
     if (level == W_HURRICOS && state == 3) storm.reload = 1;
@@ -3992,13 +4016,32 @@ static void world_vblank(CPUState* cpu) {
         /* Paused or talking in the same level: gems picked up meanwhile by
          * the others still count (only the counters are written). */
         const int same = my_slot >= 0 && !demo && level && s_base && base == s_base && level == s_level;
+        /* A racer at a pause or conversation is still in the attempt.
+         * Keep the last snapshot alive without running any actors here. */
+        if (same && (state == 4 || state == 1) && speedway_level(level) && course.attempt &&
+            !course.out && !course.orb && !psx_mod_read_byte(0x8006ABF8u) && s_frame % 15 == 0)
+            spyro_mp_net_send_msg(&course, sizeof course);
+        if (same && state == 2 && speedway_level(level) && course.attempt &&
+            !course.orb && course.hits != UINT32_MAX && !psx_mod_read_byte(0x8006ABF8u)) {
+            speedway_tick(my_slot, 1, 1);
+            return;
+        }
+        if (same && state == 2 && speedway_won()) {
+            /* Repeat the final echo for existing racers without accepting
+             * new attempts while the native menu waits for confirmation. */
+            if (s_frame % 15 == 0) {
+                spyro_mp_net_send_msg(&course, sizeof course);
+                send_progress();
+            }
+        } else if (state == 2) course.attempt = 0;
+        speedway_wait(0);
         if (s_base && s_level == W_SUNNY && level == s_level && base == s_base &&
             (!same || s_frame >= beach.until)) sunny_release_camera();
         if (!same) { s_base = 0; hockey_reset(); }
         while ((len = spyro_mp_net_recv_msg(buf, sizeof(buf), &from)) > 0)
-            if (same && (buf[0] == 'G' || buf[0] == 'H' || buf[0] == 'A' || buf[0] == 'J' || buf[0] == 'U' || buf[0] == 'V' || buf[0] == W_GLIMMER_MSG))
+            if (same && !speedway_level(level) && (buf[0] == 'G' || buf[0] == 'H' || buf[0] == 'A' || buf[0] == 'J' || buf[0] == 'U' || buf[0] == 'V' || buf[0] == W_GLIMMER_MSG))
                 apply(buf, len, from, 0, 0, 0);
-        if (same) {
+        if (same && !speedway_level(level)) {
             send_dyn_gems();
             glimmer_send_finished();
             /* The coach can offer the next match before dialogue ends. */
@@ -4048,6 +4091,12 @@ static void world_vblank(CPUState* cpu) {
     }
     if (level == W_HURRICOS) h_sample(&me, others, n_others);
     if (spyro_mp_take_command(line)) cheat_command(line, &me, others, n_others);
+    if (speedway_level(level)) {
+        speedway_tick(my_slot, n, 0);
+        if (n && s_frame % W_PROGRESS == 0) send_progress();
+        if (n && s_frame % W_BITS_EVERY == 30) send_bits();
+        return;
+    }
     while ((len = spyro_mp_net_recv_msg(buf, sizeof(buf), &from)) > 0) {
         ++s_stat_recv;
         apply(buf, len, from, &me, others, n_others);
@@ -4183,7 +4232,7 @@ static int world_command(const char* args, char* reply, int cap) {
 void spyro_mp_world_update_game(CPUState* cpu) {
     const uint32_t level = psx_mod_read_word(W_LEVEL_ADDR);
     const uint32_t tick = psx_mod_read_word(W_LEVEL_TICK);
-    if (!level || !tick || psx_mod_read_word(W_STATE_ADDR) != 0 ||
+    if (!level || speedway_level(level) || !tick || psx_mod_read_word(W_STATE_ADDR) != 0 ||
         psx_mod_read_word(W_DEMO_ADDR) || spyro_mp_net_my_slot() < 0) {
         g_mp_api->base(cpu);
         return;

@@ -810,10 +810,33 @@ static void draw_title_buttons(const ImGuiIO* io) {
     }
 }
 
+extern int spyro_mp_retry_hint(unsigned* grey);
+
+static void draw_retry_hint(const ImGuiIO* io) {
+    unsigned grey;
+    const int y = spyro_mp_retry_hint(&grey);
+    if (!y) return;
+    const char* text = "Waiting for teammates";
+    const float h = io->DisplaySize.y;
+    /* The 512-wide picture retains its full width when cropped to 216 rows. */
+    const float width = h * (4.f / 3.f) * (240.f / 216.f);
+    const float x = io->DisplaySize.x * .5f + (176.f - 256.f) * width / 512.f;
+    ImGui_PushFontFloat(body_font(), h * .031f);
+    const ImVec2 size = ImGui_CalcTextSize(text);
+    /* Skip the 12 cropped rows, then leave 11 rows below the label centre. */
+    const ImVec2 pos = {roundf(x - size.x * .5f), roundf((y - 12.f + 11.f) * h / 216.f)};
+    const float shadow = fmaxf(1.f, roundf(h / 540.f));
+    ImDrawList* dl = ImGui_GetBackgroundDrawList();
+    ImDrawList_AddText(dl, (ImVec2){pos.x + shadow, pos.y + shadow}, IM_COL32(29, 13, 43, 255), text);
+    ImDrawList_AddText(dl, pos, IM_COL32(grey, grey, grey, 255), text);
+    ImGui_PopFont();
+}
+
 static void ui_draw(const openpete_mod_ui_t* ui) {
     ImGuiIO* io = ImGui_GetIO();
     const float unit = io->DisplaySize.y / 18.0f;   /* one text line */
     draw_title_buttons(io);
+    draw_retry_hint(io);
     draw_effects(io->DisplaySize.x, io->DisplaySize.y);
     draw_roster(io->DisplaySize.x, io->DisplaySize.y, unit);
     draw_chat(ui, io->DisplaySize.x, io->DisplaySize.y, unit);

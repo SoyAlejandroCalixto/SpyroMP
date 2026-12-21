@@ -161,6 +161,9 @@ static int h_reward_player(void);
 #define W_HUNTER_MANTA 0xACu
 #define W_MANTA_HUNTER 0x14Eu
 #define W_MANTA_TARGET 0x152u
+#define W_AQUARIA_BARRIER 0x1C2u
+#define W_AQUARIA_KING 0xA4u
+#define W_AQUARIA_SEAHORSE 0xA1u
 #define W_MOVE_VOLUME 0x8003C310u
 #define W_ENABLE_VOLUME 0x800238DCu
 #define W_VOLUME_GROUPS 0x800670D4u
@@ -172,6 +175,7 @@ static int h_reward_player(void);
 #define W_AQUARIA_THIRD_FILL 11u
 #define W_AQUARIA_FINAL_FLOOD 4u
 #define W_AQUARIA_FLOOD_CEILING 32768
+#define W_AQUARIA_DOCK_SURFACE 14336
 #define W_AQUARIA_SWITCH_MASK 0x07u
 #define W_LEVEL_EVENT_BYTES 8
 #define W_GROUND_PROBE 0x8003EE84u
@@ -185,6 +189,7 @@ static int h_reward_player(void);
 #define W_WATER_ROOM_MARGIN 0x400
 #define W_SET_ACTION 0x800351D8u
 #define W_SWIM_UNDERWATER 0x29u
+#define W_FALL_ACTION 6u
 #define W_SWIM_PURCHASE 0x80064682u
 #define W_SUNNY       23u
 #define W_OCEAN       25u
@@ -202,6 +207,8 @@ static int speedway_level(unsigned level) {
 #define W_PLATE_REFRESH 6
 #define W_SHOT_TYPE   0x1E3u       /* superflame shot, spawned by 0x80030758 */
 #define W_SHOT_LEN    32
+#define W_BUBBLE_TYPE 0x1F8u
+#define W_BUBBLE_LEN  44
 #define W_SPYRO_GROUND 0x8006A134u /* g_Spyro + 0x144: moby the local Spyro stands on */
 #define W_SPYRO_ADDR  0x80069FF0u  /* Spyro x,y,z (s32) */
 #define W_MOBYS_PTR   0x80066F14u  /* pointer to the level's moby array */
@@ -456,6 +463,10 @@ static void scan(uint32_t base, uint16_t level) {
              psx_mod_read_word(p + 0x28) == W_MOUTH &&
              psx_mod_read_word(p + 0x10) == s_puzzle.jump_slot && s_puzzle.jump_slot)))
             len = W_FISH_AI;
+        /* Tower markers have no allocation. Their pointers alias the next
+         * ring, manta or guide. A marker update must not reset a local ride. */
+        if (level == W_AQUARIA && i + 1 < s_count && p == psx_mod_read_word(m + W_MOBY))
+            len = 0;
         s_ai_len[i] = (uint16_t)(len & ~3u);
         s_ai_ptr[i] = p;
         const uint32_t type = moby_type(m);
@@ -612,7 +623,10 @@ static int local_script_actor(int i, uint32_t type) {
     }
     if (s_level == W_COLOSSUS) return type == W_YETI_TYPE || type == W_HOCKEY_PUCK ||
         type == W_STATUE_TYPE || type == W_PROFESSOR_TYPE || i == W_STATUE_GHOST;
-    return s_level == W_AQUARIA && (type == W_WATER_SWITCH || type == W_SUBMARINE ||
+    /* Each barrier owns locally spawned beams. Native cleanup follows
+     * those pointers when the shared child disappears. */
+    return s_level == W_AQUARIA && (type == W_AQUARIA_BARRIER || type == W_AQUARIA_KING ||
+        type == W_WATER_SWITCH || type == W_SUBMARINE ||
         type == W_SUBMARINE_MONEYBAGS || type == W_HUNTER_MANTA || type == W_MANTA_HUNTER ||
         type == W_MANTA_TARGET);
 }
@@ -1357,6 +1371,36 @@ static void restore_water_animation(CPUState* cpu, unsigned id, unsigned frame) 
     g_mp_api->call(cpu, W_ANIM_FN);
 }
 
+/* A remote rescue can arrive after this tower left the update radius.
+ * Mirror the cleanup at 0x8007D810 using only our own effects and sound. */
+static void aquaria_barrier(CPUState* cpu, uint32_t m, uint32_t ai) {
+    if (gone_byte(m) || !in_ram(ai) || !in_ram(ai + 0x33)) return;
+    const unsigned child = psx_mod_read_word(ai + 0x30);
+    if (child >= (unsigned)s_count || !despawned_i(child)) return;
+    const CPUState saved = *cpu;
+    const uint32_t sound = psx_mod_read_word(ai + 0x24);
+    if (sound != UINT32_MAX) {
+        cpu->a0 = m;
+        cpu->a1 = sound;
+        g_mp_api->call(cpu, 0x80050B74u);
+        if (cpu->v0) {
+            cpu->a0 = sound;
+            g_mp_api->call(cpu, 0x80050A40u);
+        }
+        psx_mod_write_word(ai + 0x24, UINT32_MAX);
+    }
+    for (unsigned off = 4; off <= 0x18; off += 4) {
+        const uint32_t beam = psx_mod_read_word(ai + off);
+        if (beam >= s_base + s_count * W_MOBY && in_ram(beam + W_MOBY - 1) &&
+            (beam - s_base) % W_MOBY == 0 && !gone_byte(beam) &&
+            moby_type(beam) == (off == 0x18 ? 0x1D7 : 0x1C1))
+            despawn_spawned(beam);
+        psx_mod_write_word(ai + off, 0);
+    }
+    despawn_spawned(m);
+    *cpu = saved;
+}
+
 /* Rebuild the native switch pose, terrain playback and collision volumes
  * from the same completed mask, including after a local level reload. */
 static uint8_t sync_water_progress(CPUState* cpu) {
@@ -1371,6 +1415,10 @@ static uint8_t sync_water_progress(CPUState* cpu) {
     int busy = 0;
     for (int i = 0; i < s_count; ++i) {
         const uint32_t m = s_base + (uint32_t)i * W_MOBY;
+        if (moby_type(m) == W_AQUARIA_BARRIER) {
+            aquaria_barrier(cpu, m, s_ai_ptr[i]);
+            continue;
+        }
         if (moby_type(m) != W_WATER_SWITCH) continue;
         const uint32_t ai = s_ai_ptr[i];
         if (!in_ram(ai) || !in_ram(ai + 0x27)) continue;
@@ -1411,9 +1459,20 @@ static uint8_t sync_water_progress(CPUState* cpu) {
             psx_mod_write_byte(m + 0x3E, 0);
             psx_mod_write_byte(m + 0x3F, 0);
             psx_mod_write_byte(m + 0x40, 0);
+            psx_mod_write_byte(m + 0x42, 1);  /* native pressed pose */
             psx_mod_write_byte(m + 0x48, 2);
             psx_mod_write_byte(m + 0x49, 3);
             psx_mod_write_byte(m + 0x4A, 0);
+        }
+        /* Talking before the last fill consumes the automatic greeting.
+         * Offer the new conversation once, even to the button activator. */
+        if ((dirty & W_AQUARIA_FINAL_FLOOD) && s_count > 225 &&
+            !psx_mod_read_byte(W_TALISMANS + 5)) {
+            const uint32_t npc = s_base + 225 * W_MOBY;
+            const uint32_t ai = psx_mod_read_word(npc);
+            if (moby_type(npc) == W_AQUARIA_SEAHORSE && in_ram(ai) && in_ram(ai + 5) &&
+                psx_mod_read_byte(ai + 5) == 0xFF)
+                psx_mod_write_byte(ai + 5, 1);
         }
         *cpu = original;
         s_water_applied |= dirty;
@@ -1490,18 +1549,32 @@ static int32_t aquaria_water_plane(void) {
     return 0;
 }
 
+/* Both pools beside Moneybags retain their native surface at Z 14336
+ * after switch 205. The raised dock between them stays dry. */
+static int aquaria_submarine_dock(const Player* me) {
+    return me->x >= 60000 && me->x <= 82000 && me->y <= 27000;
+}
+
 /* A remote fill can leave Spyro well below the surface. Start a dive in
  * place once, then let the usual swimming controls handle surfacing. The
  * final flood has no lower surface and also covers the return window. */
 static void sync_underwater(CPUState* cpu, const Player* me, uint8_t remote_fills) {
-    if (s_level != W_AQUARIA || !rd16(W_SWIM_PURCHASE) || me->z < 0 ||
-        psx_mod_read_word(W_SPYRO_ADDR + 0x58) > 1) return;
-    const int submerged = s_water_applied & W_AQUARIA_FINAL_FLOOD
-        ? me->z < W_AQUARIA_FLOOD_CEILING
-        : remote_fills && aquaria_water_plane() > me->z + 0x400;
-    if (!submerged) return;
+    if (s_level != W_AQUARIA || !rd16(W_SWIM_PURCHASE) || me->z < 0) return;
+    const int flooded = s_water_applied & W_AQUARIA_FINAL_FLOOD;
+    if (flooded && me->z >= W_AQUARIA_FLOOD_CEILING) return;
+    unsigned action = W_SWIM_UNDERWATER;
+    if (flooded && aquaria_submarine_dock(me)) {
+        /* A dive carried in from a fully flooded room has no surface
+         * plane. Above probe range it otherwise persists in midair. */
+        if (me->z <= W_AQUARIA_DOCK_SURFACE + 0x264 ||
+            rd(W_SPYRO_ADDR + 0x50) != W_SWIM_UNDERWATER) return;
+        action = W_FALL_ACTION;
+    } else {
+        if (psx_mod_read_word(W_SPYRO_ADDR + 0x58) > 1) return;
+        if (!flooded && (!remote_fills || aquaria_water_plane() <= me->z + 0x400)) return;
+    }
     const CPUState original = *cpu;
-    cpu->a0 = W_SWIM_UNDERWATER;
+    cpu->a0 = action;
     g_mp_api->call(cpu, W_SET_ACTION);
     *cpu = original;
 }
@@ -1575,6 +1648,38 @@ static void send_level_events(void) {
  * decides proximity, facing, eligibility and which dialogue to start. */
 static void on_talk_check(CPUState* cpu) {
     const uint32_t npc = cpu->a0;
+    /* The final seahorse leaves its waiting dialogue only while switch
+     * 205 is moving (0x80078F44). Remote fills skip straight to state 2.
+     * Mirror the idle transition at 0x8007CF98 and let the next update
+     * run the normal talisman conversation and local eligibility check. */
+    if (s_level == W_AQUARIA && cpu->ra == 0x80078F58u && s_base && s_count > 225 &&
+        npc == s_base + 225 * W_MOBY && moby_type(npc) == W_AQUARIA_SEAHORSE &&
+        psx_mod_read_byte(npc + 0x48) == 3 && psx_mod_read_byte(s_base + 205 * W_MOBY + 0x48) == 2) {
+        psx_mod_write_byte(npc + 0x48, 0);
+        const uint8_t anim = psx_mod_read_byte(npc + 0x3D);
+        if (anim) {
+            psx_mod_write_byte(npc + 0x40, 0x72);
+            psx_mod_write_byte(npc + 0x3C, anim);
+            psx_mod_write_byte(npc + 0x3E, psx_mod_read_byte(npc + 0x3F));
+            psx_mod_write_byte(npc + 0x3D, 0);
+            psx_mod_write_byte(npc + 0x3F, 0);
+        }
+        cpu->v0 = 0;
+        return;
+    }
+    /* Only advance an idle Hunter. A local ride and its reward dialogue
+     * must finish on their own before a remote win changes the invitation. */
+    if (s_level == W_AQUARIA && s_base && s_count > 215 && npc == s_base + 215 * W_MOBY &&
+        moby_type(npc) == W_MANTA_HUNTER && !psx_mod_read_byte(npc + 0x48) &&
+        !psx_mod_read_byte(s_base + 213 * W_MOBY + 0x48)) {
+        const uint32_t hunter = psx_mod_read_word(npc);
+        const unsigned flags = psx_mod_read_byte(W_LEVEL_ORBS + 5);
+        const unsigned round = flags & 4 ? 2 : flags & 2 ? 1 : 0;
+        if (in_ram(hunter) && in_ram(hunter + 0x49) && psx_mod_read_byte(hunter + 0x49) < round) {
+            psx_mod_write_byte(hunter + 0x49, round);
+            psx_mod_write_byte(hunter + 2, round == 2 ? 9 : 10);
+        }
+    }
     if (s_level == W_HURRICOS && s_base && npc == s_base + 42 * W_MOBY &&
         psx_mod_read_byte(npc + 0x49) && !h_reward_player() && !(psx_mod_read_byte(W_LEVEL_ORBS + 4) & 2)) {
         cpu->v0 = 0;
@@ -1917,6 +2022,9 @@ static void send_owned(const Player* me, const Player* others, int n_others) {
         if (s_level == 12 && type == W_IDOL_FISH) {
             if (!idol_send_fish(i, psx_mod_read_byte(m + 0x48), me->slot)) continue;
         } else if (!we_own(me, others, n_others, x, y, z)) continue;
+        /* Share rescues via despawns only. Intermediate phases start a
+         * camera, queue King Flippy and release the local controls. */
+        if (s_level == W_AQUARIA && type == W_AQUARIA_SEAHORSE) continue;
         const int ai = gone ? 0 : s_ai_len[i];
         const uint32_t h = hash_object(m, ai);
         if (h == s_sent_hash[i] && (moby_type(m) == 1 || ++s_sent_age[i] < W_RESEND)) continue;
@@ -3238,23 +3346,27 @@ static void shot_tick(int n_others) {
         const uint32_t m = s_base + (uint32_t)i * W_MOBY;
         if (!in_ram(m + 0x57) || psx_mod_read_byte(m + 0x48) == 0xFF) break;
         const uint32_t ai = psx_mod_read_word(m);
-        if (moby_type(m) != W_SHOT_TYPE || psx_mod_read_byte(m + 0x48) >= 0x80 ||
+        const int bubble = s_level == W_AQUARIA && moby_type(m) == W_BUBBLE_TYPE;
+        if ((!bubble && moby_type(m) != W_SHOT_TYPE) || psx_mod_read_byte(m + 0x48) >= 0x80 ||
             psx_mod_read_byte(m + 0x3A) != 0xFF || !in_ram(ai) ||
-            (!psx_mod_read_word(ai) && !(psx_mod_read_word(ai + 4) & 0xFFFF))) {
+            (bubble ? (!in_ram(ai + 19) || psx_mod_read_byte(m + 0x48) != 0)
+                    : (!psx_mod_read_word(ai) && !(psx_mod_read_word(ai + 4) & 0xFFFF)))) {
             s_shot_seen[i] = 0;
             continue;
         }
         if (s_shot_seen[i]) continue;
         s_shot_seen[i] = 1;
         if (!n_others || psx_mod_read_byte(m + 0x48) != 0) continue;   /* already exploding */
-        uint8_t msg[W_SHOT_LEN] = { 'F' };
+        uint8_t msg[W_BUBBLE_LEN] = { 'F' };
         int len = 2;
         put16(msg, &len, s_level);
         put32(msg, &len, s_base);
         for (uint32_t off = 0x0C; off < 0x18; off += 4) put32(msg, &len, psx_mod_read_word(m + off));
         put32(msg, &len, psx_mod_read_word(m + 0x44));
-        put32(msg, &len, psx_mod_read_word(ai));
-        put32(msg, &len, psx_mod_read_word(ai + 4));
+        /* Aquaria uses three words of velocity, a lifetime and spiral
+         * phase, then the rotation used to rebuild velocity each frame. */
+        for (int off = 0; off < (bubble ? 20 : 8); off += 4)
+            put32(msg, &len, psx_mod_read_word(ai + off));
         if (spyro_mp_net_send_msg(msg, len)) ++s_shot_sent;
     }
 }
@@ -3264,28 +3376,36 @@ static void shot_tick(int n_others) {
  * line from itself to the local Spyro and explodes when blocked, so do that
  * update's trail setup here and mark it done (+0x49). The trail record and
  * sound handle stay local. */
-static void shot_receive(const uint8_t* msg) {
+static void shot_receive(const uint8_t* msg, int bubble) {
+    const unsigned type = bubble ? W_BUBBLE_TYPE : W_SHOT_TYPE;
     const uint32_t fn = psx_mod_read_word(W_SPAWN_FN_PTR);
     const uint32_t slot = psx_mod_read_word(W_SPAWN_NEXT), limit = psx_mod_read_word(W_SPAWN_LIMIT);
     if (!s_cpu || !in_ram(fn) || !in_ram(slot) || !in_ram(limit) ||
         slot < psx_mod_read_word(W_ARRAY_END) || slot >= limit - W_MOBY) return;
     CPUState* c = s_cpu;
     const uint32_t a0 = c->a0, a1 = c->a1, a2 = c->a2, a3 = c->a3, v0 = c->v0, v1 = c->v1;
-    c->a0 = W_SHOT_TYPE;
+    c->a0 = type;
     c->a1 = 0;
     g_mp_api->call(c, fn);
     const uint32_t m = c->v0;
     c->a0 = a0; c->a1 = a1; c->a2 = a2; c->a3 = a3; c->v0 = v0; c->v1 = v1;
-    if (!in_ram(m) || m < s_base || (m - s_base) % W_MOBY || moby_type(m) != W_SHOT_TYPE) return;
+    if (!in_ram(m) || m < s_base || (m - s_base) % W_MOBY || moby_type(m) != type) return;
     const uint32_t ai = psx_mod_read_word(m);
-    if (!in_ram(ai)) return;
+    if (!in_ram(ai) || !in_ram(ai + (bubble ? 19 : 11))) return;
     const uint32_t index = (m - s_base) / W_MOBY;
     if (index < W_MAX_MOBYS) s_shot_seen[index] = 2;
     uint32_t w;
     for (int k = 0; k < 3; ++k) { memcpy(&w, msg + 8 + 4 * k, 4); psx_mod_write_word(m + 0x0C + 4u * (uint32_t)k, w); }
     memcpy(&w, msg + 20, 4); psx_mod_write_word(m + 0x44, w);
-    memcpy(&w, msg + 24, 4); psx_mod_write_word(ai, w);
-    memcpy(&w, msg + 28, 4); psx_mod_write_word(ai + 4, w);
+    for (int off = 0; off < (bubble ? 20 : 8); off += 4) {
+        memcpy(&w, msg + 24 + off, 4);
+        psx_mod_write_word(ai + off, w);
+    }
+    if (bubble) {
+        /* No trail pointer or local line-of-sight test on a bubble. */
+        ++s_shot_recv;
+        return;
+    }
     const uint32_t trail = psx_mod_read_word(ai + 8);
     if (in_ram(trail) && in_ram(trail + 0x0F)) {
         wr16(trail, 1);
@@ -3619,13 +3739,14 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         sunny_receive(msg, len, from);
         return;
     }
-    if ((len == 8 && msg[0] == 'X') || (len == W_SHOT_LEN && msg[0] == 'F')) {
+    const int bubble = len == W_BUBBLE_LEN && s_level == W_AQUARIA;
+    if ((len == 8 && msg[0] == 'X') || ((len == W_SHOT_LEN || bubble) && msg[0] == 'F')) {
         uint16_t level;
         uint32_t base;
         memcpy(&level, msg + 2, 2);
         memcpy(&base, msg + 4, 4);
         if (level != s_level || base != s_base) return;
-        if (msg[0] == 'F') shot_receive(msg);
+        if (msg[0] == 'F') shot_receive(msg, bubble);
         else if (from >= 0 && from < SPYRO_MP_MAX_PLAYERS) {
             s_plate_from[from] = msg[1];
             s_plate_until[from] = s_frame + W_PLATE_EXPIRE;
@@ -3771,6 +3892,7 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         const uint32_t m = s_base + (uint32_t)idx * W_MOBY;
         const uint32_t type = moby_type(m);
         if (local_script_actor(idx, type)) continue;
+        if (level == W_AQUARIA && type == W_AQUARIA_SEAHORSE) continue;
         if (level == 12 && type == W_IDOL_FISH && (gone || ai != W_FISH_AI)) continue;
         if (gone_byte(m) || src[0x48] >= 0xFDu) continue;   /* 'D' does those */
         if ((uint32_t)(src[0x36] | src[0x37] << 8) != type) continue;   /* not the same object */
@@ -4047,6 +4169,7 @@ static void world_vblank(CPUState* cpu) {
             /* The coach can offer the next match before dialogue ends. */
             if (state == 1 && s_frame % 15 == 0 &&
                 ((level == W_HURRICOS && h_awarded()) ||
+                 (level == W_AQUARIA && (psx_mod_read_byte(W_LEVEL_ORBS + 5) & 7)) ||
                  (level == W_COLOSSUS && (psx_mod_read_byte(W_LEVEL_ORBS + 3) & 7)) ||
                  (level == W_SUNNY && (psx_mod_read_byte(W_LEVEL_ORBS + 6) & 7))))
                 send_progress();

@@ -8,6 +8,10 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 
 ## Multiplayer design
 
+- For shared water changes, probe nearby dry platforms and pools after
+  the last fill. Test entry both on foot and already diving with no
+  surface plane. Blocking a new dive can leave an existing one active.
+
 - For timed courses, check each set of removed targets against the native
   score. Switching modes can remove every unused target of the same type.
   Test remote hits beyond the local actor update radius.
@@ -78,11 +82,18 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - For desyncs, compare the same actor on both clients. Check AI allocation
   boundaries, local pointers and shared data before copying memory. The last
   fixed actor can have a zero inferred AI size despite needing motion data.
+  Check adjacent actors with identical AI pointers. A marker with no storage
+  can otherwise overwrite a local controller through an unrelated update.
+  When a controller spawns linked effects, share the triggering event and
+  let each client allocate and remove its own children. Test overlapping
+  removals and an observer outside the activation radius.
 - For carried objects, check which states read the local player or camera.
   Share the resulting launch vector and keep aim targets and sound handles local.
 - For one-way doors, check whether starting the animation again closes it.
   Share completion so duplicate messages and late joins preserve progress.
   Check mesh and collision tracks separately, since their end frames can differ.
+- When restoring a completed switch, check linked NPCs that wait for the
+  moving state. Test their dialogue both before and after a remote press.
 - For one-time objectives with several actors, merge completed actor IDs and
   derive the count. Sample local hits before applying remote updates so a
   replay cannot claim the last hit. Test concurrent and duplicate hits.

@@ -221,6 +221,7 @@ void spyro_mp_interaction_tick(openpete_mod_t* self, SpyroMpSnapshot* me, CPUSta
         if (g_mp_api->config_bool(self, "developer.speed", 0)) me->cheats |= MP_SPEED;
         if (g_mp_api->config_bool(self, "developer.teleport", 0)) me->cheats |= MP_TELEPORT;
         if (g_mp_api->config_bool(self, "developer.free_flight", 0)) me->cheats |= MP_FLIGHT;
+        if (g_mp_api->config_bool(self, "developer.complete_cmd", 0)) me->cheats |= MP_COMPLETE;
     }
     const uint16_t level = me->game_state == 0 ? me->level : 0;
     if (slot != s_slot || level != s_level) {

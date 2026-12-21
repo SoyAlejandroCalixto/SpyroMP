@@ -8,6 +8,25 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 
 ## Multiplayer design
 
+- When a platform launches the local player, keep the trigger, linked
+  actors, countdown and terrain playback local. Share unlock progress.
+  Rearm after the impulse fires and check for a second lock before takeoff.
+- For actor-built platforms, compare the spawned collision actor with
+  its parent on both clients. Test landing and jumping. Equal parent
+  coordinates can hide a missing or sunken collision surface.
+- When a setup child can respawn in another slot, exclude its initial
+  instance from replicated despawns too. Test a stale owner link after
+  an unrelated actor reuses the slot.
+- For automatic conversations, check whether the actor locks the player
+  during the lead-in animation. Keep the request local before that lock.
+  Test the last enemy dying on either side of the final rescue.
+
+- For respawning targets, distinguish a native revival from an idle actor
+  created by a checkpoint reload. Compare the same target IDs after one
+  client dies. When all players leave a moving platform, verify that its
+  builders reach the final positions on both clients. Matching snapshots
+  can still leave both copies paused halfway through the animation.
+
 - For bosses, check which AI fields own temporary actors, trail buffers
   and sound handles. Keep these local even when the fixed boss has the
   same address on both clients. Test a reload while another player fights

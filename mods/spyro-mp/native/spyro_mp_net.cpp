@@ -1179,7 +1179,9 @@ extern "C" int spyro_mp_net_chat_send(const char* line) {
     const size_t len = std::strlen(line);
     if (!valid_chat(line, len)) return 0;
     std::lock_guard<std::mutex> lk(g_mu);
-    if ((!std::strncmp(line, "/tp", 3) && (!line[3] || line[3] == ' ')) ||
+    if (!std::strcmp(line, "/complete") || !std::strcmp(line, "/allgems") ||
+        !std::strcmp(line, "/allorbs") ||
+        (!std::strncmp(line, "/tp", 3) && (!line[3] || line[3] == ' ')) ||
         (!std::strncmp(line, "/speed", 6) && (!line[6] || line[6] == ' ')) ||
         (!std::strncmp(line, "/ff", 3) && (!line[3] || line[3] == ' '))) {
         if (g_my_slot < 0 || g_command[0] || len >= sizeof g_command) return 0;

@@ -931,16 +931,17 @@ static void ct_tick(void) {
  * Development and odd-job rows, kept off the main list: the free camera,
  * the save-state keys (off unless turned on here: with the online mod they
  * also allow rewind, which can desync a session) and the dev overlay. */
-enum { AD_FREECAM, AD_STATES, AD_COMPLETE_GAME, AD_SPEED, AD_TP, AD_FLIGHT, AD_BACK, AD_COUNT };
-static const char* const AD_LABEL[AD_COUNT] = { "FREECAM", "SAVE STATES", "100% SAVE", "/SPEED", "/TP", "FREE FLIGHT", "BACK" };
+enum { AD_FREECAM, AD_STATES, AD_COMPLETE_GAME, AD_SPEED, AD_TP, AD_FLIGHT, AD_COMPLETE_CMD, AD_BACK, AD_COUNT };
+static const char* const AD_LABEL[AD_COUNT] = { "FREECAM", "SAVE STATES", "100% SAVE", "/SPEED", "/TP", "FREE FLIGHT", "COMPLETE CMD", "BACK" };
 static const char* const AD_HINT[AD_COUNT] = {
     "FLY THE CAMERA FREELY", "KEYS 1 SAVE, 2 LOAD, 3 SLOT. FOR TESTING",
     "NEW GAMES START COMPLETE IN OFF OR HOST MODE",
     "HOST ENABLES /SPEED FOR EVERYONE",
-    "HOST ENABLES /TP FOR EVERYONE", "HOST ENABLES /FF FREE FLIGHT FOR EVERYONE", "BACK TO SETTINGS",
+    "HOST ENABLES /TP FOR EVERYONE", "HOST ENABLES /FF FREE FLIGHT FOR EVERYONE",
+    "HOST ENABLES /COMPLETE /ALLGEMS /ALLORBS", "BACK TO SETTINGS",
 };
 static const char* const ad_keys[] = {
-    "developer.complete_new_game", "developer.speed", "developer.teleport", "developer.free_flight"
+    "developer.complete_new_game", "developer.speed", "developer.teleport", "developer.free_flight", "developer.complete_cmd"
 };
 static int ad_rows[AD_COUNT], ad_end;
 
@@ -975,7 +976,7 @@ static const char* ad_value(int row) {
     switch (ad_row(row)) {
     case AD_FREECAM: return on_off(s_freecam_idx);
     case AD_STATES:  return on_off(openpete_dev_state_keys_enabled());
-    case AD_COMPLETE_GAME: case AD_SPEED: case AD_TP: case AD_FLIGHT: return on_off(ad_enabled(row));
+    case AD_COMPLETE_GAME: case AD_SPEED: case AD_TP: case AD_FLIGHT: case AD_COMPLETE_CMD: return on_off(ad_enabled(row));
     default:         return "";
     }
 }
@@ -991,7 +992,7 @@ static void ad_adjust(int step) {
         openpete_dev_state_keys_set(!openpete_dev_state_keys_enabled());   /* host-control: exempt: session dev switch */
         openpete_osd_notify("host", "menu.states", 0, "SAVE STATES: %s", on_off(openpete_dev_state_keys_enabled()));
         break;
-    case AD_COMPLETE_GAME: case AD_SPEED: case AD_TP: case AD_FLIGHT: {
+    case AD_COMPLETE_GAME: case AD_SPEED: case AD_TP: case AD_FLIGHT: case AD_COMPLETE_CMD: {
         const openpete_mods_cfg_edit_t edit = {
             .key = ad_keys[s_cursor - AD_COMPLETE_GAME], .type = 'b', .ival = !ad_enabled(s_cursor),
         };

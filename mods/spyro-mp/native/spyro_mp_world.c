@@ -219,6 +219,7 @@ static int speedway_level(unsigned level) {
 #define W_MOUTH       224
 #define W_FOREMAN     267
 #define W_MAX_MOBYS   512
+#define W_GLACIER 32
 #define W_AI_MAX      256          /* bytes of AI block sent at most */
 #define W_SYNC_DIST   16000        /* we send only objects this close to us */
 #define W_EVERY       6            /* frames between sends (60 Hz / 6 = 10 Hz) */
@@ -227,6 +228,7 @@ static int speedway_level(unsigned level) {
 #define W_PROGRESS    60           /* frames between progress messages (1 s) */
 #define W_LEVELS      32
 #define W_LEVEL_INDEX 0x80066F54u  /* n of the current level */
+#define W_LEVEL_IDS   0x80064994u
 #define W_LEVEL_GEMS  0x8006AC04u  /* + 4n: gems of level n */
 #define W_TOTAL_GEMS  0x800670CCu
 #define W_GEM_VALUES  0x80064428u  /* 1, 2, 5, 10, 25 by colour */
@@ -584,9 +586,20 @@ static int tracked(int i) {
 
 static uint32_t moby_type(uint32_t moby) { return psx_mod_read_word(moby + 0x34) >> 16; }   /* u16 at +0x36 */
 
+static unsigned glacier_builder_bit(int i) {
+    return i == 0 ? 1u : i == 11 ? 2u : i == 12 ? 4u : 0u;
+}
+
 /* These scripts drive local camera or player state. Their shared effects
  * travel through the level event or purchase summaries. */
 static int local_script_actor(int i, uint32_t type) {
+    /* Initial ice shells are setup mobys, but a refreeze reuses arbitrary
+     * slots. Never apply a peer's shell update or despawn by slot. */
+    if (s_level == W_GLACIER && i >= s_count && (type == 0x4B || type == 0xA2)) return 1;
+    if (s_level == W_GLACIER && ((type == 0x61 && glacier_builder_bit(i)) ||
+                                 (type == 0x99 && i == 33))) return 1;
+    /* Tik and Tok own local talk queues, camera paths and HUD state. */
+    if (s_level == W_GLACIER && type == 0xC6 && (i == 64 || i == 65)) return 1;
     /* A button's +49 drives the camera and Spyro lock. The fan and its
      * blades also use local sound handles, platform contacts and links. */
     if (s_level == W_HURRICOS && (type == 123 || type == 77 || type == 70)) return 1;
@@ -1067,6 +1080,7 @@ int spyro_mp_world_gate_started(uint32_t id) {
 }
 
 static int local_terrain_anim(uint32_t id) {
+    if (s_level == W_GLACIER && id == 5) return 1; /* Catapult */
     /* Each native diode runs phase 3 once, including collision playback. */
     if (s_level == W_HURRICOS && (id < 6 || (id >= 11 && id <= 13) || (id >= 17 && id <= 22))) return 1;
     if (s_level == 12 && (id < 5 || id == 8)) return 1;
@@ -1199,9 +1213,18 @@ static void on_water_probe(CPUState* cpu) {
     }
 }
 
+#include "spyro_mp_glacier.h"
+
 /* At the controller's distance check, all six dancer states are available.
  * Count each once, even when a remote snapshot replays a regeneration. */
 static void idol_controller(CPUState* cpu) {
+    /* Tok tests the leopard's distance, not the local player's. Only the
+     * escort should start the native camera and the following dialogue. */
+    if (cpu->ra == 0x8007E62Cu && glacier_active() && ice.remote_escort &&
+        cpu->a0 == s_base + 65 * W_MOBY + 12 && cpu->a1 == s_base + 34 * W_MOBY + 12) {
+        cpu->v0 = 7000;
+        return;
+    }
     if (cpu->ra == 0x8007E2B8u && s_base && s_level == 12 &&
         psx_mod_read_word(W_LEVEL_ADDR) == 12 && in_ram(cpu->s1)) {
         unsigned mask = 0, broken = 0, settled = 0, found = 0;
@@ -1398,6 +1421,12 @@ static int idol_relocation(CPUState* cpu) {
 }
 
 static void on_aquaria_swim_entry(CPUState* cpu) {
+    if (cpu->ra == 0x8007E364u && glacier_active() && !glacier_reward_player()) {
+        /* Tik queued the conversation before calling the native zap. */
+        uint32_t ai = psx_mod_read_word(s_base + 64 * W_MOBY);
+        if (in_ram(ai)) psx_mod_write_byte(ai + 5, 0);
+        return;
+    }
     if (s_base && s_level == W_HURRICOS && cpu->ra == 0x8007A2F8u &&
         psx_mod_read_word(W_LEVEL_ADDR) == W_HURRICOS && !h_reward_player()) return;
     if (s_base && s_level == 12 && psx_mod_read_word(W_LEVEL_ADDR) == 12) {
@@ -1719,6 +1748,14 @@ static void send_level_events(void) {
  * decides proximity, facing, eligibility and which dialogue to start. */
 static void on_talk_check(CPUState* cpu) {
     const uint32_t npc = cpu->a0;
+    if (cpu->ra == 0x8007B3B4u && glacier_active() && npc >= s_base &&
+        npc < s_base + 31 * W_MOBY && !((npc - s_base) % W_MOBY)) {
+        int group = glacier_group((npc - s_base) / W_MOBY);
+        if (group >= 0 && (glacier_speaking(group) || glacier_finished(group))) {
+            cpu->v0 = 0;
+            return;
+        }
+    }
     /* The final seahorse leaves its waiting dialogue only while switch
      * 205 is moving (0x80078F44). Remote fills skip straight to state 2.
      * Mirror the idle transition at 0x8007CF98 and let the next update
@@ -1791,6 +1828,11 @@ int spyro_mp_world_refuse_dialog(uint32_t moby) {
     if (!s_base || moby < s_base || (moby - s_base) % W_MOBY) return 0;
     const int i = (int)((moby - s_base) / W_MOBY);
     if (i >= s_setup) return 0;
+    /* Builder states 20/21 and the automatic request bit are local.
+     * The native thaw or successful proximity check owns this request,
+     * even if another player last moved the builder. */
+    if (glacier_active() && glacier_group(i) >= 0 && moby_type(moby) == 0x61 &&
+        psx_mod_read_byte(moby + 0x48) == 20) return 0;
     if (s_level == 12 && moby_type(moby) == 0x232 && getenv("SPYRO_MP_IDOL_LOG"))
         g_mp_api->log(s_self, OP_MOD_LOG_INFO, "idol reward dialogue npc=%d local=%d finisher=%d remote_tick=%u",
                       i, s_local_actor[i], s_local_finish, s_applied_at[i]);
@@ -1972,6 +2014,13 @@ static void send_bits(void) {
     if (spyro_mp_net_send_msg(msg, sizeof(msg))) ++s_bits_sent;
 }
 
+static int collect_saved_gem(int key) {
+    if (s_gem_colour[key] == W_NO_COLOUR || !count_gem(s_gem_colour[key], key, 0)) return 0;
+    if (s_setup_type[key] == 1) s_gem_done[key] = 1;
+    remove_gem_source(key);
+    return 1;
+}
+
 static void merge_bits(const uint8_t* msg) {
     ++s_bits_recv;
     const uint32_t here = psx_mod_read_word(W_LEVEL_INDEX);
@@ -1995,15 +2044,19 @@ static void merge_bits(const uint8_t* msg) {
             }
             for (int bit = 0; bit < 32; ++bit) {
                 const int key = j * 32 + bit;
-                if (!(missing & (1u << bit)) || s_gem_colour[key] == W_NO_COLOUR) continue;
-                if (count_gem(s_gem_colour[key], key, 0)) {
-                    if (s_setup_type[key] == 1) s_gem_done[key] = 1;
-                    remove_gem_source(key);
-                    ++s_bits_merged;
-                }
+                if ((missing & (1u << bit)) && collect_saved_gem(key)) ++s_bits_merged;
             }
         }
     }
+}
+
+static int merge_orbs(unsigned n, uint8_t flags) {
+    const uint8_t have = psx_mod_read_byte(W_LEVEL_ORBS + n);
+    const uint8_t missing = flags & ~have;
+    if (!missing) return 0;
+    psx_mod_write_byte(W_LEVEL_ORBS + n, have | missing);
+    psx_mod_write_byte(W_TOTAL_ORBS, (uint8_t)(psx_mod_read_byte(W_TOTAL_ORBS) + popcount8(missing)));
+    return 1;
 }
 
 static void merge_progress(const uint8_t* msg) {
@@ -2020,13 +2073,7 @@ static void merge_progress(const uint8_t* msg) {
             psx_mod_write_word(W_TOTAL_GEMS, psx_mod_read_word(W_TOTAL_GEMS) + (theirs - mine));
             ++s_prog_merged;
         }
-        const uint8_t orbs = psx_mod_read_byte(W_LEVEL_ORBS + (uint32_t)n);
-        const uint8_t new_orbs = (uint8_t)(msg[4 + 4 * W_LEVELS + n] & ~orbs);
-        if (new_orbs) {
-            psx_mod_write_byte(W_LEVEL_ORBS + (uint32_t)n, (uint8_t)(orbs | new_orbs));
-            psx_mod_write_byte(W_TOTAL_ORBS, (uint8_t)(psx_mod_read_byte(W_TOTAL_ORBS) + popcount8(new_orbs)));
-            ++s_prog_merged;
-        }
+        if (merge_orbs(n, msg[4 + 4 * W_LEVELS + n])) ++s_prog_merged;
         const uint8_t tal = msg[4 + 5 * W_LEVELS + n];
         if (tal && !psx_mod_read_byte(W_TALISMANS + (uint32_t)n)) {
             psx_mod_write_byte(W_TALISMANS + (uint32_t)n, tal);
@@ -2090,16 +2137,19 @@ static void send_owned(const Player* me, const Player* others, int n_others) {
         const int gone = i < s_count && !in_ram(p);
         const int32_t x = rd(m + 0x0C), y = rd(m + 0x10), z = rd(m + 0x14);
         const int boss = s_level == W_CRUSH && i == 0 && type == 143;
-        if (!boss && dist2(me, x, y, z) > (int64_t)W_SYNC_DIST * W_SYNC_DIST) continue;
+        /* A respawned player can own the old spawn while the survivor has
+         * the only advanced path. Publish that path even outside our cell. */
+        const int glacier_summary = glacier_shared(i, type) && type != 0x5A && s_frame % W_SUMMARY == 0;
+        if (!boss && !glacier_shared(i, type) && dist2(me, x, y, z) > (int64_t)W_SYNC_DIST * W_SYNC_DIST) continue;
         if (s_level == 12 && type == W_IDOL_FISH) {
             if (!idol_send_fish(i, psx_mod_read_byte(m + 0x48), me->slot)) continue;
-        } else if (!boss && !we_own(me, others, n_others, x, y, z)) continue;
+        } else if (!boss && !glacier_summary && !we_own(me, others, n_others, x, y, z)) continue;
         /* Share rescues via despawns only. Intermediate phases start a
          * camera, queue King Flippy and release the local controls. */
         if (s_level == W_AQUARIA && type == W_AQUARIA_SEAHORSE) continue;
         const int ai = gone ? 0 : s_ai_len[i];
         const uint32_t h = hash_object(m, ai);
-        if (h == s_sent_hash[i] && (moby_type(m) == 1 || ++s_sent_age[i] < W_RESEND)) continue;
+        if (!glacier_summary && h == s_sent_hash[i] && (moby_type(m) == 1 || ++s_sent_age[i] < W_RESEND)) continue;
         const int need = 4 + W_MOBY + ai;
         if (len && len + need > SPYRO_MP_MSG_MAX) {
             msg[1] = (uint8_t)count;
@@ -2717,7 +2767,61 @@ static const Player* find_player(int slot, const Player* me, const Player* other
     return NULL;
 }
 
+static void complete_level(int gems, int orbs) {
+    if (!(spyro_mp_room_cheats() & MP_COMPLETE)) {
+        spyro_mp_feedback("The host has disabled Complete Cmd.");
+        return;
+    }
+    const unsigned n = psx_mod_read_word(W_LEVEL_INDEX);
+    if (n >= 29 || psx_mod_read_byte(W_LEVEL_IDS + n) != s_level) {
+        spyro_mp_feedback("Wait for the level to load.");
+        return;
+    }
+    const unsigned target = 100u * psx_mod_read_byte(W_LEVEL_TARGET + n);
+    const uint8_t flags = psx_mod_read_byte(W_ORB_TARGET + n);
+    if ((!gems || !target) && (!orbs || !flags)) {
+        spyro_mp_feedback("No matching collectibles in this level.");
+        return;
+    }
+    if (gems && target) {
+        const uint32_t addr = W_LEVEL_GEMS + 4 * n;
+        if (speedway_level(s_level)) {
+            speedway_merge_victories(1u << ((s_level - W_OCEAN) / 10));
+        } else {
+            /* Check the whole map before changing anything. Non-gem bits
+             * can belong to local scripts such as Glimmer's tutorial. */
+            unsigned sum = psx_mod_read_word(addr);
+            for (int key = 0; key < W_GEM_KEYS; ++key) {
+                if (s_gem_colour[key] == W_NO_COLOUR) continue;
+                const uint32_t bits = W_GEM_BITS + W_GEM_BYTES * n + key / 8;
+                if (!(psx_mod_read_byte(bits) & (1u << (key % 8))))
+                    sum += psx_mod_read_byte(W_GEM_VALUES + s_gem_colour[key]);
+            }
+            if (sum != target) {
+                spyro_mp_feedback("Gem map incomplete. Try re-entering the level.");
+                return;
+            }
+            for (int key = 0; key < W_GEM_KEYS; ++key) collect_saved_gem(key);
+        }
+        if (psx_mod_read_word(addr) != target) {
+            spyro_mp_feedback("Finish the current attempt first.");
+            return;
+        }
+        send_bits();
+    }
+    if (orbs) merge_orbs(n, flags);
+    if (gems && orbs && s_level % 10 >= 1 && s_level % 10 <= 4)
+        psx_mod_write_byte(W_TALISMANS + n, 1);
+    send_progress();
+    spyro_mp_feedback(gems && orbs ? "Level collectibles complete." :
+                      gems ? "All level gems collected." : "All level orbs collected.");
+}
+
 static void cheat_command(char* line, const Player* me, const Player* others, int n) {
+    if (!strcmp(line, "/complete") || !strcmp(line, "/allgems") || !strcmp(line, "/allorbs")) {
+        complete_level(strcmp(line, "/allorbs") != 0, strcmp(line, "/allgems") != 0);
+        return;
+    }
     char* args = strchr(line, ' ');
     if (!args) args = line + strlen(line);
     while (*args == ' ') ++args;
@@ -3808,6 +3912,10 @@ static void sunny_tick(unsigned slot, int peers) {
 }
 
 static void apply(const uint8_t* msg, int len, int from, const Player* me, const Player* others, int n_others) {
+    if (len == sizeof(GlacierRoom) && msg[0] == 'V' && msg[1] == W_GLACIER) {
+        if (glacier_active()) glacier_receive(msg);
+        return;
+    }
     if (len == sizeof(CrushShot) && msg[0] == 'F' && msg[1] == W_CRUSH) {
         if (me && s_level == W_CRUSH) crush_receive(msg);
         return;
@@ -4005,7 +4113,11 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
             if (!remote[0x40] && psx_mod_read_word(p + 0x48)) crush_clear_shield(p);
         } else if (level == 12 && type == W_IDOL_FISH) {
             if (!idol_accept_fish(idx, m, src[0x48], from, me->slot)) continue;
-        } else if (we_own(me, others, n_others, rd(m + 0x0C), rd(m + 0x10), rd(m + 0x14))) { ++s_kept_n[idx]; continue; }
+        } else {
+            int keep = we_own(me, others, n_others, rd(m + 0x0C), rd(m + 0x10), rd(m + 0x14));
+            if (level == W_GLACIER) keep = glacier_keep(idx, type, m, p, src, ai, keep);
+            if (keep) { ++s_kept_n[idx]; continue; }
+        }
         /* A switch from idle delivered by the network is not a local hit,
          * even if we are supercharging beside the player who hit it. */
         if (level == 12 && !psx_mod_read_byte(m + 0x48) && src[0x48])
@@ -4029,7 +4141,12 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         for (uint32_t off = (gone || !in_ram(p)) ? 0 : 4; off < W_MOBY; off += 4) {
             if (off == 0x04 || off == 0x34) continue;
             if (boss && off == 0x18) continue; /* local flame contact */
+            if (level == W_GLACIER && (type == 0x50 || type == 0x5A || type == 0x61) && off == 0x18) continue;
             uint32_t w; memcpy(&w, src + off, 4);
+            if (level == W_GLACIER && off == 0x48 && (type == 0x50 || type == 0x61))
+                w = (w & ~0xFF0000u) | (psx_mod_read_word(m + off) & 0xFF0000u);
+            if (level == W_GLACIER && type == 0x61 && off == 0x48 && src[0x48] == 1)
+                w &= ~0xFF00u; /* the remote flame must not lock this player */
             if (level == 12 && type == W_IDOL_FISH && off == 0x18)
                 w &= ~0x10000u;
             psx_mod_write_word(m + off, w);
@@ -4038,6 +4155,14 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
             for (int off = 0; off < ai; off += 4) {
                 uint32_t w; memcpy(&w, src + W_MOBY + off, 4);
                 if (boss && (off == 0x24 || off == 0x40)) continue;
+                if (level == W_GLACIER && type == 0x50 && off >= 0x2C) continue;
+                if (level == W_GLACIER && type == 0x61 && off == 0x80) continue; /* local ice */
+                if (level == W_GLACIER && type == 0x61) {
+                    if ((idx == 6 || idx == 25) && off == 0x8C) continue; /* local rescue phase */
+                    if (off == 0x44 && src[0x48] == 1)
+                        w |= 0x10000u; /* native automatic check already belongs to the sender */
+                }
+                if (level == W_GLACIER && idx == 34 && (off < 0x10 || off == 0x18 || off >= 0x28)) continue;
                 if (level == 12 && type == W_IDOL_FISH) {
                     /* Keep local path pointers, controller index and sound handle. */
                     if (off == 4 || off == 0x10 || off == 0x28) continue;
@@ -4225,6 +4350,12 @@ static void world_vblank(CPUState* cpu) {
     }
     int from, len;
     const int demo = psx_mod_read_word(W_DEMO_ADDR) != 0;
+    if (my_slot < 0 || demo || (level && level != W_GLACIER)) {
+        uint8_t catapult = my_slot < 0 || demo ? 0 : ice.room.catapult;
+        memset(&ice, 0, sizeof ice);
+        ice.room.catapult = catapult;
+    }
+    if (level == W_GLACIER && state == 3) ice.reload = 1;
     if (!speedway_level(level) || level != s_level || my_slot < 0 || demo || state == 3 || base != s_base) {
         course.attempt = 0;
         speedway_wait(0);
@@ -4264,9 +4395,15 @@ static void world_vblank(CPUState* cpu) {
         if (same && !speedway_level(level)) {
             send_dyn_gems();
             glimmer_send_finished();
+            if (level == W_GLACIER && state == 1 && glacier_active()) {
+                glacier_rescues();
+                if (ice.dirty || s_frame % 30 == 0) glacier_send();
+            } else if (level == W_GLACIER && (ice.room.catapult || ice.room.rescues) &&
+                       s_frame % 30 == 0) glacier_send();
             /* The coach can offer the next match before dialogue ends. */
             if (state == 1 && s_frame % 15 == 0 &&
-                ((level == W_HURRICOS && h_awarded()) ||
+                ((level == W_GLACIER && psx_mod_read_byte(W_LEVEL_ORBS + 11)) ||
+                 (level == W_HURRICOS && h_awarded()) ||
                  (level == W_AQUARIA && (psx_mod_read_byte(W_LEVEL_ORBS + 5) & 7)) ||
                  (level == W_COLOSSUS && (psx_mod_read_byte(W_LEVEL_ORBS + 3) & 7)) ||
                  (level == W_SUNNY && (psx_mod_read_byte(W_LEVEL_ORBS + 6) & 7))))
@@ -4313,6 +4450,7 @@ static void world_vblank(CPUState* cpu) {
         hockey_tick(&me, others, n_others);
     }
     if (level == W_HURRICOS) h_sample(&me, others, n_others);
+    if (level == W_GLACIER && glacier_active()) glacier_sample(my_slot);
     if (spyro_mp_take_command(line)) cheat_command(line, &me, others, n_others);
     if (speedway_level(level)) {
         speedway_tick(my_slot, n, 0);
@@ -4327,6 +4465,12 @@ static void world_vblank(CPUState* cpu) {
     if (level == W_HURRICOS) {
         hurricos_tick();
         h_project(my_slot, n);
+    }
+    if (level == W_GLACIER && glacier_active()) {
+        uint32_t george = base + 34 * W_MOBY;
+        ice.remote_escort = !we_own(&me, others, n_others,
+            rd(george + 12), rd(george + 16), rd(george + 20));
+        glacier_project(n);
     }
     plate_tick(n_others);
     if (level == W_SUNNY) {

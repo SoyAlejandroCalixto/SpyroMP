@@ -142,6 +142,7 @@ progress by snapshot).
 | 0x8006AC84 + 32n | gem bits of level n: bit per moby index (the gem, or the container it came out of) | Set by AddGem. The level load counts the level's gems again from these bits and moves the total by the difference (0x8001D340: total += counted - [0x8006AC04 + 4n]; [0x8006AC04 + 4n] = counted). So merging only the gem counts is undone when the level is entered. From the decomp; the 161-vs-251 split seen by the user fits it. |
 | fixed moby +0x3B = 0x7D, +0x50 = gem value | The level loader counts the bit at this moby's index when the index is below 256. Valid values are 1, 2, 5, 10 and 25. This maps both loose gems and gem containers. From the recompilation at 0x8001D0BC–0x8001D180 and confirmed against saved RAM dumps from Glimmer and Sunny Beach. |
 | 0x8003CCB4 | LevelPercent(n): 100 * (gems + 200 * orbs got + 500 * talisman) / (100 * gem target + 200 * orb count + 500 for talisman levels) | Gem target byte 0x800647F4 + n (x100), orb count byte 0x80064834 + n. Called by the guidebook; the mod calls it too. |
+| 0x800648D4 + n | Complete orb mask for level n | All 29 bytes in the archived Idol Springs dump `again17004-2533.bin` match (1 << orb count) - 1 and the complete save's orb flags. The completion commands use this mask. Verified offline only. |
 | guidebook pages | 3 pages (worlds): entry counts bytes 0x80066E60 (9, 12, 7), first entry bytes 0x80066E64 (0, 9, 21), level indices in guidebook order bytes 0x80063EA0 | Name of level n: pointer 0x800649B4 + 4 * (32 * [0x80067118 language] + n). From the decomp (0x8004F6F4). |
 | 0x8006702C | total orbs (byte) | Cheat. |
 | 0x8006B264 + n | talisman of level n (byte, 1 = have) | Cheat; writing these mid-level is taken without trouble (progress sync test) (Scorch's is listed as 0x80069273, likely a typo for 0x8006B273). |
@@ -674,3 +675,241 @@ Crush combat (level_26, overlay 13). AI +0x28 is HP, +0x29 hits left in phase, +
 Fireball type 0x90 uses 0x800773A8, caller 0x800734C8. Spawn at 0x800776BC reads local position and velocity (+0xA0), writes signed XY velocity to projectile AI +0/+2, spin to +9, trail pointer to +0xC and boss to +0x14. AI +0xC4 of the boss selects a local rotating trail buffer. Native movement at 0x80073708 adds the two signed components. Paired shot trace observed the same start (37330,21738,11040) and next sampled position (35533,21738,11040) on both clients. Sources are the owner dump and isolated 2026-12-21 tests.
 
 Death recovery in isolated host and guest runs (2026-12-21). With the target 4000 units south of Crush and the observer 8500 units west, the fireball moved south on both clients. The guest died with zero Sparx health, entered game state 3, then returned to gameplay at level tick 18 with the initial seven HP. At tick 21 Crush had the surviving five HP and matching movement. Reversed roles on the build with shield cleanup: host state 3, native reset at tick 18, restored five HP by tick 24. Tests injected player positioning, health and virtual pad input. No boss HP, damage flags, projectile, victory state or exit was injected.
+
+## Crystal Glacier (level 32, guidebook index 11)
+
+NTSC-U, 2026-12-21. Isolated two-client probes in .ignore/ice, native level
+overlay from host.bin. Tick labels T are per-client probe samples, not a
+shared clock. The initial scan has 233 fixed actors. The guidebook tables
+give 4 hundreds and 2 orbs. 105 gem keys total 400.
+Use +0x3B and +0x50 to identify them. The 69 loose gems total 180. Both
+clients retained the same bits after the checkpoint reload in split.
+
+- Type 0x61 groups are 0/11/12 (catapult), 6/15/18/19 (steps) and
+  25/27/30 (prison). In route the remote steps stalled in states
+  32/33/30/30 while the initiator had 34 on all four. In swap, approaching
+  the group on the other client let them converge. Check proximity before
+  diagnosing a permanent block. In bridge, guest flame and native dialogue
+  with 66 set 0x8006B26F on both. Host stayed at spawn in gameplay.
+- Moneybags 43 (0xAE), AI +1 low seven bits select price entry 0 before
+  the affordability check at 0x8007DD4C–0x8007DDA8 replaces the byte with
+  0xFF. +0x34 is the saved payment index, +0x28 the track ID at load
+  (0x8007DDAC–0x8007DDFC). Both pay and bridge used 400 assisted wallet
+  gems, then native purchase. Both wallets dropped to 200. In bridge all
+  five list 2, five list 4 and one list 6 tracks for ID 0 stopped at frame
+  107 on both clients. A probe at (51000,27600) fell to Z 5943 on both.
+  This does not verify walkable bridge bounds.
+- Shaman actors 64/65/66 (0xC6), George 34 (0x5E), fish 44–46 (0x5A).
+  At 0x80079A3C–0x80079ACC George checks path index AI +0x10 below 4,
+  distance below 7000 and height difference below 1400 relative to
+  moby Z minus signed halfword +0x38, then checks 0x8006A0B0 before
+  state 8. Following at constant Z 10300 missed the second approach at
+  (58280,86790,12481). Following at the adjusted height advanced it.
+- Draclets 47–63 and 67 (0x50). Hit path 0x800787C0–0x800788F8 sets
+  state 3, releases the AI +0x48 reservation and cleans the +0x2C child.
+  At 0x80078C88–0x80078D40 a neighbour in 50 can be reserved as 51,
+  storing its pointer at AI +0x48 and timer at +0x3C. Count neither
+  state as permanent removal. Gate 23 (0x1D0) has AI +0x64 = 15.
+- Native fish update 0x80079710–0x80079738 suppresses a jump near Spyro
+  unless moby +0x49 is set. George sets this byte on the fish indexed by
+  AI +0x20 + 4 * path at 0x80079E40–0x80079E80. In george both reached
+  path 2 at fish 46, then guest death at T3151 reset only its George.
+  Host ended at (27040,95868,10240), path 2, guest at
+  (39045,99574,10289), path 0. No second approach after that reset.
+- Draclet tests assisted the spirit requirement with 15 at 0x80066FB0
+  and used positions, health and virtual flame. No hits or rewards written.
+  In solo the host was at spawn from T600, guest alone attacked. Host
+  T1441 (88646,94547,9696), camera 0, became (42866,22086,5944),
+  camera 11 by T1471 without a position write. NPC 64 automatic dialogue
+  was refused on host at mod frame 1865 (last remote 1858), accepted on
+  guest at 1866 (last remote 993). Guest orb mask 1 at T1456, gameplay
+  at T1771, host mask 1 at T1831. The dialogue filter in
+  spyro_mp_world_refuse_dialog cannot prevent the preceding relocation.
+  In alone guest died at T1636. Host ended with all 18 in state 50,
+  guest with only 62 and 67 in 50 and the rest in 0 after reload.
+  In cave both attacked and both were moved to (42870,22077,5943).
+  All 18 reached 0xFD, no sampled dialogue or orb on either side by
+  T3781. The cause of the missed award was not logged in that run.
+- In finish the host died during the joint attempt and reloaded. Both
+  reached all 18 at 0xFD. Host NPC 64 automatic request at frame 2099
+  was refused (last applied 1892), manual at 2116 accepted. Guest manual
+  at 2140 also accepted. Both had mask 1 and one total orb by T1936/1921.
+  This establishes a manual recovery in this run, not a universal fix.
+
+### Crystal Glacier multiplayer fixes
+
+#### Starting catapult
+
+NTSC-U overlay and two-client traces in .ignore/bone. Builders 0/11/12
+(top/base/middle) use AI +0x80 for their local ice child. Flame bit
+0x10000 at moby +0x18 releases it at 0x8007ACD0. AI +0x46 gates the
+rescue dialogue check at 0x8007AF74. The word pointed to by AI +0x7C
+is a script phase, not a count of thawed actors. State 3 leaves for 22
+at phase >= 3. In 23, +0x49 marks each stacked actor. The top's AI
++0x44 phase 3 checks local position against AI +0x48 and
+abs(Z - 10280) < 300 at 0x8007BA5C. Phase 4 locks the player, then
+starts bone 33 (0x99) at 0x8007BDD4. Phase 5 disperses all three to 24.
+The bone starts terrain 5 and counts down AI +4 before writing
+0x10000010 to 0x8006A1FC at 0x8007D73C. In before the guest at
+(98263,93030,10280) launched the host at X 100863 too. In retry,
+rearming during countdown triggered a second lock before takeoff.
+
+In .ignore/bone2/verify, positioned players and virtual pad flames
+exercised native rescue, bone contact and flight. The observer at X
+100863 stayed near Y 93030 in both role orders. Riders reached Y 64392
+(guest) and 64377 (host). After guest death at T1460 and checkpoint
+reload, all three were stacked by T1600. A new launch at T1800 reached
+Y 64364 without another flame. The two clocks differed by 237 samples.
+In .ignore/bone2/both the host assembled the crew before guest startup.
+Guest had all three ready at T22 with zero dialogue samples. Guest alone
+crossed at T199. A shared test signal then positioned both on the bone.
+Both crossed (host Y 64392, guest Y 64394) and all three rearmed on each.
+
+#### Spear platforms and ice shells
+
+Stalled rescue, live read-only captures .ignore/spear (2026-12-21).
+Both players in gameplay, 6/15/18/19 all in state 3 with no shell
+links, enemies 13/14/16/17 in 0xFD. All four AI +0x7C point to
+0x801917B0, stuck at 1 on both clients. This is AI +0x8C of builder 6,
+inside its 256-byte snapshot. Overlay 0x8007B2D8 skips invitation if
+nonzero, 0x8007B50C increments the phase on dialogue return, and
+0x8007B464 requires exactly 2 to begin state 30. No actor in 20/21
+remained to advance it. The capture cannot identify which write
+stranded the phase.
+
+The receiver keeps AI +0x8C local for 6 and protects local speakers
+in 20/21. In .ignore/spear/replay.c both captured copies recovered
+phase 2, while replacing any crew member with 0/1/2/7/20/21/0xFD
+kept phase 1. In native the guest used virtual flame and held dialogue
+from T606 until T806 while the host remained in gameplay at spawn.
+Both built all four 0xA2 steps and jumped from step 6 (+385 Z).
+In recover, forcing the four idle states and phase 1 through T540 with
+the players at the captured positions led to native state 30 on all
+four at T541 on each client.
+
+NTSC-U, 2026-12-21. Read-only snapshots of two live clients on step 6
+in .ignore/steps. Both had builder 6 (0x61) at (97324,46246,12449),
+state 34. Its spawned 0xA2 at (97124,46231) had Z 13049 on the grounded
+client (Spyro Z 13382, action 19, mode 0), but Z 12288 on the falling
+client (Spyro Z 13221, action 6, mode 3, 15542 ticks). Steps 15 and 18
+also had Z 12288 on the latter. State 33 at 0x8007C3B0 creates 0xA2
+at builder Z + 600 before setting 34. Reload state 39 returns through
+0x8007C598 to 33. Match child +0x3A to builder 6, 15, 18 or 19.
+
+0x8007AB4C spawns shell 0x4B and stores a local pointer at AI +0x80.
+State 7 (0x8007B178) can refreeze a builder. Do not remove shells in
+states 0 or 7. A native thaw switches the shell to animation 1, then
+clears the pointer. The falling client retained intact shells for 18,
+25, 27 and 30 with all four pointers zero. The other retained one for 27.
+In .ignore/steps/fix with host flames and injected positions, both
+clients landed near (97207,46358) and gained 385 Z after virtual Cross.
+In swap the guest used flame. At T1381 neither client retained ice
+for the four wall builders or three thawed prison builders. Guest death
+at T1420 reloaded all four steps by T1751. Forcing guest step 6 Z to
+12288 at T1900 recovered 13050 by T1901. Positioned above each step,
+both players landed in mode 0 and jumped in action 5, mode 2. These
+are separate landing probes, not a continuous climb or rendering test.
+
+Refreeze regression, 2026-12-21. Live snapshots in .ignore/frost had
+builder 6 frozen in state 0 at (106885,47063,11636) on both clients.
+Host AI +0x80 still held 0x8018EF04 (slot 240), now a 0xFB with parent
+57. Guest held 0x8018F534 (slot 258), a live 0x4B with parent 6.
+Host builders 15 and 19 also retained links to freed slots while thawed.
+Both 0x8007AB4C and 0x8007B178 skip creation on a nonzero link.
+Initial shells fall within the setup array, so index-based despawn
+replication can bypass local unlinking. Match live shell type, parent
+and animation. Animation 2 forms the ice and 1 breaks it.
+
+In .ignore/frost/cycle, native flame and enemy 13 refreeze with
+alternating players and a distant observer gave one linked shell in all
+1994 sampled gameplay frames with builder 6 in state 0. In replay,
+injecting a missing shell and a link to a live 0xFB at T86 produced a
+valid local shell by T87. The projectile retained parent 47. After
+another guest flame and native refreeze, host slot 253 and guest slot
+254 each held a shell for 6. Offline replay.c also checked both saved
+RAM images, preserving the unrelated projectile and valid guest shell.
+
+#### Orb challenges and staircase
+
+Snowball rescue, NTSC-U overlay trace. Builders 25/27/30 have subtype 5
+and AI +0x78 = 6. At 0x8007AE74 the automatic thaw path requires no
+active members of group 6 (24/26/28/29/42 in the level dump, counted
+by 0x80039218). With three thawed, 0x8007B000 sets +0x49, then
+0x8007B07C enters state 20 and 0x8007B4AC calls StartDialog directly.
+No second approach check on this path. Idle state 3 separately checks
+talk eligibility at 0x8007B3AC.
+
+Two-client .ignore/snow/last, positioned host and virtual flame.
+Builders 25/27/30 all idle at T619 with 42 still active. At T748
+all five enemies had despawned. Phase stayed 0 through T1018.
+Positioning within 941 units of 25 at T1020 opened dialogue by T1030
+(manual=0, refused=0). Both clients reached state 45 and removed
+snowball 8. The live captures were already in state 45 and cannot
+establish the player's order of kills and thaws.
+In .ignore/snow/auto the guest killed all five by T388 and flamed
+the three builders. After the last hit, positioning at (43223,56900)
+put the guest over 13000 units from 30. Its +0x49 was 1 at T850 and
+the guest entered dialogue by T931 (manual=0, refused=0).
+
+#### Multiplayer rescue dialogue
+
+The NTSC-U branch at 0x8007AF74 checks AI +0x46 once per builder.
+On the first thaw update, 0x8007AE44 counts group members outside
+states 0 and 7 if the enemy group has no live members. The group IDs
+are moby +0x43 and AI +0x78 respectively. Subtype 1 (0/11/12) has
+no enemy prerequisite and requests dialogue at counts 1 and 3.
+Subtype 4 (6/15/18/19) checks enemies 13/14/16/17 and count 4.
+Subtype 5 (25/27/30) checks group 6 and count 3. Moby +0x49 in
+state 1 locks the player at 0x8007B028 before StartDialog. Clear that
+bit on replicas and mark the automatic check consumed. Leave fallback
+eligibility at 0x8007B3AC to native code. States 20/21 and the phase
+at AI +0x8C of 6 and 25 remain local. The V message rescue byte uses
+bits 0-2 for pending talks (90-frame expiry) and 3-5 for assembly.
+
+Isolated .ignore/rescue/auto used virtual flames and positioned players.
+Guest, host, guest thawed the initial crew. Only guest saw talks 0 and
+12. Host alone saw 19 after defeating the four enemies. Guest alone
+saw 30 after defeating five, including when moved away during thaw.
+Both clients reached three stacked builders, four state-34 steps,
+three state-45 snowball builders and removed actor 8. In late, leaving
+42 until after thaw required approach to 25. Enemy 17 refroze two
+step builders in that run and neither client advanced prematurely.
+In split the guest thawed 6 while 13 was still active and then killed
+13. All four waited in state 3 until the host approached 15 at T1050.
+Only the host entered dialogue (manual=0). Both reached four state-34
+builders. No fallback damage injections fired in auto, late or split.
+
+- Tik scans group 7 at 0x8007E114. States 50 and 51 are down and 3
+  delays completion until the fall ends. A neighbour launches the return
+  (53) at 0x80079260. Native landing restores AI +0x4C to moby +8 and
+  AI +0x0C to position at 0x80079434. Tik clears his AI +0x38, marks
+  and removes the group, sets 0x80067148 bit 0 and queues AI +5 = 2,
+  then calls 0x8001F524 at 0x8007E35C before checking for talk. Keep
+  the NPC local and filter the zap at return address 0x8007E364.
+- In cavefinal the guest reached dialogue and orb mask 1 by T1366. Host
+  got the mask at T2161 without leaving (88646,94547,9696), camera 0.
+  A later manual approach left one total orb each. This run held the
+  shared spirit count at 15 through local T1900, so its kill totals are
+  not comparable across asynchronous starts. In death2 the guest died
+  at T1051 and both had indices 56–63 and 67 down by T1306/1276.
+- In stairs all four builders reached 34 on both clients at matching
+  positions by T1246/1231 after both left the area. Guest earned the
+  talisman while the host remained at the entrance. The transition uses
+  a temporary negative +0x4A until native movement ends.
+- George's AI +0x18 is a sound handle (0x8007A5B8–0x8007A5E4). The
+  path pointers at +0..+0x0C and +0x38 onward are local. At 0x800795A4
+  a fish must be jumping with +0x49 set, damage 0x10000 and height
+  more than 1000 above its AI +8. At 0x8007E624 Tok checks whether
+  George is within 7000 before starting the camera at 0x8007E6A0.
+  In cat2 guest death at T1726 reset its path to 0. Both had path 2
+  and George at (27040,95868,10240) again by T1921/1891.
+- duofinal (simultaneous) and swapfinal (host acting, guest idle) seeded
+  15 spirits once at T60. Both clients reached 33 and one orb. In
+  swapfinal host Tik dialogue began at T1366. Guest stayed at
+  (88646,94547,9696), camera 0, until its scripted approach at T2600.
+- tok used guest virtual flame on fish 46, 45, 44 and assisted escort
+  positions, then kept the guest beside Tok during the native return.
+  Guest camera 9 at T2611, dialogue with mask 2 at T2716, gameplay by
+  T3046. Host got mask 2 by T2746 without leaving spawn or interrupting
+  gameplay. Host approached at T3600 and spoke to Tok. Both still had
+  one total orb. Dialogue text and visual framing were not captured.

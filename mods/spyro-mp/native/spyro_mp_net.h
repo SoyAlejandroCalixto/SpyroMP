@@ -79,7 +79,7 @@ int spyro_mp_net_chat_send(const char* line);
 int spyro_mp_take_command(char* out);
 void spyro_mp_feedback(const char* text);
 extern double spyro_mp_speed;
-enum { MP_SPEED = 1, MP_TELEPORT = 2, MP_FLIGHT = 4 };
+enum { MP_SPEED = 1, MP_TELEPORT = 2, MP_FLIGHT = 4, MP_COMPLETE = 8 };
 extern int spyro_mp_free_flight;     /* /ff toggle, local player */
 int spyro_mp_flight_active(void);    /* toggle on, allowed by the host and in gameplay */
 uint32_t spyro_mp_flight_block(void);/* PSX pad bits the flight controls take from the game */

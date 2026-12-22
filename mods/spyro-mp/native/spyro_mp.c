@@ -789,6 +789,11 @@ static int read_settings(int polling) {
     return 1;
 }
 
+/* The abilities cheat of a player without a room. A joiner waits for the host's. */
+int spyro_mp_solo_abilities(void) {
+    return !spyro_mp_net_is_join() && g_mp_api->config_bool(g_self, "developer.abilities", 0);
+}
+
 /* Apply on the Room Setup page rewrites config.toml and the engine re-reads
  * it, but it reloads only mods built from source: this prebuilt mod is not
  * entered again. So the settings are polled here and a change restarts the

@@ -224,6 +224,7 @@ static int speedway_level(unsigned level) {
 #define W_BREEZE 33
 #define W_ZEPHYR 34
 #define W_SCORCH 41
+#define W_FRACTURE 44
 static int skelos_local(int i, uint32_t type);
 static int skelos_lizard(int i);
 static int skelos_stale(int i);
@@ -236,6 +237,7 @@ static int breeze_local(int i, uint32_t type);
 static int breeze_mine(int i);
 static int zephyr_local(int i, uint32_t type);
 static int scorch_local(int i, uint32_t type);
+static int fracture_local(int i, uint32_t type);
 #define W_AI_MAX      256          /* bytes of AI block sent at most */
 #define W_SYNC_DIST   16000        /* we send only objects this close to us */
 #define W_EVERY       6            /* frames between sends (60 Hz / 6 = 10 Hz) */
@@ -613,6 +615,7 @@ static int local_script_actor(int i, uint32_t type) {
     if (s_level == W_BREEZE && breeze_local(i, type)) return 1;
     if (s_level == W_ZEPHYR && zephyr_local(i, type)) return 1;
     if (s_level == W_SCORCH && scorch_local(i, type)) return 1;
+    if (s_level == W_FRACTURE && fracture_local(i, type)) return 1;
     if (type == 0xCE && (s_level == W_SKELOS || s_level == W_ZEPHYR)) return 1; /* spyro_mp_jar.h */
     /* Initial ice shells are setup mobys, but a refreeze reuses arbitrary
      * slots. Never apply a peer's shell update or despawn by slot. */
@@ -1108,6 +1111,7 @@ static int local_terrain_anim(uint32_t id) {
     /* Eight plants and the munitions scene, started by each client's own actor. */
     if (s_level == W_ZEPHYR && id <= 8) return 1;
     if (s_level == W_SCORCH && id == 1) return 1; /* Lever 51 */
+    if (s_level == W_FRACTURE && id <= 6) return 1; /* The temple's layers, opened by the freed satyrs */
     /* Each native diode runs phase 3 once, including collision playback. */
     if (s_level == W_HURRICOS && (id < 6 || (id >= 11 && id <= 13) || (id >= 17 && id <= 22))) return 1;
     if (s_level == 12 && (id < 5 || id == 8)) return 1;
@@ -1133,7 +1137,10 @@ uint32_t spyro_mp_world_anim_flags(uint32_t id) {
     return h;
 }
 
+static void fracture_note_anim(uint32_t id);
+
 void spyro_mp_world_anim_changed(uint32_t id, uint32_t and_mask, uint32_t or_bits) {
+    if (s_level == W_FRACTURE && !s_anim_remote && and_mask == 0xFC) fracture_note_anim(id);
     if (s_anim_remote || !s_base || spyro_mp_net_my_slot() < 0 || psx_mod_read_word(W_STATE_ADDR) != 0 ||
         psx_mod_read_word(W_LEVEL_TICK) < W_ANIM_QUIET)
         return;
@@ -1492,6 +1499,7 @@ static void run_anim(const uint8_t* msg) {
 
 #include "spyro_mp_zephyr.h"
 #include "spyro_mp_scorch.h"
+#include "spyro_mp_fracture.h"
 #include "spyro_mp_jar.h"
 
 static void restore_water_animation(CPUState* cpu, unsigned id, unsigned frame) {
@@ -1924,6 +1932,7 @@ static int dyn_seen(int from, uint16_t serial) {
  * started by 0x8002365C(1, 0xFC, 0) (0x8007E0A8). */
 #define W_PAY_TABLE   0x80064670u
 #define W_PAYMENTS    37
+#define W_PAY_FREE    2
 #define W_TERRAIN_ANIM 0x8002365Cu  /* (id, and-mask, or-bits) on the flags of terrain animation id */
 static const struct { uint16_t level; uint8_t entry, anim; } kPayLive[] = {
     { 11, 3, 1 },   /* Glimmer: the bridge (100 gems) */
@@ -1942,7 +1951,8 @@ static void merge_payments(const uint8_t* theirs) {
         uint16_t paid; memcpy(&paid, theirs + 2 * k, 2);
         const uint32_t e = W_PAY_TABLE + 4u * (uint32_t)k;
         const int16_t price = (int16_t)rd16(e);
-        if (!paid || rd16(e + 2) || price <= 0) continue;
+        /* 2 is an ability nobody paid for: the host's cheat grants those. */
+        if (!paid || paid == W_PAY_FREE || rd16(e + 2) || price <= 0) continue;
         /* The durable gem summary can arrive after this progress packet.
          * Retry with the next progress packet once its price can be debited. */
         const uint32_t total = psx_mod_read_word(W_TOTAL_GEMS);
@@ -1951,6 +1961,17 @@ static void merge_payments(const uint8_t* theirs) {
         psx_mod_write_word(W_TOTAL_GEMS, total - (uint32_t)price);
         s_pay_live[k] = 1;
         ++s_pay_merged;
+    }
+}
+
+/* The abilities cheat. The game's own button code (0x80054540) also marks
+ * swim, climb and headbash with 2: usable, and left out when a load takes
+ * what was paid off the gem total (0x80076C68). */
+static void unlock_abilities(int on) {
+    if (!on || psx_mod_read_word(W_STATE_ADDR) || psx_mod_read_word(W_DEMO_ADDR)) return;
+    for (uint32_t k = 4; k <= 6; ++k) {
+        const uint32_t paid = W_PAY_TABLE + 4u * k + 2u;
+        if (!rd16(paid)) wr16(paid, W_PAY_FREE);
     }
 }
 
@@ -3975,6 +3996,10 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         if (scorch_active()) scorch_receive(msg, from);
         return;
     }
+    if (len == sizeof(FractureRoom) && msg[0] == 'V' && msg[1] == W_FRACTURE) {
+        if (fracture_active()) fracture_receive(msg, from);
+        return;
+    }
     if (len == sizeof(JarRoom) && msg[0] == W_JARS_MSG) { jar_receive(msg); return; }
     if (len == sizeof(ZephyrSeeds) && msg[0] == 'V' && msg[1] == W_ZEPHYR) {
         if (zephyr_active()) zephyr_seeds_receive(msg);
@@ -4278,6 +4303,7 @@ void spyro_mp_world_reset(void) {
     memset(&breeze, 0, sizeof breeze);
     memset(&zephyr, 0, sizeof zephyr);
     memset(&scorch, 0, sizeof scorch);
+    memset(&fracture, 0, sizeof fracture);
     memset(&jars, 0, sizeof jars);
     s_plate_latched = 0;
     s_water_finished = 0;
@@ -4430,6 +4456,7 @@ static void world_vblank(CPUState* cpu) {
     if (my_slot < 0 || (spyro_mp_speed != 1 && !(spyro_mp_room_cheats() & MP_SPEED)))
         spyro_mp_speed = 1;
     if (my_slot < 0 || !(spyro_mp_room_cheats() & MP_FLIGHT)) spyro_mp_free_flight = 0;
+    unlock_abilities(my_slot >= 0 ? spyro_mp_room_cheats() & MP_ABILITIES : spyro_mp_solo_abilities());
     const uint16_t level = (uint16_t)psx_mod_read_word(W_LEVEL_ADDR);
     const uint32_t base = psx_mod_read_word(W_MOBYS_PTR);
     /* A death can reload Aquaria at the same addresses. The progress lives
@@ -4454,6 +4481,7 @@ static void world_vblank(CPUState* cpu) {
     if (my_slot < 0 || demo || (level && level != W_BREEZE)) memset(&breeze, 0, sizeof breeze);
     if (my_slot < 0 || demo || (level && level != W_ZEPHYR)) memset(&zephyr, 0, sizeof zephyr);
     if (my_slot < 0 || demo || (level && level != W_SCORCH)) memset(&scorch, 0, sizeof scorch);
+    if (my_slot < 0 || demo || (level && level != W_FRACTURE)) memset(&fracture, 0, sizeof fracture);
     if (my_slot < 0 || demo || (level && level != jars.room.level)) {
         memset(&jars, 0, sizeof jars);
         jars.room.level = (uint8_t)level;
@@ -4461,6 +4489,7 @@ static void world_vblank(CPUState* cpu) {
     if (state == 3) jars.base = 0;
     if (level == W_ZEPHYR && state == 3) zephyr_reload();
     if (level == W_SCORCH && state == 3) scorch_reload();
+    if (level == W_FRACTURE && state == 3) fracture_reload();
     if (!speedway_level(level) || level != s_level || my_slot < 0 || demo || state == 3 || base != s_base) {
         course.attempt = 0;
         speedway_wait(0);
@@ -4515,6 +4544,7 @@ static void world_vblank(CPUState* cpu) {
             if (jar_level(level) && jars.count && s_frame % 20 == 5) jar_send();
             if (level == W_ZEPHYR && zephyr.room.tag && s_frame % 20 == 0) { zephyr_send(); zephyr_seeds_send(); }
             if (level == W_SCORCH && (state == 1 || state == 4)) scorch_idle_send();
+            if (level == W_FRACTURE && (state == 1 || state == 4)) fracture_idle_send();
             /* The coach can offer the next match before dialogue ends. */
             if (state == 1 && s_frame % 15 == 0 &&
                 ((level == W_GLACIER && psx_mod_read_byte(W_LEVEL_ORBS + 11)) ||
@@ -4522,6 +4552,7 @@ static void world_vblank(CPUState* cpu) {
                  (level == W_BREEZE && psx_mod_read_byte(W_BREEZE_ORBS)) ||
                  (level == W_ZEPHYR && (psx_mod_read_byte(W_ZEPHYR_ORBS) || psx_mod_read_byte(W_TALISMANS + 13))) ||
                  (level == W_SCORCH && psx_mod_read_byte(W_SCORCH_ORBS)) ||
+                 (level == W_FRACTURE && psx_mod_read_byte(W_FRACTURE_ORBS)) ||
                  (level == W_HURRICOS && h_awarded()) ||
                  (level == W_AQUARIA && (psx_mod_read_byte(W_LEVEL_ORBS + 5) & 7)) ||
                  (level == W_COLOSSUS && (psx_mod_read_byte(W_LEVEL_ORBS + 3) & 7)) ||
@@ -4596,6 +4627,7 @@ static void world_vblank(CPUState* cpu) {
     if (breeze_active()) breeze_tick(&me, peers, n);
     if (zephyr_active()) zephyr_tick(&me, others, n_others, peers, n);
     if (scorch_active()) scorch_tick(&me, peers, n);
+    if (fracture_active()) fracture_tick(&me, peers, n);
     jar_tick(peers, n);
     plate_tick(n_others);
     if (level == W_SUNNY) {

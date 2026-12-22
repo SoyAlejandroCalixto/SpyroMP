@@ -146,7 +146,7 @@ progress by snapshot).
 | guidebook pages | 3 pages (worlds): entry counts bytes 0x80066E60 (9, 12, 7), first entry bytes 0x80066E64 (0, 9, 21), level indices in guidebook order bytes 0x80063EA0 | Name of level n: pointer 0x800649B4 + 4 * (32 * [0x80067118 language] + n). From the decomp (0x8004F6F4). |
 | 0x8006702C | total orbs (byte) | Cheat. |
 | 0x8006B264 + n | talisman of level n (byte, 1 = have) | Cheat; writing these mid-level is taken without trouble (progress sync test) (Scorch's is listed as 0x80069273, likely a typo for 0x8006B273). |
-| 0x80064682 / 0x80064686 / 0x8006468A | swim / climb / headbash learned (u16) | Cheat. These are the paid flags of Moneybags entries 4, 5, 6 (below). |
+| 0x80064682 / 0x80064686 / 0x8006468A | swim / climb / headbash learned (u16) | Cheat. These are the paid flags of Moneybags entries 4, 5, 6 (below). Value 2 means unlocked without paying: the game's own button code writes it at 0x80054540, and the load that takes purchases off the gem total only counts value 1 (0x80076C68). The mod's "Unlock abilities" cheat writes 2 (**Seen** solo and in a pair, gem total unchanged). |
 | 0x80064670 | Moneybags table: 37 entries of { s16 price, s16 paid } (data label `flags`), then a u16 at 0x80064706 | Paid = 1. Prices from game.data.s: 200, 100, 200, 100, 500, 500, 1000, 400, ... Entry 3 (0x8006467C price 100, 0x8006467E paid) is Glimmer's bridge. Paying: dialogue opcode at 0x8003A6C4 checks [0x800670CC] >= price, then writes paid = s5 and takes the price off 0x800670CC (nothing else). 0x80019800 walks the table (paid 1: refund the price; paid 0: set 1). Writing the flag and taking the price off by hand, then reloading the level gives the paid state. From the decomp; the flag write and the merge were seen in a two-instance test. |
 | 0x8006B084 | levels unlocked | Cheat ("all levels": 0x0101 with a 50000F02 repeat). |
 
@@ -1353,3 +1353,161 @@ dialogues injected as in the audit (**Seen**):
 Not tested: real superflame shots, natural keeper dialogues, Greta's talisman,
 three or more players, 400 gems, re-entry and visuals. Bombs thrown in a chase
 are only drawn for the player leading it.
+
+## Fracture Hills (level 44) audit, 2026-12-22
+
+NTSC-U, overlay `level_44`. Addresses come from the disassembly. Lines marked
+**Seen** were observed in isolated solo and host and guest runs with injected
+positions, damage, talk requests and deaths. The failures below were seen before
+`spyro_mp_fracture.h`; the fixes are at the end of the section.
+
+- Level index 18, orbs 0x80069FE2 (three orbs), talisman 0x8006B276, gems
+  0x8006AC4C (400). 0x80067148: bit 0 Hunter's Earthshapers, bit 1 Krista, bit 2
+  the Alchemist escort, the same values as the orb bits. It can stay clear on a
+  client that receives the orb from the partner (**Seen**). Moby update
+  0x800703B0, spawn 0x80080480, HUD update 0x800702D8 (shows 6 minus
+  0x80066FEC). 252 fixed mobys, 265 after setup.
+- Satyrs are type 0x8A, update 0x80079484, mobys 57, 50, 56, 51, 52, 53 in guide
+  order. State 0 stone (damage 0x30000), 1 camera 12, 3 release (count++ at
+  0x800798C4), 4 song (camera 10), 2 free. States 1, 3 and 4 write the lock word
+  at 0x8006A1FC, so they hold the local Spyro. The song ends by starting terrain
+  animation count - 1, plus 6 on the sixth. Shells are mobys 161 down to 156,
+  type 0x1BB (**Seen**).
+- The satyr count is at 0x8019168C, reached through each satyr's AI +0x20. It
+  lies inside satyr 50's own AI block (+0x4C), so snapshots of 50 overwrite it.
+  +0x49 = 1 is saved by a checkpoint and restored at 0x800794DC. A count of 5
+  sets 0x8006ABFA, 6 sets 0x8006ABFB and 0x8006ABFC. Only animation 5 has a
+  collision track.
+- Fauns are type 0x85, update 0x80076B68: 59 Lila, 60 Krista (orb), 61 Spinner
+  (silent once bit 1 is set), 62 Sheila (talisman, opens the portal) (**Seen**).
+- Door 63 is type 0x11B, update 0x8007C244, and rock doors 65 to 68 are type
+  0x1EC, update 0x8007C2EC. All need supercharge damage 0x440000. Gate 241, type
+  0x1D2, needs 14 kills. The skill point counts three supercharged laps and sets
+  0x8006470F (disassembly only).
+- The Alchemist is moby 46, type 0x8D, update 0x80079CA8. AI +0x24 path (37
+  points), +0x28 Hunter, +0x30 attacker, +0x3C return path. States: 1 and 2
+  talking, 3 walking, 4 potion, 5 attacked, 6 defeated, 0x21 leaving. Accepting
+  stores a checkpoint; defeat reloads it through 0x8004C1AC (**Seen**).
+- Earthshapers 38 to 44 are type 0x86, update 0x80076CEC. AI +0x24 Alchemist,
+  +0x44 Hunter. State 7 then 0x5E is a shove, which lasts about 40 ticks
+  (**Seen** solo). States 9 and 0xA are stunned by an arrow; a headbash
+  (0x80000) leads to 0x62 and the despawn.
+- Hunter is moby 45, type 0x89, update 0x800785B0. AI +0x3C lists targets 38, 42,
+  43, 41, 44, 39, 40; +0x64 cursor, +0x60 limit, +0x74 rock 64. Being freed sets
+  bit 2 and relocates the local Spyro through 0x8001F524 to 130467,143517. State
+  0x63 is a missed bash and reloads the level. When group 1 is empty (0x80039218)
+  he relocates Spyro to 113347,117288 and awards the orb (**Seen**).
+
+Multiplayer failures, all **Seen**:
+
+- Freed satyrs are lost to a client that dies or joins late. With two freed, the
+  guest died and restarted with count 0 and every layer closed, while satyr 57
+  arrived already free. Freeing 56 then gave host 3 and guest 1. It cannot free
+  57 again, so its count cannot reach 6 (deduced, not run to the end). A late
+  joiner got count 2 but only the layer whose song was still playing, and its
+  stone copy turned satyr 57 back to stone on the host. The host dying after all
+  six got a closed temple while the guest kept it open.
+- An Earthshaper shoved by one player recovers when the partner is closer to it:
+  about 4 ticks instead of 40. With the partner beside the Alchemist, six shoves
+  in a row did not stop the attack and the escort failed.
+- Failing the escort runs the defeat camera (mode 9) and reloads both clients,
+  even with the partner at the entrance.
+- Completing the escort takes the distant partner's camera (modes 9 and 11) and
+  teleports them to Hunter.
+- After the first orb, both players beside Hunter make him alternate between
+  +0x49 1 and 2 every tick. A round already accepted by the host was undone and
+  only started when the partner talked to him.
+- Finishing the bashes teleports the distant partner to Hunter's end point and
+  opens the award dialogue there too. A missed bash takes their camera (mode 9)
+  and reloads their level; it also happened to a late joiner at the entrance.
+- Every satyr locks the partner and takes their camera (modes 12 and 10) for
+  about 400 ticks at any distance, with either player freeing it.
+
+Verified: six satyrs freed alternately, by one player, or two at once, ending
+open on both; the escort with a distant partner; seven bashes by one player and
+split three and four; the partner dying in the middle of the bashes; Krista's orb
+and Sheila's talisman reaching both, and the partner talking to each afterwards.
+The non-finisher can also be the one who claims the escort orb. Totals matched
+(orb masks 4, 5 and 2, talisman 1).
+
+Skipped steps: satyr, door and bash damage was written directly, headbash was
+granted, most Hunter runs moved the Alchemist straight to the end, and the
+distant defeat started from an injected state 6. Discarded as probe artifacts: a
+satyr left stone after teleporting a locked player, and a defeat stuck in dialogue
+with a faked attacker. Sheila gave no dialogue to a partner while the first player
+stayed beside her; the injected talk queue lacks the Triangle bit that
+`on_talk_check` requires, so this needs a real press.
+
+Not tested: disconnects, the 14 kill supercharge and its routes, skill point laps,
+the natural arrow and headbash timing, three or more players, 400 gems, re-entry
+and visuals.
+
+More native facts:
+
+- Hunter's thanks give the orb only with bit 2 of 0x80067148 set. Without it he
+  talks and the orb is never awarded (**Seen**). AI +5 = 2 queues that line.
+- The Alchemist's defeat scene (state 2, +0x49 = 0x65) waits for the attacker's
+  animation. Shoving the attacker then leaves the scene there for good (**Seen**).
+- A satyr scene lasts 36 ticks in state 1, 31 in state 3 and about 350 in state
+  4. Notes follow the path at the satyr's AI +0x24. The first one carries the
+  satyr count in +0x49 and opens that layer when it lands (0x8007ADB8). With
+  +0x49 = 0 a note only flies (**Seen**).
+- Shells go from state 0 to 2 once, then 1 and the despawn. Writing 2 again
+  restarts the burst every tick (**Seen**).
+- 0x8004C214(address, size, 0x8006718C) keeps a value for the next checkpoint.
+
+Fixes, in `spyro_mp_fracture.h`:
+
+- Satyrs, shells, the Alchemist, Hunter, Earthshapers 38 to 44 and rock 64 run
+  locally. Terrain animations 0 to 6 are no longer forwarded.
+- A satyr breaks out for everyone when someone burns it. The burner plays the
+  native scene. The others run states 0x71 to 0x73, which the native update
+  ignores: shards (type 0x98), the same animations and eight notes (0x96), with
+  no lock or camera. The count and the layer still wait for the end of the song.
+  If the burner leaves or reloads halfway, the satyr counts as freed.
+- The room shares the freed satyrs. Each client derives the count, the layers,
+  the shells and the 0x8006ABFA bytes from them, also after a death or late join.
+- Whoever talks to the Alchemist or Hunter leads him and the Earthshapers. The
+  others see copies in state 0x70, which the native updates ignore. A leader who
+  reloads keeps the claim on them until the checkpoint takes the challenge up
+  again, but not on the Earthshapers: during the reload and the retry dialogue
+  everyone else has live ones. They used to stand still in state 0x70 (**Seen**).
+- A copy moved by the mod needs flag 2 in 0x80041538 as well as 4. Without it
+  Hunter kept the drawing sector of his start point (961 of 1988 ticks wrong).
+  The helper is shared with the trolley in Breeze Harbor, Zephyr's seeds and
+  Scorch. This alone did not stop the partner from seeing him blink.
+- The blinking came from the zone byte, moby +0x52. ListMobys (0x8004399C) skips
+  an actor whose zone is out of sight, and the copy kept the zone of Hunter's
+  start point (0x3D) after he walked into 0x36. The pose now carries the leader's
+  byte. Wrong on 1901 of 3426 ticks before, 0 of 2655 after, and screenshots of
+  the partner following a round show him in every frame that faces him (**Seen**).
+- Hunter's line is AI +2, which StartDialog copies to +4: 0 his plea from before the
+  escort, 2 the thanks with the orb, 6 the invitation without headbash, 7 with it,
+  3 accepted, 8 declined. 0x8003A0D8 forces line 2 while bit 2 is set in
+  0x80067148 and clear in 0x80066FF0, which only the client that plays the scene
+  sets. After the thanks 0x80078A74-AA8 leaves +2 = 7 or 6 and +5 = 1.
+- A released copy used to go back to line 0 or 2 and the load-time facing (0xA4),
+  so host and guest had different Hunters. The room now shares that he gave his
+  thanks and where he looks. Each client sets 0x80066FF0, +2 and +5 from that.
+  Paired runs, **Seen**: the other player's talk opens line 7 and starts the round
+  after the thanks, after a failed round, with the guest first and after a late
+  join. Positions and the Triangle press were injected.
+- A partner's charge or headbash on a copy is replayed on the leader's actor.
+  The copy uses state 0xA while the leader's is stunned, so the native headbash
+  test applies. Shoves are ignored during a defeat scene.
+- The rest of the room gets the result without the zap, the camera or the reload.
+  Anyone can claim Hunter's orb or start his round, and either orb can still be
+  claimed if the winner left before the thanks.
+
+Rerun in host and guest pairs after the fixes, all **Seen** to pass: a guest death
+with two satyrs freed, late joins with satyrs freed and during the bashes, two
+songs at once, the talisman from a guest who had died, an escort with both players
+shoving, a guest-only claim of the escort orb, both players accepting at once,
+escort and bash defeats with a distant partner, the leader dying in the escort,
+bashes split three and four, and the partner standing beside Hunter. A solo run
+still completes the escort.
+
+Limits: Earthshapers only chase the leader during a challenge, Hunter's arrows are
+not drawn for the partner, and a dead Earthshaper vanishes for them without its
+burst. Still not tested: real disconnects, real charges and headbashes (the runs
+write the damage bits), three or more players and visuals.

@@ -42,6 +42,14 @@ group = "Developer"
 help = "Allow everyone to use /complete, /allgems and /allorbs for the current level. Changes shared save progress."
 
 [[config]]
+key = "developer.abilities"
+type = "bool"
+default = false
+label = "Unlock abilities (host)"
+group = "Developer"
+help = "Give everyone in the hosted room swim, climb and headbash for free. They stay unlocked in the save."
+
+[[config]]
 key = "developer.complete_new_game"
 type = "bool"
 default = false

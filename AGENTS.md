@@ -134,6 +134,26 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - For one-way doors, check whether starting the animation again closes it.
   Share completion so duplicate messages and late joins preserve progress.
   Check mesh and collision tracks separately, since their end frames can differ.
+- When a shared counter sits inside one actor's AI block, that actor's snapshots
+  overwrite it. Derive the count from the completed actors, then restore actors,
+  count and terrain together after a death or late join. A partner's freshly
+  reloaded copy must not undo actors that are already completed.
+- When a partner can hit the copy of an actor someone leads, let the native update
+  see the hit before clearing it, then replay it on the leader's. Ignore hits while
+  a scripted scene waits for that actor's animation.
+- When freeing an NPC for a player who skipped the scene, set the story flag too.
+  Talk to them from that client and check that the orb is really awarded.
+- When the mod moves a copy of an actor, update its drawing sector and its zone
+  byte (moby +0x52) too. A stale one makes it blink with the camera angle,
+  although its position is correct. Check with the partner following the actor
+  into another area.
+- When a copy of an NPC is released, compare the dialogue index, the live orb
+  masks and the facing with the leader's. A probe that writes the dialogue stage
+  before talking hides this. Let the native code choose the line.
+- While a leader reads a dialogue, check what the others see. Release the actors
+  the dialogue does not use, or they stand frozen until it closes.
+- When a scene ends in a shared result, share its start too. Waiting for the end
+  leaves the object untouched for everyone else until the scene is over.
 - For terrain raised by an actor, a streamed "done" state leaves the ground flat
   for anyone who was not there. Send the fact and let each client's own actor
   play it. Test a late join, a death and a partner standing on the spot.

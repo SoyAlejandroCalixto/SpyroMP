@@ -207,8 +207,8 @@ static void breeze_place(uint32_t m, const uint32_t pos[3], uint32_t turn) {
     psx_mod_write_word(m + 0x44, turn);
     const CPUState saved = *s_cpu;
     s_cpu->a0 = m;
-    s_cpu->a1 = 4;
-    g_mp_api->call(s_cpu, 0x80041538u); /* drawing bucket */
+    s_cpu->a1 = 6; /* 2 moves it to its new drawing sector, 4 rebuilds the matrix */
+    g_mp_api->call(s_cpu, 0x80041538u);
     *s_cpu = saved;
 }
 

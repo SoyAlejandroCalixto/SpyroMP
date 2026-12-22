@@ -68,6 +68,7 @@ static openpete_mod_t* g_self;
 
 void spyro_mp_world_tick(CPUState* cpu);   /* spyro_mp_world.c */
 void spyro_mp_world_update_game(CPUState* cpu);
+void spyro_mp_breeze_hud(CPUState* cpu);
 void spyro_mp_world_reset(void);
 void spyro_mp_speedway_pad(void);
 int spyro_mp_world_init(openpete_mod_t* self);
@@ -297,6 +298,8 @@ static void on_draw_spyro(CPUState* cpu) {
 /* ---- title screen -------------------------------------------------------- */
 
 #define TITLE_OVERLAY      34u
+#define BREEZE_OVERLAY     17u
+#define BREEZE_HUD         0x800711D0u
 #define TITLE_CARD_LINE    0x80077E3Cu
 #define TITLE_THUMBNAIL    0x80079CA8u
 #define TITLE_SPRITE       0x80079878u
@@ -827,6 +830,7 @@ int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
     if (api->override_ovl(self, TITLE_OVERLAY, TITLE_CARD_LINE, on_title_native_text) != 0) return 5;
     if (api->override_ovl(self, TITLE_OVERLAY, TITLE_SPRITE, on_title_native_sprite) != 0) return 6;
     if (api->override_ovl(self, TITLE_OVERLAY, TITLE_THUMBNAIL, on_title_native_text) != 0) return 10;
+    if (api->override_ovl(self, BREEZE_OVERLAY, BREEZE_HUD, spyro_mp_breeze_hud) != 0) return 11;
     api->register_shutdown_hook(self, on_shutdown);
     api->register_present_hook(self, on_present);
     void* view = NULL;

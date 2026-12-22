@@ -990,3 +990,93 @@ guest runs unless marked as disassembly:
   them once: AI +0x4C = 0, z +0xFA0. Never stream a sleeping one.
 - Runs y_far and y_ret (both leave, then return), z_hud (late guest),
   x_vil (villager wake). Hits and positions were injected.
+
+## Breeze Harbor (level 33), two-client audit, 2026-12-22
+Static facts come from the NTSC-U overlay disassembly. Runs used isolated host
+and guest games in .ignore/breeze with injected positions, pad and hits. The
+results marked **Seen** in this list are from before the fixes. The fixes and
+their checks are in the next list.
+- Orb mask 3: bit 1 is the gears (Fisher, moby 99), bit 2 the mines (Goggle,
+  moby 100). Progress flags use the same bits at 0x80067148.
+- Mines, type 0x16F: 7, 8, 12, 13, 89, 90, 93, 94. 0x80067084 counts those left.
+  Only the native explosion (0x8007DB88) decrements it. **Seen:** with the
+  mines split 4 and 4, or 5 and 5 after overlapping hits, all eight were gone
+  on both clients, the counters stayed at 3 or 4 and no orb was awarded. A
+  death reload did not repair it: the mines returned for 106 frames and were
+  removed again, with the counter still at 4. One player killing all eight got
+  the orb, and it reached a distant partner without moving them.
+- Gears, type 0x20, 50 in mobys 39 to 102. 0x80066FEC rises only on the client
+  that touches one (0x800798C0). Boarding zeroes it at 0x8007F5AC. **Seen:**
+  a failed ride natively restores all 50, then the partner's summary removes
+  the ones already taken. The next ride passed those places with the counter
+  at 0, so 50 cannot be reached. Same with host or guest riding.
+- Trolley, moby 26, type 0x173. +0x49 is 1 boarding, 2 riding. The riding
+  update at 0x8007F5E0 pulls the local Spyro without checking who boarded.
+  State 0x60 or more makes Fisher zap the player (0x80080BC0). **Seen:** a
+  partner near Fisher was pulled onto the track on every ride. A partner at
+  the level entrance was not pulled, but went to state 3 and reappeared at
+  Fisher's checkpoint when the rider failed.
+- Fisher awards at 50 gears and Goggle at 0 mines through an automatic
+  dialogue. **Seen:** with a partner beside the NPC, spyro_mp_world_refuse_dialog
+  refused it. The progress flag was set but the orb was not. Talking with
+  Triangle afterwards, once the partner had left, gave the orb. Alone, or with
+  the partner far away, the award was automatic. The gear runs injected a count
+  of 49 after the first gear.
+- Lift controllers, type 0x405: 25 water (fire 10, animation 7), 27 airship
+  (fires 23 and 24 lit, enemy 22 dead), 38 catapult (fire 19, animation 9).
+  Controller 27 calls the camera sequence 0x8001F24C while +0x49 is 1.
+  **Seen:** a partner at the level entrance had camera mode 9 for 132 frames.
+  The ship reached z 20449 on both clients.
+- Catapult 38 launches the local Spyro in state 1 (0x80081A6C to 0x80081B70)
+  without checking the platform. **Seen:** a partner standing about 1900 units
+  from the pad was launched with the user. A partner 20000 units away was not.
+- Fire 2 starts whirlwind 3 and 4 and burns out after about 209 frames. Fire 14
+  with enemies 15 to 17 dead starts airboats 37 and 87. **Seen:** water,
+  whirlwind and airboats reached the same state on both clients. With both
+  players beside the fires, fire 2 stayed lit and controller 25 replayed its
+  animation once.
+- Fires, type 0x17B, keep a pointer to their local flame at AI +0. Streaming it
+  can make 0x80080554 write to an unrelated actor on the other client. Static
+  reading only.
+- Not tested: exit and re-entry, sealed chests 212, 217 and 227, a full 50-gear ride and anything visual.
+
+Fixes in `spyro_mp_breeze.h`, same day. **Seen** in the same isolated runs:
+- The trolley, its track, the gears, both NPCs, the fires and the lift
+  controllers run on each client. A partner beside Fisher or at the entrance
+  was not moved or reset by a ride. A failed ride left 50 gears for the retry.
+  Two players rode at once with separate counts.
+- A room message carries the mines destroyed. The last contributor gets the
+  zap and the orb, everyone else holds the counter at 1 and receives the orb.
+  Passed with mines split 4 and 4 in both roles, the last two struck together,
+  both players on the same last mine, a death before the end, a partner who
+  joined about 13 s late, and a winner who disconnected on the last mine (the
+  host took over the reward).
+- 0x80067084 reads one more than the mines left while a partner is present,
+  so the native decrement cannot reach 0 on two clients. The level HUD update
+  (0x800711D0, overlay 17) shows 8 minus this word. **Seen** in the owner's
+  game: the guest had the orb, counter 1 and HUD 7/8, the host 0 and 8/8. The
+  mod now gives the HUD the real count and sets the word to 0 with the orb.
+  Both clients then showed every step to 8/8 in isolated runs.
+- Both NPCs awarded the orb with a partner beside them. AI +2 moves to the line
+  after the reward (Fisher 2, Goggle 1) when the orb arrives from the partner.
+  The gear award used an injected count of 49.
+- Fires send a count of local lightings. The receiver sets damage 0x10000 so
+  its own fire makes its own flame. A fire's +0x18 bit 0x10000000 puts it out.
+  Fire 19 followed the same on and off frames as a solo run.
+- Controller 27 with +0x49 set to 2 raises the ship without the camera. Only
+  the player who completed the last condition saw the camera. A late joiner
+  got the lit fires and the raised ship.
+- The catapult launched only its user, with a partner about 1900 units away.
+- While the local trolley is idle, it is drawn under a riding partner and put
+  back before the native update. The position followed the ride. Not checked
+  on screen.
+- Cannons are type 0x10E (5, 91 and 92; Zephyr 12, 21 and 26). +0x49 is 1
+  boarding, 2 occupied, 3 enemy crew. State 1 fires once at 0x8007A988, then
+  state 2. The ball is a dynamic moby, type 0xC2: AI +0 velocity, +0xC gravity,
+  +0x10 lifetime, +0x12 damage, +0x13 camera shake. States 0 flight, 0x62
+  burst, 0x63 debris. Update 0x80074DA4, spawn 0x80082B18. Zephyr has the same
+  code at 0x800757C0 and 0x80081630.
+- `spyro_mp_cannon.h` shows a partner's balls as copies with +0x12 and +0x13
+  at 0. **Seen** in both levels with state 1 injected: same path and same burst
+  point on both clients, no second real ball. A streamed cannon state 1 is
+  applied as 2, or the receiver could fire a real one. Not checked on screen.

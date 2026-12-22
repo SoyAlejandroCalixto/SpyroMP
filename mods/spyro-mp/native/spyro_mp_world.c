@@ -221,6 +221,7 @@ static int speedway_level(unsigned level) {
 #define W_MAX_MOBYS   512
 #define W_GLACIER 32
 #define W_SKELOS 31
+#define W_BREEZE 33
 static int skelos_local(int i, uint32_t type);
 static int skelos_lizard(int i);
 static int skelos_stale(int i);
@@ -229,6 +230,8 @@ static int skelos_asleep(int i);
 static void skelos_drop_mound(uint32_t ai);
 static int skelos_started(uint32_t m);
 static int skelos_count(CPUState* cpu);
+static int breeze_local(int i, uint32_t type);
+static int breeze_mine(int i);
 #define W_AI_MAX      256          /* bytes of AI block sent at most */
 #define W_SYNC_DIST   16000        /* we send only objects this close to us */
 #define W_EVERY       6            /* frames between sends (60 Hz / 6 = 10 Hz) */
@@ -603,6 +606,7 @@ static unsigned glacier_builder_bit(int i) {
  * travel through the level event or purchase summaries. */
 static int local_script_actor(int i, uint32_t type) {
     if (s_level == W_SKELOS && skelos_local(i, type)) return 1;
+    if (s_level == W_BREEZE && breeze_local(i, type)) return 1;
     /* Initial ice shells are setup mobys, but a refreeze reuses arbitrary
      * slots. Never apply a peer's shell update or despawn by slot. */
     if (s_level == W_GLACIER && i >= s_count && (type == 0x4B || type == 0xA2)) return 1;
@@ -840,7 +844,7 @@ static void announce_despawns(void) {
     for (int i = 0; i < s_setup && n < 64; ++i) {
         const uint32_t m = s_base + (uint32_t)i * W_MOBY;
         const uint32_t type = moby_type(m);
-        if (s_desp_done[i] || type == 1 || skelos_lizard(i) || local_script_actor(i, type) || !despawned_i(i)) continue;
+        if (s_desp_done[i] || type == 1 || skelos_lizard(i) || breeze_mine(i) >= 0 || local_script_actor(i, type) || !despawned_i(i)) continue;
         if (i >= s_count && (moby_type(m) != s_setup_type[i] || s_setup_type[i] == 0x78)) continue;
         const uint16_t idx = (uint16_t)i;
         memcpy(msg + 8 + 2 * n++, &idx, 2);
@@ -1092,6 +1096,8 @@ int spyro_mp_world_gate_started(uint32_t id) {
 static int local_terrain_anim(uint32_t id) {
     if (s_level == W_GLACIER && id == 5) return 1; /* Catapult */
     if (s_level == W_SKELOS && !id) return 1; /* Bridge, shared by NPC 52 */
+    /* The flames of fires 2, 10, 14 and 19, and the water of controller 25. */
+    if (s_level == W_BREEZE && ((id >= 1 && id <= 4) || id == 7)) return 1;
     /* Each native diode runs phase 3 once, including collision playback. */
     if (s_level == W_HURRICOS && (id < 6 || (id >= 11 && id <= 13) || (id >= 17 && id <= 22))) return 1;
     if (s_level == 12 && (id < 5 || id == 8)) return 1;
@@ -1226,6 +1232,8 @@ static void on_water_probe(CPUState* cpu) {
 
 #include "spyro_mp_glacier.h"
 #include "spyro_mp_skelos.h"
+#include "spyro_mp_breeze.h"
+#include "spyro_mp_cannon.h"
 
 /* At the controller's distance check, all six dancer states are available.
  * Count each once, even when a remote snapshot replays a regeneration. */
@@ -1957,7 +1965,7 @@ static void send_summary(void) {
         const uint32_t m = s_base + (uint32_t)i * W_MOBY;
         const uint32_t type = moby_type(m);
         if (type == 1 && (s_gem_done[i] || gem_picked(m))) msg[10 + (i >> 3)] |= (uint8_t)(1u << (i & 7));
-        else if (type != 1 && !skelos_lizard(i) && !local_script_actor(i, type) && despawned(m))
+        else if (type != 1 && !skelos_lizard(i) && breeze_mine(i) < 0 && !local_script_actor(i, type) && despawned(m))
             msg[10 + bytes + (i >> 3)] |= (uint8_t)(1u << (i & 7));
     }
     if (spyro_mp_net_send_msg(msg, 10 + 2 * bytes)) ++s_sum_sent;
@@ -2146,6 +2154,7 @@ static void send_owned(const Player* me, const Player* others, int n_others) {
         if (type == 1 || type == 200 || type == 0x78 || local_script_actor(i, type) ||
             gone_byte(m) || !tracked(i) || skelos_stale(i) || skelos_asleep(i)) continue;
         if (skelos_lizard(i) && !skelos_started(m)) continue; /* asleep, nothing to tell */
+        if (breeze_mine(i) >= 0 && psx_mod_read_byte(m + 0x48) == 0x63) continue; /* exploding: goes in the message */
         const int share = skelos_share(i);
         const uint32_t p = psx_mod_read_word(m);
         const int gone = i < s_count && !in_ram(p);
@@ -3935,6 +3944,14 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         if (skelos_active()) skelos_receive(msg, from);
         return;
     }
+    if (len == sizeof(BreezeRoom) && msg[0] == 'V' && msg[1] == W_BREEZE) {
+        if (breeze_active()) breeze_receive(msg, from);
+        return;
+    }
+    if (len == sizeof(CannonShot) && msg[0] == 'F' && cannon_level(msg[1])) {
+        cannon_receive(msg, from);
+        return;
+    }
     if (len == sizeof(CrushShot) && msg[0] == 'F' && msg[1] == W_CRUSH) {
         if (me && s_level == W_CRUSH) crush_receive(msg);
         return;
@@ -4103,6 +4120,8 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         if (local_script_actor(idx, type)) continue;
         if (level == W_AQUARIA && type == W_AQUARIA_SEAHORSE) continue;
         const int lizard = level == W_SKELOS && type == 0x49;
+        const int mine = breeze_mine(idx) >= 0;
+        if (mine && (src[0x48] == 0x63 || psx_mod_read_byte(m + 0x48) == 0x63)) continue;
         /* The scene belongs to its player, here or there. */
         if (skelos_stale(idx) || (lizard && (skelos_eating(src[0x48]) || skelos_eating(psx_mod_read_byte(m + 0x48))))) continue;
         /* State 5 is a hit that ends in death: the closest player may not know yet. */
@@ -4174,6 +4193,9 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
                 w &= ~0xFF00u; /* the remote flame must not lock this player */
             if (((level == 12 && type == W_IDOL_FISH) || lizard) && off == 0x18)
                 w &= ~0x10000u;
+            if (mine && off == 0x18) continue; /* only its attacker's hit counts */
+            /* State 1 would fire a second, real cannonball from here. */
+            if (type == W_CANNON && cannon_level(level) && off == 0x48 && src[0x48] == 1) w = (w & ~0xFFu) | 2;
             psx_mod_write_word(m + off, w);
         }
         if (!gone)
@@ -4215,6 +4237,7 @@ void spyro_mp_world_reset(void) {
     s_base = 0;
     s_manual_talk = 0;
     s_test_gem = 0;
+    memset(&breeze, 0, sizeof breeze);
     s_plate_latched = 0;
     s_water_finished = 0;
     s_yeti_finished = s_yeti_playing = s_yeti_remote_until = 0;
@@ -4387,6 +4410,7 @@ static void world_vblank(CPUState* cpu) {
     if (level == W_GLACIER && state == 3) ice.reload = 1;
     if (my_slot < 0 || demo || (level && level != W_SKELOS)) memset(&skelos, 0, sizeof skelos);
     if (level == W_SKELOS && state == 3) skelos.reload = 1;
+    if (my_slot < 0 || demo || (level && level != W_BREEZE)) memset(&breeze, 0, sizeof breeze);
     if (!speedway_level(level) || level != s_level || my_slot < 0 || demo || state == 3 || base != s_base) {
         course.attempt = 0;
         speedway_wait(0);
@@ -4432,10 +4456,12 @@ static void world_vblank(CPUState* cpu) {
             } else if (level == W_GLACIER && (ice.room.catapult || ice.room.rescues) &&
                        s_frame % 30 == 0) glacier_send();
             if (level == W_SKELOS && (state == 1 || state == 4) && skelos.room.tag && s_frame % 30 == 0) skelos_send();
+            if (level == W_BREEZE && breeze.room.tag && s_frame % 20 == 0) breeze_send();
             /* The coach can offer the next match before dialogue ends. */
             if (state == 1 && s_frame % 15 == 0 &&
                 ((level == W_GLACIER && psx_mod_read_byte(W_LEVEL_ORBS + 11)) ||
                  (level == W_SKELOS && (psx_mod_read_byte(W_LEVEL_ORBS + 10) || psx_mod_read_byte(W_TALISMANS + 10))) ||
+                 (level == W_BREEZE && psx_mod_read_byte(W_BREEZE_ORBS)) ||
                  (level == W_HURRICOS && h_awarded()) ||
                  (level == W_AQUARIA && (psx_mod_read_byte(W_LEVEL_ORBS + 5) & 7)) ||
                  (level == W_COLOSSUS && (psx_mod_read_byte(W_LEVEL_ORBS + 3) & 7)) ||
@@ -4507,12 +4533,14 @@ static void world_vblank(CPUState* cpu) {
         glacier_project(n);
     }
     if (skelos_active()) skelos_project(&me, peers, n);
+    if (breeze_active()) breeze_tick(&me, peers, n);
     plate_tick(n_others);
     if (level == W_SUNNY) {
         sunny_boxes_tick(my_slot, 0);
         sunny_camera();
     }
     shot_tick(n_others);
+    cannon_tick(n_others);
     if (level == W_COLOSSUS) {
         statue_tick(my_slot, 0);
         if (n && s_frame % 30 == 0) statue_send();
@@ -4632,6 +4660,7 @@ static int world_command(const char* args, char* reply, int cap) {
  * original value plus any increments from this update so a spirit never
  * adds to the shared total a second time on the next tick. */
 void spyro_mp_world_update_game(CPUState* cpu) {
+    breeze_cart_home();
     const uint32_t level = psx_mod_read_word(W_LEVEL_ADDR);
     const uint32_t tick = psx_mod_read_word(W_LEVEL_TICK);
     if (!level || speedway_level(level) || !tick || psx_mod_read_word(W_STATE_ADDR) != 0 ||

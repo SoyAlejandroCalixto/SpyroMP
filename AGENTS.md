@@ -94,6 +94,18 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - For repeat NPC challenges, verify the dialogue selected by StartDialog
   after shared progress arrives. The saved reward and actor phase can both
   be correct while the NPC still selects the first invitation.
+- For rides and launchers, check whether the native update tests who is on
+  board. Many write the local Spyro's position or velocity from the actor
+  state alone, so streaming that state moves or kills a bystander. Compare a
+  partner beside the actor with one at the level entrance, then fail the ride.
+- When a counter only changes on the client that removes the actor, a network
+  removal leaves it behind. Split the targets between both players, then fail
+  and retry: removals replayed after the reload can make the goal unreachable.
+- Automatic reward dialogues are refused while another player streams the NPC.
+  Test each award with a partner beside the NPC as well as far away.
+- When a ride is kept local, a partner no longer sees it move. Draw the idle
+  local copy under the rider and restore its position before the native update.
+  Compare a suspicious replay with a solo run before calling it a sync bug.
 - For area cameras, test actual play positions and exits. A trigger that
   starts a round may cover only the approach to the arena.
 - For timed waves, check whether fixed and spawned actors share a type.
@@ -145,6 +157,9 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   back the final value until one finisher is chosen. Filtering the zap
   afterwards still leaves the queued dialogue and camera behind. Leave the
   native reward conversation queued for the others to start on approach.
+- When a counter is held back this way, check every reader, including the level's
+  HUD update. Compare the number on screen on both clients after each step and
+  after the award.
 - If an enemy drops a required item locally, share the hit and the pickup
   as separate events. Sharing only the despawn loses the item for everyone
   who did not see the drop, including after a death or a late join.
@@ -177,6 +192,11 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   and reliable walkthroughs as needed. Cover gems, orbs, talisman where
   applicable, access requirements, Moneybags purchases, doors and exits.
   Check what each action unlocks on both clients, including collision.
+- Leave out of level audits whatever already works the same way in every
+  level: collecting gems, receiving the talisman, enemy sync, the exit portal
+  opening and similar. Audit what the level adds: its orb challenges, scripted
+  objects, vehicles, switches and scenes. Mention a universal system only if
+  this level breaks it.
 - Use isolated host and guest runs. Prefer in-process inputs that exercise
   native triggers. Shorten travel with positioning when needed and record
   skipped steps. Injecting a reward, hit or open door cannot verify the
@@ -215,8 +235,9 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   verification. Camera state alone cannot confirm framing or rendering.
 - Never send OS-level clicks or keystrokes to the game. Use only its
   in-process injection if a scripted check is warranted. The owner authorizes
-  stopping open Spyro game processes when needed, including to unblock a
-  build. For other processes, stop only those you started.
+  stopping open Spyro game processes whenever needed, including to unblock a
+  build. Always close them without asking, even mid-game. For other processes,
+  stop only those you started.
 - Protect real memory cards and save data. Tests use an isolated copy or fresh
   cards, never the active cards. The owner runs sudo and handles passwords.
 - The executable boots straight into the game. Settings belong in the

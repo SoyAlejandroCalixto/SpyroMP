@@ -69,6 +69,8 @@ static openpete_mod_t* g_self;
 void spyro_mp_world_tick(CPUState* cpu);   /* spyro_mp_world.c */
 void spyro_mp_world_update_game(CPUState* cpu);
 void spyro_mp_breeze_hud(CPUState* cpu);
+void spyro_mp_zephyr_hud(CPUState* cpu);
+int spyro_mp_world_quiet_camera(uint32_t moby);
 void spyro_mp_world_reset(void);
 void spyro_mp_speedway_pad(void);
 int spyro_mp_world_init(openpete_mod_t* self);
@@ -300,6 +302,9 @@ static void on_draw_spyro(CPUState* cpu) {
 #define TITLE_OVERLAY      34u
 #define BREEZE_OVERLAY     17u
 #define BREEZE_HUD         0x800711D0u
+#define ZEPHYR_OVERLAY     18u
+#define ZEPHYR_HUD         0x8006F7D8u
+#define CAMERA_MOVE        0x8001F24Cu /* from one point to another, for a script */
 #define TITLE_CARD_LINE    0x80077E3Cu
 #define TITLE_THUMBNAIL    0x80079CA8u
 #define TITLE_SPRITE       0x80079878u
@@ -751,6 +756,11 @@ static void on_start_dialog(CPUState* cpu) {
     g_mp_api->base(cpu);
 }
 
+/* s5 is the moby being updated. Another player's hit shows no scene here. */
+static void on_camera_move(CPUState* cpu) {
+    if (!spyro_mp_world_quiet_camera(cpu->s5)) g_mp_api->base(cpu);
+}
+
 /* The game is quitting, or the mod reloads after its settings were applied:
  * close the session and hand the player's own card back. */
 static void on_shutdown(void) {
@@ -831,6 +841,8 @@ int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
     if (api->override_ovl(self, TITLE_OVERLAY, TITLE_SPRITE, on_title_native_sprite) != 0) return 6;
     if (api->override_ovl(self, TITLE_OVERLAY, TITLE_THUMBNAIL, on_title_native_text) != 0) return 10;
     if (api->override_ovl(self, BREEZE_OVERLAY, BREEZE_HUD, spyro_mp_breeze_hud) != 0) return 11;
+    if (api->override_ovl(self, ZEPHYR_OVERLAY, ZEPHYR_HUD, spyro_mp_zephyr_hud) != 0) return 12;
+    if (api->override_addr(self, CAMERA_MOVE, on_camera_move) != 0) return 13;
     api->register_shutdown_hook(self, on_shutdown);
     api->register_present_hook(self, on_present);
     void* view = NULL;

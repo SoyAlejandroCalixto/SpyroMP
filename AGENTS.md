@@ -128,6 +128,9 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - For one-way doors, check whether starting the animation again closes it.
   Share completion so duplicate messages and late joins preserve progress.
   Check mesh and collision tracks separately, since their end frames can differ.
+- For terrain raised by an actor, a streamed "done" state leaves the ground flat
+  for anyone who was not there. Send the fact and let each client's own actor
+  play it. Test a late join, a death and a partner standing on the spot.
 - When restoring a completed switch, check linked NPCs that wait for the
   moving state. Test their dialogue both before and after a remote press.
 - For one-time objectives with several actors, merge completed actor IDs and
@@ -171,6 +174,12 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   Tag challenge kills with an attempt and restart every client together.
   Check that the enemy that starts the challenge is still alive on resume.
   Never return an enemy to a walking state after its path has ended.
+
+- When replaying a hit on a fixed actor, test it with the actor far from the
+  local player. Idle actors outside their update radius (moby +0x4A) never
+  read the damage. An actor that relocates can land outside it halfway.
+- For targets shot from a distance, put the partner closer to the target than
+  the shooter. The closest player owns the actor and can undo the hit.
 
 - Test hidden enemies before activation and on the first shared action.
   Check pending damage before replacing their local visibility.

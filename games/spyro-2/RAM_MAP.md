@@ -1080,3 +1080,119 @@ Fixes in `spyro_mp_breeze.h`, same day. **Seen** in the same isolated runs:
   at 0. **Seen** in both levels with state 1 injected: same path and same burst
   point on both clients, no second real ball. A streamed cannon state 1 is
   applied as 2, or the receiver could fire a real one. Not checked on screen.
+
+## Zephyr (level 34) audit, 2026-12-22
+
+NTSC-U, overlay `level_34`. Addresses come from the disassembly. Lines marked
+**Seen** were observed in isolated host and guest runs with injected positions,
+injected hits on some props and virtual pad input. The fixes are listed below.
+
+- Level index 13, orbs 0x80069FDD, talisman 0x8006B271, 400 gems. 0x80067148
+  uses the orb bits: 1 five cowleks, 2 seven cowleks, 4 Juliet, 8 Professor 53.
+  It stays 0 on a client that receives the orb from the partner (**Seen**).
+- Moby update 0x8006F8E0, spawn 0x80080B20, 237 fixed mobys.
+- Bo Peep is moby 28, type 0xC3, update 0x8007D958. The cowlek counter is
+  0x80066FEC and its previous value 0x800671C4. At 5 or more with bit 1 unset,
+  or at 7 with bit 2 unset, she queues an automatic talk (AI +5 = 2) and zaps
+  the local Spyro in front of her through 0x8001F524.
+- Cowleks are mobys 27, 29 to 32, 128 and 129, type 0xC4, update 0x8007DD54.
+  AI +0x5C penned, +0x50 waypoint (negative: test the pen), +0x34 pen box,
+  +0x4C path. The counter changes near 0x8007E04C (+1) and 0x8007E070 (-1),
+  only when the local update changes +0x5C.
+- Seeds are mobys 49 to 52, type 0x12B, update 0x8007789C: state 1 carried,
+  2 spat, 3 flying to AI +0x10, 0x63 landed. Plants are mobys 39 to 46, type
+  0x12E, update 0x8007FDE0, terrain animations 4, 3, 1, 0, 2, 7, 6 and 5:
+  state 1 start, 2 growing, 3 grown, 4 shrinking after flame 0x10000.
+- Professors 53 (orb 8) and 55 (first seed), type 0xC5, update 0x8007ED20.
+  State 5 ends a dialogue and spawns seeds at 0x8007F064 and 0x8007F12C.
+- Juliet is moby 48, type 0x138, update 0x80078A84, with a camera through
+  0x8001F4A4. Romeo is moby 47, type 0xBE. 0x8006AC01 is set at Juliet.
+- Soldier 56 watches munitions building 38 (type 0x1ED). Its destruction runs
+  a camera, terrain animation 8 and prop 131, then he gives the talisman.
+  Moby 206 (type 0xCE, update 0x8007B2E8) runs a camera through 0x8001F24C.
+
+Failures found before the fixes (**Seen**):
+
+- Cowleks penned by both players: four by one and three by the other gave
+  counters 4 and 3 with all seven penned. No orb and no zap on either client.
+- After a partner died and reloaded, a penned cowlek became loose on the host
+  while its counter stayed at 3 (two of two runs).
+- Bo Peep with a partner beside her: one of three runs reached 7, zapped the
+  player and set both flags without awarding an orb. Recovery was not tested.
+- Professor 53 with a partner near: his dialogue end repeated and spawned
+  seeds every 12 ticks, 58 in one run. With the roles swapped there were four
+  and the conversation repeated. With the partner far, one dialogue and no loop.
+- The professor's "start over" with a partner beside a plant cleared the
+  terrain only for the asker. The partner kept the plant raised, and its
+  stream set the asker's plant back to state 3 with flat terrain. With the
+  partner far, both clients reset.
+- A player who dies reloads the plant as state 3 with its terrain flat (two of
+  two runs, still flat after 470 ticks beside it in one).
+- A late joiner found a grown plant flat for the whole run, about 740 ticks
+  beside it, and its seed already used (two of two runs). With the host far
+  away, the joiner's plant state 0 also overwrote the host's state 3.
+- Breaking 206 took the camera of a partner at the level entrance (three of
+  three runs, about 86 ticks) but not of a partner beside it (one run).
+  Building 38 took it for 184 ticks from a nearby partner (one run), a distant
+  one (three of four runs) and a late joiner (one run).
+- Juliet's scene ran for a partner standing beside her for about 434 ticks.
+  The partner was within automatic talk range.
+- Romeo restarted the speaker's camera when a partner was near (one run).
+
+Working (**Seen**): orbs 1, 4 and 8 and the talisman reach both clients. Seeds
+49 to 52 were picked up and spat natively, and plants 39, 41, 42 and 44 matched
+on both clients when both were in the level while they grew.
+
+### Zephyr fixes
+
+`spyro_mp_zephyr.h` runs NPCs 28, 47, 48, 53, 55 and 56, plants and
+target 206 on each client. A room message shares penned cowleks, grown plants
+and breaks of 206. Everything below was **Seen** in isolated runs with the
+same injections as the audit, not on screen.
+
+- Cowleks: setting AI +0x5C and +0x2C to 1 makes the native update place one
+  in the pen and count it, as a checkpoint does. The counter is held at 4 or 6
+  except for one winner. Orbs 1 and 2 were awarded once, only the winner was
+  moved, and both clients ended at 7. Checked with the host and with the guest
+  as the last player, and with a partner beside Bo Peep.
+- HUD 0x8006F7D8 (overlay 18) prints the counter and gets the real count.
+- Bo Peep's AI +2 is 3 after five and 4 after seven (+5 is then 0xFF).
+- Writing state 1 to a plant plays its growth. A late joiner, a player who died
+  and one who chose "start over" all got the plants back, with matching ground.
+  Plants far from the player grow when approached. Flame damage is 0x10000 at
+  +4 of the terrain object, at [0x800673E8] + 4 * animation + 4. A plant
+  flamed back went down on both clients and returned the one seed planted there.
+- The level has seven seeds: 49 to 52, one from professor 55 and two from 53.
+  A professor gives his once per load. Asking again only offers "start over"
+  (AI +4 = 2, +2 = 4), which reloads the level. There is one of each for the room: free, held, moving or
+  planted, with a change count and the player who made it. The local Spyro's
+  held moby is 0x8006A138, its mouth state 0x8006A15C (1 and 2 grab, 3 holds,
+  4 spits) and its timer 0x8006A164. The seed's own state is 1 while held.
+  State 6 is ignored by the native update and is used to show a moving seed.
+- **Seen** for seeds: carrying, spitting and planting by the host, both players
+  biting the same one in the same moment (one kept it, the other's mouth was
+  emptied), a holder dying or disconnecting (it went back to its place), a late
+  join after two were planted, a flamed plant, and "start over" (planted seeds
+  stayed, no extra ones). A seed that leaves the level goes back to its place.
+- Professor 53 with a partner near: two seeds in the room, one conversation.
+- Target 206 is the "?" jar, type 0xCE, in Zephyr (206) and Skelos Badlands
+  (111, update 0x80081070). Both have three jumps and a final break. The next
+  place is halfword +2 of the path at AI +0, outside the streamed AI block.
+  `spyro_mp_jar.h` shares the break count and each client replays it without
+  the camera (0x8001F24C is skipped).
+- An idle jar has moby +0x4A = 0x1E and is not updated from far away, so the
+  replay never read its damage and the jar stayed at the old place. +0x4A =
+  0xFF updates it at any distance. **Seen** in both levels, with injected hits
+  by host and guest and the partner near or far: every jump and the final
+  break on both clients. In Zephyr both gem totals reached 27.
+- Balloons with a jar are type 0xD0 (199 and 224, only in Zephyr, update
+  0x8007658C). Only the balloon, a sphere 2240 units above the moby, takes
+  damage. The jar below it bursts the ball without effect. State 1 is the
+  fall. A closer partner streamed state 0 and undid the hit, so a falling one
+  is now kept and always sent. **Seen** with real cannonballs aimed by the
+  test, host and guest shooting, partner near and far: it fell on both, with
+  one gem each.
+- Building 38 destroyed by someone else: animation 8, prop 131, 0x800671C0 and
+  the soldier's AI +0x24 are set without the camera. A late joiner had none.
+- Juliet and Romeo moved only the speaker's camera.
+- Alone in the level, death still resets pens and plants, as in single player.

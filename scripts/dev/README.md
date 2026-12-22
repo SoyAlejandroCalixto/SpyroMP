@@ -109,3 +109,7 @@ The optional `RUN_LOG` overrides the run log destination.
 - New scripts that set `OPENPETE_*` variables must mention `WSLENV` (or carry
   the marker `wslenv-guard: no-launch`), or the engine build's wslenv fence
   fails.
+
+Scripted runs also read a physical controller. If one is connected, set
+`SDL_GAMECONTROLLER_IGNORE_DEVICES=0x045e/0x028e` (its vendor and product IDs)
+so its input cannot pause the game or leave the level mid-test.

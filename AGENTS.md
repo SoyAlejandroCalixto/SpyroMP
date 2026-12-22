@@ -106,6 +106,12 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - When a ride is kept local, a partner no longer sees it move. Draw the idle
   local copy under the rider and restore its position before the native update.
   Compare a suspicious replay with a solo run before calling it a sync bug.
+- When one player leads a scripted actor, claim it when the conversation opens
+  and keep the claim at any distance. Others hold a copy in a state the native
+  update ignores. Test both players claiming inside the network delay, and
+  check that the loser's camera mode and HUD are released.
+- Before a native script removes a linked actor, check that the network has not
+  removed it already. A second Despawn can loop forever.
 - For area cameras, test actual play positions and exits. A trigger that
   starts a round may cover only the approach to the arena.
 - For timed waves, check whether fixed and spawned actors share a type.

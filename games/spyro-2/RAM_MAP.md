@@ -1228,3 +1228,128 @@ same injections as the audit, not on screen.
   the soldier's AI +0x24 are set without the camera. A late joiner had none.
 - Juliet and Romeo moved only the speaker's camera.
 - Alone in the level, death still resets pens and plants, as in single player.
+
+## Scorch (level 41) audit, 2026-12-22
+
+NTSC-U, overlay `level_41`. Addresses come from the disassembly. Lines marked
+**Seen** were observed in isolated solo and host and guest runs with injected
+positions, hits and deaths. The failures below were
+seen before `spyro_mp_scorch.h`; the fixes are at the end of the section.
+
+- Level index 15, orbs 0x80069FDF (two orbs), talisman 0x8006B273, gems
+  0x8006AC40. 0x80067148: bit 1 Hunter, bit 2 Handel. It stays 0 on a client
+  that receives the orb from the partner (**Seen**). Moby update 0x8006F640,
+  spawn 0x8007E998, HUD update 0x8006F458 (mode 0x80066F30: 1 monkeys with
+  count 0x80066FEC, 2 flags with count 0x80067084). 213 fixed mobys, 11 more
+  from setup.
+- Hunter is moby 45, type 0x1B9, update 0x8007D410. AI +0x3C monkeys in order
+  43, 39, 38, 42, 40, 41, s16 +0x54 count, +0x56 timer. States: 0x5C walking,
+  0x5E under a tree, 0x5F catching (counts), 0x5D reward, 6, 7 and 0x61 hit by a
+  coconut, 0x5A and 0x5B retry. The first hit gives a retry, the second reloads
+  the level at the checkpoint (**Seen**). He sets camera mode 0x18.
+- Trees are mobys 32 to 37, type 0x1AC, update 0x8007B404, charge 0x20000.
+  Monkeys are 38 to 43, type 0x1A8, update 0x8007A954, AI +0 tree. Trees in
+  route order: 37, 33, 32, 36, 34, 35 (**Seen**).
+- Handel is moby 48, type 0x1AF, update 0x8007CDDC. AI +0x40 lists flagkeepers
+  30, 19, 9. He takes a flag when a keeper in state 7 has AI +0x38 below 4, and
+  counts keepers with +0x49 = 0x0B. 0x8006ABF8 and 0x8006ABF9 record one and two
+  returned flags. Three set bit 2 and award the orb (**Seen**).
+- Flagkeepers are type 0x1A6, update 0x800787E4. Superflame 0x100000 drops one:
+  state 2, 6 waiting to talk, 0x1E dialogue, 7 chase, 0x5B and 0x5C delivery,
+  0x5D done. Chase path AI +0x2C, index +0x38. AI +0x60, +0x74 and +0x80 point
+  to locally spawned mobys (flag, 0x23C, aim marker). AI +0x78 points to
+  0x801909DC, a busy word shared by the three keepers.
+- Levers are mobys 49, 50, 51, type 0x17E, update 0x80077FEC, damage 0x30000. AI +4 is the door,
+  +8 the flag controller (8, 18, 31, type 0x1AB, update 0x8007B03C). Door pairs
+  are 46 with 52 and 47 with 53, +0x49: 2 closed, 1 opening, 4 open. Lever 51
+  plays terrain animation 1 up to frame 0x1D, removes Greta (moby 4) and starts
+  whirlwind 62 (type 0x400, state 1) (**Seen**).
+- Greta is moby 4, then 156 for the talisman, type 0x1B0, update 0x8007D364.
+- Skill point: trees 157 to 161, 163 and 164, type 0x1F9, update 0x8007E074,
+  charge 0x20000. The shared counter is at 0x80194530. At 7 it sets 0x80064714
+  to 3 (**Seen** solo).
+
+Multiplayer failures before the fixes, all **Seen**:
+
+- Lever 51 hangs both games if Greta was already removed. A pressed it, died and
+  pressed it again. The network replays Greta's despawn after the reload, then
+  the flag code at 0x8007B36C despawns her a second time and 0x8004132C loops
+  forever at 0x8004134C. Two runs out of two; the same steps solo work.
+- Hunter's sync can overwrite a catch when the partner stands near him. The
+  monkey is gone but the count stays (2 of 6 and 5 of 6 in two runs), so the
+  challenge cannot advance. Three runs with the partner at the entrance worked.
+- A partner who walked up to Hunter during the reward camera replaced his state:
+  the award dialogue turned into a new round, with bit 1 set and no orb.
+- Hunter's cameras reach a partner at the entrance: modes 9 and 0x18, and mode 9
+  remained after the end. Hunter's second hit also reloads the partner's level.
+- A flagkeeper shot with the partner closer to the pole returned to state 0.
+- A chase stalls when the partner is closer to the keeper than the player
+  leading it, for example someone waiting at Handel, whose area the path crosses.
+- Two chases at once: the second delivery counted 2, then the other client's
+  Handel restored 1 and the keeper went back to state 7 at index 8. The partner
+  also got the delivery camera, modes 10 and 11, in the middle of a chase.
+- Each lever takes the partner's camera (mode 9, about 3.3 s) at any distance.
+- Skill point trees only count for whoever charges them, plus some replays. With
+  all seven broken between two players the counters ended at 4 and 5.
+- A death or late join leaves doors 46 and 52 closed for that client while the
+  partner has them open. Pressing lever 49 again opens them. A late joiner sees
+  whirlwind 62 only on approaching it.
+
+Verified: the full monkey challenge and one flag delivery with a distant partner,
+the Handel orb and the partner's later talk (flags 19 and 9 injected as already
+returned), levers and doors with both players present, a chase abandoned by
+death. Keeper dialogues were skipped by setting state 0x1E, because the probe
+could not open them. Not tested: disconnects, Greta's talisman, bomb hits on the
+partner, all three natural chases in one run, talking to Hunter after the
+partner's orb, native routes, 400 gems, re-entry, visuals.
+
+More native facts, from the disassembly:
+
+- States 0x63 and up do nothing in Hunter's update (0x8007D410) and in the
+  flagkeepers' (0x800787E4), so a copy can hold 0x63 and only take poses.
+- Checkpoint restores use bit 7 of +0x49. 0x80 on a lever keeps it down and
+  inert and sets anim 1 to frame 0x1D for lever 51. 0x81 on a flag puts it up at
+  once. The restored states are saved with 0x8004C214(address, size, 0x8006718C).
+- 0x8001F2E4 only ends camera modes 9 and 10. Hunter's mode 0x18 ends by clearing
+  the request at 0x80067FEC (**Seen**).
+- A returned keeper has +0x49 = 11, state 0x5D, and stands at the last point of
+  the path at AI +0x84. Handel counts the 11s only while bit 1 of 0x80067148 is
+  clear, then gives the orb at three. 0x8006ABF8 and 0x8006ABF9 mark one and two
+  returned. +0x49 of a keeper: 1 before Handel mentions it, 2 takes the flag.
+- A skill point palm holds its coconut in AI +0 until it is charged. Coconut
+  +0x49 = 2 gives the skill point and a life when it lands, 1 only falls.
+
+Fixes in `spyro_mp_scorch.h`, 2026-12-22. Every scripted actor is local. Players
+share facts, and whoever talks to Hunter or a keeper leads it at any distance.
+Checked in isolated host and guest runs, with positions, damage and keeper
+dialogues injected as in the audit (**Seen**):
+
+- Hunter: 6 of 6 and one orb with the partner beside him, walking up during the
+  reward camera, or joining mid-challenge. A partner's palm charge feeds him. The
+  leader failing, dying or disconnecting gives the partner a fresh challenge and
+  does not reload their level. Two claims at once: the lower slot keeps it.
+- Hunter's reward goes to whoever charged the palm of the sixth monkey. The
+  leader stops in state 0x5F with five counted (AI +0x54) and offers it. The
+  other client resumes that state, so its own Hunter counts six, zaps and gives
+  the orb. Seen with the finisher as host and as guest. Without an answer the
+  leader finishes alone (**Seen** with the finisher's messages blocked).
+- Everyone within 9000 units of a palm gets camera mode 0x18 with the leader's
+  current monkey at 0x80067FF0, and loses it on leaving or at the end (**Seen**
+  in the camera fields; framing not checked). In that mode Hunter's update also
+  restarts the round when Spyro is below AI +0x58, even in state 0x63, so
+  copies hold a very low value there.
+- The same players see the round's counter: mode 0x80066F30 = 1 and the count at
+  0x80066FEC, copied from the leader. **Seen** from 0 to 6 on both clients, off
+  on leaving the palms, at the end and after a death. Mode 1 replaces the tree
+  counter (mode 2), as in a native round. Nobody has looked at the drawn HUD.
+- Keepers: a partner at the pole or at Handel, two chases at once and one after the
+  other. Two simultaneous last deliveries gave one orb scene. A leader's death
+  leaves the keeper at its landing spot and the partner led it from there.
+- Levers: no camera for the partner. Doors, flags, anim 1, Greta and whirlwind
+  62 match after a late join and after a death, with no hang.
+- Palms: four and three between two players gave 7 and the skill point to both. Only
+  whoever dropped the last one got the life.
+
+Not tested: real superflame shots, natural keeper dialogues, Greta's talisman,
+three or more players, 400 gems, re-entry and visuals. Bombs thrown in a chase
+are only drawn for the player leading it.

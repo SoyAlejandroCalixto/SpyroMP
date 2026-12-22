@@ -223,6 +223,7 @@ static int speedway_level(unsigned level) {
 #define W_SKELOS 31
 #define W_BREEZE 33
 #define W_ZEPHYR 34
+#define W_SCORCH 41
 static int skelos_local(int i, uint32_t type);
 static int skelos_lizard(int i);
 static int skelos_stale(int i);
@@ -234,6 +235,7 @@ static int skelos_count(CPUState* cpu);
 static int breeze_local(int i, uint32_t type);
 static int breeze_mine(int i);
 static int zephyr_local(int i, uint32_t type);
+static int scorch_local(int i, uint32_t type);
 #define W_AI_MAX      256          /* bytes of AI block sent at most */
 #define W_SYNC_DIST   16000        /* we send only objects this close to us */
 #define W_EVERY       6            /* frames between sends (60 Hz / 6 = 10 Hz) */
@@ -610,6 +612,7 @@ static int local_script_actor(int i, uint32_t type) {
     if (s_level == W_SKELOS && skelos_local(i, type)) return 1;
     if (s_level == W_BREEZE && breeze_local(i, type)) return 1;
     if (s_level == W_ZEPHYR && zephyr_local(i, type)) return 1;
+    if (s_level == W_SCORCH && scorch_local(i, type)) return 1;
     if (type == 0xCE && (s_level == W_SKELOS || s_level == W_ZEPHYR)) return 1; /* spyro_mp_jar.h */
     /* Initial ice shells are setup mobys, but a refreeze reuses arbitrary
      * slots. Never apply a peer's shell update or despawn by slot. */
@@ -1104,6 +1107,7 @@ static int local_terrain_anim(uint32_t id) {
     if (s_level == W_BREEZE && ((id >= 1 && id <= 4) || id == 7)) return 1;
     /* Eight plants and the munitions scene, started by each client's own actor. */
     if (s_level == W_ZEPHYR && id <= 8) return 1;
+    if (s_level == W_SCORCH && id == 1) return 1; /* Lever 51 */
     /* Each native diode runs phase 3 once, including collision playback. */
     if (s_level == W_HURRICOS && (id < 6 || (id >= 11 && id <= 13) || (id >= 17 && id <= 22))) return 1;
     if (s_level == 12 && (id < 5 || id == 8)) return 1;
@@ -1487,6 +1491,7 @@ static void run_anim(const uint8_t* msg) {
 }
 
 #include "spyro_mp_zephyr.h"
+#include "spyro_mp_scorch.h"
 #include "spyro_mp_jar.h"
 
 static void restore_water_animation(CPUState* cpu, unsigned id, unsigned frame) {
@@ -1826,6 +1831,10 @@ static void on_talk_check(CPUState* cpu) {
         ((npc == s_base + 31 * W_MOBY && beach.remote && s_frame < beach.until) ||
          (npc == s_base + 41 * W_MOBY && beach.mask == 127 &&
           beach.winner != (unsigned)spyro_mp_net_my_slot() && !(psx_mod_read_byte(W_LEVEL_ORBS + 6) & 1)))) {
+        cpu->v0 = 0;
+        return;
+    }
+    if (scorch_active() && scorch_talk_blocked(npc)) {
         cpu->v0 = 0;
         return;
     }
@@ -3962,6 +3971,10 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         if (zephyr_active()) zephyr_receive(msg);
         return;
     }
+    if (len == sizeof(ScorchRoom) && msg[0] == 'V' && msg[1] == W_SCORCH) {
+        if (scorch_active()) scorch_receive(msg, from);
+        return;
+    }
     if (len == sizeof(JarRoom) && msg[0] == W_JARS_MSG) { jar_receive(msg); return; }
     if (len == sizeof(ZephyrSeeds) && msg[0] == 'V' && msg[1] == W_ZEPHYR) {
         if (zephyr_active()) zephyr_seeds_receive(msg);
@@ -4264,6 +4277,7 @@ void spyro_mp_world_reset(void) {
     s_test_gem = 0;
     memset(&breeze, 0, sizeof breeze);
     memset(&zephyr, 0, sizeof zephyr);
+    memset(&scorch, 0, sizeof scorch);
     memset(&jars, 0, sizeof jars);
     s_plate_latched = 0;
     s_water_finished = 0;
@@ -4439,12 +4453,14 @@ static void world_vblank(CPUState* cpu) {
     if (level == W_SKELOS && state == 3) skelos.reload = 1;
     if (my_slot < 0 || demo || (level && level != W_BREEZE)) memset(&breeze, 0, sizeof breeze);
     if (my_slot < 0 || demo || (level && level != W_ZEPHYR)) memset(&zephyr, 0, sizeof zephyr);
+    if (my_slot < 0 || demo || (level && level != W_SCORCH)) memset(&scorch, 0, sizeof scorch);
     if (my_slot < 0 || demo || (level && level != jars.room.level)) {
         memset(&jars, 0, sizeof jars);
         jars.room.level = (uint8_t)level;
     }
     if (state == 3) jars.base = 0;
     if (level == W_ZEPHYR && state == 3) zephyr_reload();
+    if (level == W_SCORCH && state == 3) scorch_reload();
     if (!speedway_level(level) || level != s_level || my_slot < 0 || demo || state == 3 || base != s_base) {
         course.attempt = 0;
         speedway_wait(0);
@@ -4498,12 +4514,14 @@ static void world_vblank(CPUState* cpu) {
             if (level == W_BREEZE && breeze.room.tag && s_frame % 20 == 0) breeze_send();
             if (jar_level(level) && jars.count && s_frame % 20 == 5) jar_send();
             if (level == W_ZEPHYR && zephyr.room.tag && s_frame % 20 == 0) { zephyr_send(); zephyr_seeds_send(); }
+            if (level == W_SCORCH && (state == 1 || state == 4)) scorch_idle_send();
             /* The coach can offer the next match before dialogue ends. */
             if (state == 1 && s_frame % 15 == 0 &&
                 ((level == W_GLACIER && psx_mod_read_byte(W_LEVEL_ORBS + 11)) ||
                  (level == W_SKELOS && (psx_mod_read_byte(W_LEVEL_ORBS + 10) || psx_mod_read_byte(W_TALISMANS + 10))) ||
                  (level == W_BREEZE && psx_mod_read_byte(W_BREEZE_ORBS)) ||
                  (level == W_ZEPHYR && (psx_mod_read_byte(W_ZEPHYR_ORBS) || psx_mod_read_byte(W_TALISMANS + 13))) ||
+                 (level == W_SCORCH && psx_mod_read_byte(W_SCORCH_ORBS)) ||
                  (level == W_HURRICOS && h_awarded()) ||
                  (level == W_AQUARIA && (psx_mod_read_byte(W_LEVEL_ORBS + 5) & 7)) ||
                  (level == W_COLOSSUS && (psx_mod_read_byte(W_LEVEL_ORBS + 3) & 7)) ||
@@ -4577,6 +4595,7 @@ static void world_vblank(CPUState* cpu) {
     if (skelos_active()) skelos_project(&me, peers, n);
     if (breeze_active()) breeze_tick(&me, peers, n);
     if (zephyr_active()) zephyr_tick(&me, others, n_others, peers, n);
+    if (scorch_active()) scorch_tick(&me, peers, n);
     jar_tick(peers, n);
     plate_tick(n_others);
     if (level == W_SUNNY) {

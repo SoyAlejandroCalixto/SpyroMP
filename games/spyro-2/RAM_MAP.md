@@ -913,3 +913,80 @@ builders. No fallback damage injections fired in auto, late or split.
   T3046. Host got mask 2 by T2746 without leaving spawn or interrupting
   gameplay. Host approached at T3600 and spoke to Tok. Both still had
   one total orb. Dialogue text and visual framing were not captured.
+
+Skelos Badlands (level 31, index 10), 2026-12-21. Seen in isolated host and
+guest runs unless marked as disassembly:
+
+- Objective bits at 0x80067148 and in the orb mask: 1 = lizard round 1,
+  2 = round 2, 4 = bones. 0x80066FEC counts bones. Groups at 0x800670E0:
+  2 = round 2 lizards (29,31,33,35,38,39,41,44), 3 = round 2 villagers,
+  4 = round 1 lizards (165-172), 5 = round 1 villagers (157-164).
+- NPC 52 (type 0x62) owns both rounds. It reads the group counts at return
+  addresses 0x8007D520 and 0x8007D568, sets the bit, zaps at 0x8007D5CC,
+  then queues AI +5 = 2 and enters state 94 (walk to the second post). AI
+  +2 is the dialogue line, +5 the pending branch (nonzero starts on
+  approach). AI +0x3C is the bridge's terrain animation (0), -1 once
+  started. AI +0x44 marks one-time steps: 1 = round 2 lizards awake
+  (0x8007D7B4), 2 = villagers swapped (0x8007D8BC), 4 = line 5 after a
+  reload, 8 = moved.
+- Its introduction runs states 93, 90, 92 and 91. State 90 lasts about 250
+  ticks in single player with camera 9. It is not a hang.
+- Lizards (type 0x49): 5 = hit, 4 = eating a villager. State 4 locks Spyro
+  (0x8006A1FC), then 10 and 11 play the scene and reload the level.
+- Toads (type 0x59: 8,12,14,20,21,45,46,49): 4 = hit. The hit spawns the
+  bone (type 0x65, AI +0 = its toad). Pickup at 0x8007E7DC reads only the
+  local Spyro and sets the toad's AI +0x1C. A reload removes a toad with
+  that word set. Update radius 32, so a distant toad freezes in state 4.
+- NPC 56 starts the bone reward when 0x80066FEC is 8 and bit 4 is clear
+  (0x8007DB54), then zaps at 0x8007DB2C. Skeleton 151 plays the closing
+  scene and locks Spyro.
+- spyro_mp_skelos.h keeps NPCs 52 and 56, the skeleton, the toads and the
+  introduction's eggs local. It shares hits, bones, the bridge, round 2 and
+  one claimed finisher per objective. The others get the orb where they
+  stand and hear the reward when they approach.
+- Runs in .ignore/skelos: n_b (4 + 4 bones), n_blate and n_late (late
+  joins), n_h and n_g (both rounds, each role finishing), n_f (defeat),
+  n_bd (death with a bone on the floor), tie_b (last two bones at once),
+  tie_l1 and tie_l2 (4 + 4 lizards), n_solo. Positions, health and pad were injected. Toad 14 needed
+  injected damage. n_f and the tie runs injected hits or pickups. Not
+  checked: two last lizards hit on the same tick, rendering, level exit and re-entry, power-up gates, rocket,
+  sealed chest, ? vase, cacti and the 400 gem total.
+- Native reloads bring back the lizards of an unfinished round and clear
+  their collected bits. The 'L' summary of a client that did not reload used
+  to kill them again. Lizard deaths now travel in the Skelos message with an
+  attempt number. A defeat, or a death with nobody else at the fight, opens
+  a new attempt. Clients that did not reload restore the lizards from a copy
+  taken when the level loaded. Round 2 lizards wait in state 50 until their
+  AI +0x64 is 0 (0x8007D898).
+- The defeat scene lasts about 180 ticks. Its lizard must not be overwritten
+  meanwhile or the scene never ends. A player in it must not stream lizards
+  or villagers either.
+- Runs d_solo, d_duo, d_die, d_keep, d_near, d_far, d_late and d_r2 cover
+  defeat, death, a partner fighting, beside the fight or far away, joining
+  mid-round, and round 2. d_r2 injected the round 1 bit. Hits were injected.
+- Round start: a lizard in state 0 with Spyro within 8000 and above it sets
+  AI +0x3C to 1 and moby +0x4A to 0xFF for its whole group (0x8007C26C to
+  0x8007C3FC). AI +0x34 then counts down to its emergence. AI +0x1C is the
+  spawned mound (type 0x47), valid only on the local client.
+- After a native reload in round 2 only lizard 29 has a nonzero +0x4A (24),
+  so only 29 starts the group. With 29 shared as dead the round never
+  started. The owner's two games showed that state. Clients now send whether
+  their round is dormant or running. A round with kills that nobody runs for
+  120 frames opens a new attempt. A returning client gets the running fight
+  from its partner. AI +0x1C is never copied.
+- Runs x_dead and x_back (29 killed, then both or one die), x_user (the
+  owner's state, injected) and x_hand (return to a running round 1). The
+  lizards emerged without injection. Hits, deaths and positions were
+  injected.
+- Lizard counter: 0x8007C470 sets 0x80066F30 to the group (4 or 2) only on
+  the client that starts the round. The lizards then write 8 minus the living
+  to 0x80067084. 0x8007D538 clears the group only for the finisher. The mod
+  sets it for players at the round and clears it when someone else wins.
+- After its first bite a lizard's path has ended. The mod used to put it back
+  in state 1 for distant players; it then walked off the floor to z 0 and
+  could not be killed (owner's lizard 39, reproduced with 33). It now waits in
+  state 2. If nobody is at the round, the round starts over without a scene.
+- Round 2 villagers sleep in state 50 with AI +0x4C = 2. 0x8007D9C4 wakes
+  them once: AI +0x4C = 0, z +0xFA0. Never stream a sleeping one.
+- Runs y_far and y_ret (both leave, then return), z_hud (late guest),
+  x_vil (villager wake). Hits and positions were injected.

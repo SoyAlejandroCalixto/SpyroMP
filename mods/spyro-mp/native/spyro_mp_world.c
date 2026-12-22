@@ -220,6 +220,15 @@ static int speedway_level(unsigned level) {
 #define W_FOREMAN     267
 #define W_MAX_MOBYS   512
 #define W_GLACIER 32
+#define W_SKELOS 31
+static int skelos_local(int i, uint32_t type);
+static int skelos_lizard(int i);
+static int skelos_stale(int i);
+static int skelos_share(int i);
+static int skelos_asleep(int i);
+static void skelos_drop_mound(uint32_t ai);
+static int skelos_started(uint32_t m);
+static int skelos_count(CPUState* cpu);
 #define W_AI_MAX      256          /* bytes of AI block sent at most */
 #define W_SYNC_DIST   16000        /* we send only objects this close to us */
 #define W_EVERY       6            /* frames between sends (60 Hz / 6 = 10 Hz) */
@@ -593,6 +602,7 @@ static unsigned glacier_builder_bit(int i) {
 /* These scripts drive local camera or player state. Their shared effects
  * travel through the level event or purchase summaries. */
 static int local_script_actor(int i, uint32_t type) {
+    if (s_level == W_SKELOS && skelos_local(i, type)) return 1;
     /* Initial ice shells are setup mobys, but a refreeze reuses arbitrary
      * slots. Never apply a peer's shell update or despawn by slot. */
     if (s_level == W_GLACIER && i >= s_count && (type == 0x4B || type == 0xA2)) return 1;
@@ -830,7 +840,7 @@ static void announce_despawns(void) {
     for (int i = 0; i < s_setup && n < 64; ++i) {
         const uint32_t m = s_base + (uint32_t)i * W_MOBY;
         const uint32_t type = moby_type(m);
-        if (s_desp_done[i] || type == 1 || local_script_actor(i, type) || !despawned_i(i)) continue;
+        if (s_desp_done[i] || type == 1 || skelos_lizard(i) || local_script_actor(i, type) || !despawned_i(i)) continue;
         if (i >= s_count && (moby_type(m) != s_setup_type[i] || s_setup_type[i] == 0x78)) continue;
         const uint16_t idx = (uint16_t)i;
         memcpy(msg + 8 + 2 * n++, &idx, 2);
@@ -1081,6 +1091,7 @@ int spyro_mp_world_gate_started(uint32_t id) {
 
 static int local_terrain_anim(uint32_t id) {
     if (s_level == W_GLACIER && id == 5) return 1; /* Catapult */
+    if (s_level == W_SKELOS && !id) return 1; /* Bridge, shared by NPC 52 */
     /* Each native diode runs phase 3 once, including collision playback. */
     if (s_level == W_HURRICOS && (id < 6 || (id >= 11 && id <= 13) || (id >= 17 && id <= 22))) return 1;
     if (s_level == 12 && (id < 5 || id == 8)) return 1;
@@ -1214,6 +1225,7 @@ static void on_water_probe(CPUState* cpu) {
 }
 
 #include "spyro_mp_glacier.h"
+#include "spyro_mp_skelos.h"
 
 /* At the controller's distance check, all six dancer states are available.
  * Count each once, even when a remote snapshot replays a regeneration. */
@@ -1945,7 +1957,7 @@ static void send_summary(void) {
         const uint32_t m = s_base + (uint32_t)i * W_MOBY;
         const uint32_t type = moby_type(m);
         if (type == 1 && (s_gem_done[i] || gem_picked(m))) msg[10 + (i >> 3)] |= (uint8_t)(1u << (i & 7));
-        else if (type != 1 && !local_script_actor(i, type) && despawned(m))
+        else if (type != 1 && !skelos_lizard(i) && !local_script_actor(i, type) && despawned(m))
             msg[10 + bytes + (i >> 3)] |= (uint8_t)(1u << (i & 7));
     }
     if (spyro_mp_net_send_msg(msg, 10 + 2 * bytes)) ++s_sum_sent;
@@ -2132,7 +2144,9 @@ static void send_owned(const Player* me, const Player* others, int n_others) {
         const uint32_t m = s_base + (uint32_t)i * W_MOBY;
         const uint32_t type = moby_type(m);
         if (type == 1 || type == 200 || type == 0x78 || local_script_actor(i, type) ||
-            gone_byte(m) || !tracked(i)) continue;
+            gone_byte(m) || !tracked(i) || skelos_stale(i) || skelos_asleep(i)) continue;
+        if (skelos_lizard(i) && !skelos_started(m)) continue; /* asleep, nothing to tell */
+        const int share = skelos_share(i);
         const uint32_t p = psx_mod_read_word(m);
         const int gone = i < s_count && !in_ram(p);
         const int32_t x = rd(m + 0x0C), y = rd(m + 0x10), z = rd(m + 0x14);
@@ -2140,16 +2154,16 @@ static void send_owned(const Player* me, const Player* others, int n_others) {
         /* A respawned player can own the old spawn while the survivor has
          * the only advanced path. Publish that path even outside our cell. */
         const int glacier_summary = glacier_shared(i, type) && type != 0x5A && s_frame % W_SUMMARY == 0;
-        if (!boss && !glacier_shared(i, type) && dist2(me, x, y, z) > (int64_t)W_SYNC_DIST * W_SYNC_DIST) continue;
+        if (!boss && !share && !glacier_shared(i, type) && dist2(me, x, y, z) > (int64_t)W_SYNC_DIST * W_SYNC_DIST) continue;
         if (s_level == 12 && type == W_IDOL_FISH) {
             if (!idol_send_fish(i, psx_mod_read_byte(m + 0x48), me->slot)) continue;
-        } else if (!boss && !glacier_summary && !we_own(me, others, n_others, x, y, z)) continue;
+        } else if (!boss && !share && !glacier_summary && !we_own(me, others, n_others, x, y, z)) continue;
         /* Share rescues via despawns only. Intermediate phases start a
          * camera, queue King Flippy and release the local controls. */
         if (s_level == W_AQUARIA && type == W_AQUARIA_SEAHORSE) continue;
         const int ai = gone ? 0 : s_ai_len[i];
         const uint32_t h = hash_object(m, ai);
-        if (!glacier_summary && h == s_sent_hash[i] && (moby_type(m) == 1 || ++s_sent_age[i] < W_RESEND)) continue;
+        if (!glacier_summary && !share && h == s_sent_hash[i] && (moby_type(m) == 1 || ++s_sent_age[i] < W_RESEND)) continue;
         const int need = 4 + W_MOBY + ai;
         if (len && len + need > SPYRO_MP_MSG_MAX) {
             msg[1] = (uint8_t)count;
@@ -3603,6 +3617,7 @@ static void shot_receive(const uint8_t* msg, int bubble) {
 /* Sunny Beach. Group 1 is queried before Gromit's zap, potentially in
  * the same update as the last break. Wait for concurrent claims to settle. */
 static void sunny_count(CPUState* cpu) {
+    if (s_level == W_SKELOS && skelos_count(cpu)) return;
     if ((cpu->ra == 0x80079EACu || cpu->ra == 0x8007373Cu) && s_base && s_level == W_HURRICOS &&
         cpu->a0 == 1 && psx_mod_read_word(W_LEVEL_ADDR) == W_HURRICOS) {
         g_mp_api->base(cpu);
@@ -3916,6 +3931,10 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         if (glacier_active()) glacier_receive(msg);
         return;
     }
+    if (len == sizeof(SkelosRoom) && msg[0] == 'V' && msg[1] == W_SKELOS) {
+        if (skelos_active()) skelos_receive(msg, from);
+        return;
+    }
     if (len == sizeof(CrushShot) && msg[0] == 'F' && msg[1] == W_CRUSH) {
         if (me && s_level == W_CRUSH) crush_receive(msg);
         return;
@@ -4083,6 +4102,11 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         const uint32_t type = moby_type(m);
         if (local_script_actor(idx, type)) continue;
         if (level == W_AQUARIA && type == W_AQUARIA_SEAHORSE) continue;
+        const int lizard = level == W_SKELOS && type == 0x49;
+        /* The scene belongs to its player, here or there. */
+        if (skelos_stale(idx) || (lizard && (skelos_eating(src[0x48]) || skelos_eating(psx_mod_read_byte(m + 0x48))))) continue;
+        /* State 5 is a hit that ends in death: the closest player may not know yet. */
+        if (lizard && psx_mod_read_byte(m + 0x48) == 5 && src[0x48] != 5) continue;
         if (level == 12 && type == W_IDOL_FISH && (gone || ai != W_FISH_AI)) continue;
         if (gone_byte(m) || src[0x48] >= 0xFDu) continue;   /* 'D' does those */
         if ((uint32_t)(src[0x36] | src[0x37] << 8) != type) continue;   /* not the same object */
@@ -4116,6 +4140,7 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         } else {
             int keep = we_own(me, others, n_others, rd(m + 0x0C), rd(m + 0x10), rd(m + 0x14));
             if (level == W_GLACIER) keep = glacier_keep(idx, type, m, p, src, ai, keep);
+            if (lizard && ai > 0x3C && !skelos_started(m) && memcmp(src + W_MOBY + 0x3C, "\0\0\0", 4)) keep = 0;
             if (keep) { ++s_kept_n[idx]; continue; }
         }
         /* A switch from idle delivered by the network is not a local hit,
@@ -4147,7 +4172,7 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
                 w = (w & ~0xFF0000u) | (psx_mod_read_word(m + off) & 0xFF0000u);
             if (level == W_GLACIER && type == 0x61 && off == 0x48 && src[0x48] == 1)
                 w &= ~0xFF00u; /* the remote flame must not lock this player */
-            if (level == 12 && type == W_IDOL_FISH && off == 0x18)
+            if (((level == 12 && type == W_IDOL_FISH) || lizard) && off == 0x18)
                 w &= ~0x10000u;
             psx_mod_write_word(m + off, w);
         }
@@ -4155,6 +4180,10 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
             for (int off = 0; off < ai; off += 4) {
                 uint32_t w; memcpy(&w, src + W_MOBY + off, 4);
                 if (boss && (off == 0x24 || off == 0x40)) continue;
+                if (lizard && off == 0x1C) { /* our own mound, until it comes out */
+                    if (!w) skelos_drop_mound(p);
+                    continue;
+                }
                 if (level == W_GLACIER && type == 0x50 && off >= 0x2C) continue;
                 if (level == W_GLACIER && type == 0x61 && off == 0x80) continue; /* local ice */
                 if (level == W_GLACIER && type == 0x61) {
@@ -4356,6 +4385,8 @@ static void world_vblank(CPUState* cpu) {
         ice.room.catapult = catapult;
     }
     if (level == W_GLACIER && state == 3) ice.reload = 1;
+    if (my_slot < 0 || demo || (level && level != W_SKELOS)) memset(&skelos, 0, sizeof skelos);
+    if (level == W_SKELOS && state == 3) skelos.reload = 1;
     if (!speedway_level(level) || level != s_level || my_slot < 0 || demo || state == 3 || base != s_base) {
         course.attempt = 0;
         speedway_wait(0);
@@ -4400,9 +4431,11 @@ static void world_vblank(CPUState* cpu) {
                 if (ice.dirty || s_frame % 30 == 0) glacier_send();
             } else if (level == W_GLACIER && (ice.room.catapult || ice.room.rescues) &&
                        s_frame % 30 == 0) glacier_send();
+            if (level == W_SKELOS && (state == 1 || state == 4) && skelos.room.tag && s_frame % 30 == 0) skelos_send();
             /* The coach can offer the next match before dialogue ends. */
             if (state == 1 && s_frame % 15 == 0 &&
                 ((level == W_GLACIER && psx_mod_read_byte(W_LEVEL_ORBS + 11)) ||
+                 (level == W_SKELOS && (psx_mod_read_byte(W_LEVEL_ORBS + 10) || psx_mod_read_byte(W_TALISMANS + 10))) ||
                  (level == W_HURRICOS && h_awarded()) ||
                  (level == W_AQUARIA && (psx_mod_read_byte(W_LEVEL_ORBS + 5) & 7)) ||
                  (level == W_COLOSSUS && (psx_mod_read_byte(W_LEVEL_ORBS + 3) & 7)) ||
@@ -4451,6 +4484,7 @@ static void world_vblank(CPUState* cpu) {
     }
     if (level == W_HURRICOS) h_sample(&me, others, n_others);
     if (level == W_GLACIER && glacier_active()) glacier_sample(my_slot);
+    if (skelos_active()) skelos_sample(my_slot, peers, n);
     if (spyro_mp_take_command(line)) cheat_command(line, &me, others, n_others);
     if (speedway_level(level)) {
         speedway_tick(my_slot, n, 0);
@@ -4472,6 +4506,7 @@ static void world_vblank(CPUState* cpu) {
             rd(george + 12), rd(george + 16), rd(george + 20));
         glacier_project(n);
     }
+    if (skelos_active()) skelos_project(&me, peers, n);
     plate_tick(n_others);
     if (level == W_SUNNY) {
         sunny_boxes_tick(my_slot, 0);

@@ -141,6 +141,22 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   Overwrite what the spawn took from the local Spyro or camera. Check its
   first update for line-of-sight tests against the local Spyro.
 
+- When every client evaluates the same group count or item counter, hold
+  back the final value until one finisher is chosen. Filtering the zap
+  afterwards still leaves the queued dialogue and camera behind. Leave the
+  native reward conversation queued for the others to start on approach.
+- If an enemy drops a required item locally, share the hit and the pickup
+  as separate events. Sharing only the despawn loses the item for everyone
+  who did not see the drop, including after a death or a late join.
+- A native death can freeze outside the actor's update radius. Finish it
+  with a timeout on clients that are far away.
+
+- Compare a failed challenge with single player. If the native reload
+  resets its enemies, a surviving client's summary must not kill them again.
+  Tag challenge kills with an attempt and restart every client together.
+  Check that the enemy that starts the challenge is still alive on resume.
+  Never return an enemy to a walking state after its path has ended.
+
 - Test hidden enemies before activation and on the first shared action.
   Check pending damage before replacing their local visibility.
 - When a streamed enemy consumes a link or despawns, check which local

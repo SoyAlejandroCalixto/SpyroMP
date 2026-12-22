@@ -640,6 +640,38 @@ hits. In another run the guest finished alone and both received 400 gems
 after native results confirmation. Replay clocks caught up. Visual
 placement, pauses and disconnects remain unverified.
 
+### Metro Speedway orb challenge (level 35), audit 2026-12-22
+
+Sources: NTSC-U level_35/moby_update assembly, RAM dump and isolated runs
+in .ignore/metro. Types in hex. The challenge stays individual by owner
+decision: loot reaches the water before a partner could get there.
+
+- Actor 27 (205, Mayor) gives the challenge. AI +2 selects the dialogue:
+  0 busy, 1 offer, 4 failure, 5 repeat win, 6 first win. AI +4 is the
+  answer (2 accepts). The offer needs the all-in-one race word at
+  0x80061960 + 0x58 (0x80078254).
+- 0x8006ABF8 = challenge running, ABF9 = failed, ABFA = won. Each change is
+  also stored in the checkpoint and followed by a personal reload.
+- Actor 46 (51) is the thief. It follows a 300 point path from AI +0, at a
+  speed that depends on the local Spyro (0x80077424 to 0x80077544).
+- Actors 34 to 45 (37) are the 12 fixed targets. +0x49 is 1 when aimed at,
+  2 when hit and 3 once its loot is out. The spawn at 0x80076CE4 creates a
+  dynamic 237 (loot). The thief's shot is a dynamic 24E.
+- Loot 237: state 3 collects it and adds 1 to 0x80066FEC (0x80078DAC).
+  State 4 hits the ground and sets ABF9 (0x80078DD4). At 12 the Mayor
+  sets AI +2 to 6 or 5 and reloads (0x80077E60). Spyro action 0x2C also
+  fails the attempt.
+- 0x80061970 + 0x58 is 200 until the first win is confirmed, then 0. It
+  picks dialogue 6 (sets bit 0 of 0x80067148, orb 0x80069FDE) or 5.
+  Ocean, Icy and Canyon use it the same way (stride 0x58). merge_orbs
+  clears it when the orb comes from a peer, so a repeat picks 5.
+- Verified with injected race wins and positions, native talk, thief, loot,
+  award and results: solo, both at once, guest or host finishing, one
+  failing. Attempts stay separate. The total stays at 1 after a repeat.
+  The orb is sent during the award dialogue and the results menu. Before
+  that, the peer waited until the winner left the menu. A guest without the race win received
+  its 400 gems. Its access to the offer follows from the code, not tested.
+
 ### Speedway victory before confirmation
 
 Ocean NTSC-U 0x80070790 checks four category words at 0x80061950 and

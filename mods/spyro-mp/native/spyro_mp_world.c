@@ -2085,6 +2085,11 @@ static int merge_orbs(unsigned n, uint8_t flags) {
     if (!missing) return 0;
     psx_mod_write_byte(W_LEVEL_ORBS + n, have | missing);
     psx_mod_write_byte(W_TOTAL_ORBS, (uint8_t)(psx_mod_read_byte(W_TOTAL_ORBS) + popcount8(missing)));
+    /* The challenge giver keeps its own "first win pending" word. Clear it
+     * with the shared orb, or a repeat plays the award scene again. */
+    static const uint8_t courses[] = {7, 14, 19, 24};
+    for (unsigned i = 0; i < 4; ++i)
+        if (n == courses[i] && (missing & 1)) psx_mod_write_word(0x80061970u + i * 0x58, 0);
     return 1;
 }
 
@@ -4451,6 +4456,11 @@ static void world_vblank(CPUState* cpu) {
         /* Paused or talking in the same level: gems picked up meanwhile by
          * the others still count (only the counters are written). */
         const int same = my_slot >= 0 && !demo && level && s_base && base == s_base && level == s_level;
+        /* A challenge win goes straight from the reload to the dialogue and
+         * the results menu. Share the orb without waiting for gameplay. */
+        if (my_slot >= 0 && !demo && speedway_level(level) && (state == 1 || state == 2) &&
+            !course.attempt && s_frame % 15 == 0 &&
+            (psx_mod_read_byte(W_LEVEL_ORBS + psx_mod_read_word(W_LEVEL_INDEX)) & 1)) send_progress();
         /* A racer at a pause or conversation is still in the attempt.
          * Keep the last snapshot alive without running any actors here. */
         if (same && (state == 4 || state == 1) && speedway_level(level) && course.attempt &&

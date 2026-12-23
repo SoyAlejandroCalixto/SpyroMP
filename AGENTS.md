@@ -21,6 +21,11 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   during the lead-in animation. Keep the request local before that lock.
   Test the last enemy dying on either side of the final rescue.
 
+- When a scripted walker keeps its path cursor outside its AI block, let one
+  client lead it and send the cursor with the pose. Resolve two claims by the
+  furthest cursor. Mirror the items it eats from the leader's list, and send the
+  leader any item a partner spawns.
+
 - For respawning targets, distinguish a native revival from an idle actor
   created by a checkpoint reload. Compare the same target IDs after one
   client dies. When all players leave a moving platform, verify that its
@@ -53,6 +58,9 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   Check whether the native blink selects palette entries. Reuse its timing
   for the disabled label and hint, then verify adjacent labels keep their
   colours and the original highlight returns when the action unlocks.
+
+- In each new level, look for actor types that an earlier level already needed a
+  module for, and enable it there. The register holding the actor can change per level.
 
 - When a replica skips native movement, verify its local collision bucket
   after crossing a cell boundary. Test the actual attack from the guest.
@@ -98,6 +106,24 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   board. Many write the local Spyro's position or velocity from the actor
   state alone, so streaming that state moves or kills a bystander. Compare a
   partner beside the actor with one at the level entrance, then fail the ride.
+- When a landing starts a scene and a checkpoint reload, share the terrain change
+  but keep the scene for one player. Test both landing within the network delay.
+- In a challenge with several targets, the zap and reward scene go to whoever ends
+  it, not to whoever started it, unless that needs excessive complexity. Everyone
+  still gets the orb. Test host and guest finishing, two last hits crossing and
+  the finisher dying before the thanks. The native end can start before the last
+  target has despawned, so hold it until the hand-over.
+- A shared challenge should outlive whoever started it. Keep its progress while
+  another player is in the level and let one of them take over if the starter leaves.
+  Test the starter dying, everyone dying together, and the new leader dying alone.
+- When a round changes hands, send the script's cursor, timers and targets with the
+  poses. Block the old leader's checkpoint dialogue before its first update, or it
+  restarts a round someone else is playing. Measure "near" from every remaining
+  target, and have the test partner follow the round.
+- Before calling a death handled, check what the native script does on the ticks
+  before the reload. It may cancel the challenge first and broadcast that as its end.
+- When a session can end mid-round, restore every actor held as a copy before
+  clearing the mod state. Test the leader disconnecting during the round.
 - When a counter only changes on the client that removes the actor, a network
   removal leaves it behind. Split the targets between both players, then fail
   and retry: removals replayed after the reload can make the goal unreachable.
@@ -126,6 +152,9 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   fixed actor can have a zero inferred AI size despite needing motion data.
   Check adjacent actors with identical AI pointers. A marker with no storage
   can otherwise overwrite a local controller through an unrelated update.
+  A streamed pointer to a locally spawned object can name a slot already freed
+  on the other client. A native write there can freeze its game. Test enemies
+  that hold or throw objects with the partner far away.
   When a controller spawns linked effects, share the triggering event and
   let each client allocate and remove its own children. Test overlapping
   removals and an observer outside the activation radius.
@@ -222,6 +251,15 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 
 ## Owner rules
 
+- For every orb challenge in each new level, evaluate two behaviours and include
+  the verdict in the level audit:
+  1. The reward scene goes to whoever ends the challenge, not whoever started it.
+  2. The challenge continues with its progress when whoever started it dies or
+     leaves, while another player is taking part.
+  Decide each one yourself. Skip it when the challenge is individual by design,
+  such as speedways and personal rides, when being hit is the failure rule, as in
+  Scorch's flag chase, when another behaviour plays better, or when it needs
+  excessive technical debt. Say which ones you skipped and why.
 - When the owner names a level for a polish pass, start with a two-client
   completion audit. Map the route to 100% from the guidebook, native scripts
   and reliable walkthroughs as needed. Cover gems, orbs, talisman where

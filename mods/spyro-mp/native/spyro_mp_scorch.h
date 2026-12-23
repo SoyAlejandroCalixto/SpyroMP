@@ -34,6 +34,8 @@ typedef struct {
     uint8_t heir;                 /* slot + 1 of whoever felled the last monkey and takes the reward */
     uint8_t line;                 /* dialogue line of the leader's Hunter, for the heir */
     uint8_t count;                /* 1 + monkeys on the leader's counter, 0 while it is off */
+    uint8_t phase, leg;           /* state of the leader's Hunter and the point of his route he walks to */
+    uint8_t drops;                /* rounds the sender left by dying or falling, not by failing */
     ScorchPose pose[SC_ACTORS];
 } ScorchRoom;
 
@@ -53,6 +55,10 @@ static struct {
     uint8_t camera, declined;     /* we set the round's camera; the heir never answered */
     uint8_t among, counter;       /* our Spyro is among the palms; we show the leader's counter */
     uint32_t floor;               /* AI +0x58 while the reward is on offer */
+    ScorchRoom round;             /* the round we follow, as last heard */
+    int round_of;                 /* and whose it is */
+    uint16_t arena;               /* slots alive among the palms */
+    unsigned widowed;             /* since when that round has nobody */
     unsigned palm_replay[SC_MONKEYS], terrain_at, late[3], full, offered;
     uint32_t coconut[SC_PALMS];
 } scorch;
@@ -130,6 +136,10 @@ static void scorch_idle_send(void) {
 static void scorch_reload(void) {
     if (scorch.reload) return;
     scorch.reload = 1;
+    /* Hit by a coconut (0x5A, 0x5B, 0x61) Hunter fails for everyone. */
+    if ((scorch.room.leads & (1u << SC_HUNT)) && !scorch.room.heir && scorch.room.phase >= 0x5C && scorch.room.phase <= 0x5F &&
+        scorch.room.phase != 0x5D) ++scorch.room.drops;
+    scorch.room.phase = 0;
     scorch.room.leads = scorch.room.heir = scorch.room.target = scorch.room.count = 0;
     if (scorch.room.tag) scorch_send();
 }
@@ -481,6 +491,72 @@ static void scorch_show_monkey(int j) {
     psx_mod_write_word(head, m);
 }
 
+/* The player who led the round died, fell or left. Whoever is still among the
+ * palms goes on from the same tree with the monkeys already caught. */
+static void scorch_adopt(uint32_t hunter, uint32_t ai) {
+    ScorchRoom* r = &scorch.room;
+    const ScorchRoom* p = &scorch.round;
+    const uint8_t bit = 1u << SC_HUNT;
+    const uint32_t route = psx_mod_read_word(ai + 0x38);
+    int caught = 0;
+    scorch_rest(SC_HUNT, 1);
+    scorch.puppet &= (uint8_t)~bit;
+    if (!(scorch.resting & bit) || !in_ram(route)) return;
+    for (int j = 0; j < SC_MONKEYS; ++j) {
+        if (!(p->caught & (1u << j))) continue;
+        ++caught;
+        scorch_hide_monkey(j);
+        mark_collected(SC_MONKEY + j);
+        scorch.hidden &= (uint8_t)~(1u << j);
+    }
+    /* The last one was already in his hands: he still has to count it. */
+    const int last = caught >= SC_MONKEYS;
+    wr16(ai + 0x54, (uint16_t)(last ? SC_MONKEYS - 1 : caught));
+    wr16(ai + 0x56, 0xB4);
+    wr16(route + 2, p->leg);
+    psx_mod_write_byte(ai + 2, p->line);
+    for (uint32_t b = 0; b < 3; ++b) psx_mod_write_byte(hunter + 0x44 + b, p->pose[SC_HUNT].turn[b]);
+    scorch_place(hunter, p->pose[SC_HUNT].pos);
+    const uint8_t state = last ? 0x5F : p->phase == 0x5E ? 0x5E : 0x5C, anim = state == 0x5C ? 2 : state == 0x5E ? 3 : 5;
+    psx_mod_write_byte(hunter + 0x4A, 0xFF);
+    psx_mod_write_byte(hunter + 0x49, 0);
+    psx_mod_write_byte(hunter + 0x40, 0x72); /* change of animation, as at 0x8007D7A0 */
+    psx_mod_write_byte(hunter + 0x3D, anim);
+    psx_mod_write_byte(hunter + 0x3F, 0);
+    psx_mod_write_byte(hunter + 0x48, state);
+    psx_mod_write_word(0x80066FECu, (uint32_t)(last ? SC_MONKEYS - 1 : caught));
+    psx_mod_write_word(0x80066F30u, 1);
+    const int32_t next = rd(ai + 0x3C + 4 * (uint32_t)(last ? SC_MONKEYS - 1 : caught));
+    if (next >= SC_MONKEY && next < SC_MONKEY + SC_MONKEYS) {
+        psx_mod_write_word(0x80067FF0u, scorch_moby(next));
+        psx_mod_write_word(0x80067FECu, 0x18);
+    }
+    scorch.camera = scorch.counter = scorch.among = 0;
+    r->leads |= bit;
+    scorch.dirty = 1;
+}
+
+/* Returns 1 while the round we follow has nobody but may still go on. */
+static int scorch_orphan(uint32_t hunter, uint32_t ai) {
+    const int me = spyro_mp_net_my_slot(), old = scorch.round_of;
+    const uint8_t phase = scorch.round.phase;
+    if (!(scorch.puppet & (1u << SC_HUNT)) || scorch_leader(SC_HUNT) >= 0 || (psx_mod_read_byte(W_SCORCH_FLAGS) & SC_ORB_HUNTER) ||
+        (scorch_here(old) && scorch.peer[old].drops == scorch.round.drops) || phase < 0x5C || phase > 0x5F || phase == 0x5D) {
+        scorch.widowed = 0;
+        return 0;
+    }
+    if (!scorch.widowed) scorch.widowed = s_frame;
+    const uint16_t others = scorch.arena & (uint16_t)~(1u << me) & (uint16_t)~(1u << old);
+    const unsigned age = s_frame - scorch.widowed;
+    if (scorch.arena & (1u << me)) {
+        if ((others & ((1u << me) - 1)) && age <= 60) return 1;
+        scorch.widowed = 0;
+        scorch_adopt(hunter, ai);
+        return 0;
+    }
+    return others && age < 120;
+}
+
 /* The sixth monkey is in Hunter's hands (state 0x5F, five counted). Whoever
  * felled it plays the rest: their Hunter counts it, zaps them and gives the
  * orb. The leader waits for them, and goes on alone if they never answer. */
@@ -537,18 +613,22 @@ static void scorch_heir_tick(uint32_t hunter, uint32_t ai) {
     }
 }
 
-static int scorch_among_palms(void) {
+static int scorch_near_palms(const int32_t at[3], int64_t reach, int32_t below) {
     if (!(scorch.resting & (1u << SC_HUNT))) return 0;
-    const int64_t reach = scorch.among ? 10000 : 9000;
     int32_t ground;
     memcpy(&ground, scorch.body[SC_HUNT] + 20, 4);
-    if (rd(W_SPYRO_ADDR + 8) < ground - (scorch.among ? 1536 : 1024)) return 0;
+    if (at[2] < ground - below) return 0;
     for (int j = 0; j < SC_MONKEYS; ++j) {
         const uint32_t palm = scorch_moby(SC_TREE + j);
-        const int64_t dx = (int64_t)rd(W_SPYRO_ADDR) - rd(palm + 12), dy = (int64_t)rd(W_SPYRO_ADDR + 4) - rd(palm + 16);
+        const int64_t dx = (int64_t)at[0] - rd(palm + 12), dy = (int64_t)at[1] - rd(palm + 16);
         if (dx * dx + dy * dy < reach * reach) return 1;
     }
     return 0;
+}
+
+static int scorch_among_palms(void) {
+    const int32_t at[3] = {rd(W_SPYRO_ADDR), rd(W_SPYRO_ADDR + 4), rd(W_SPYRO_ADDR + 8)};
+    return scorch_near_palms(at, scorch.among ? 10000 : 9000, scorch.among ? 1536 : 1024);
 }
 
 /* Everyone among the palms gets the round's camera (mode 0x18), aimed at the
@@ -601,7 +681,18 @@ static void scorch_hunt_tick(void) {
         for (uint32_t off = 0; off < sizeof scorch.route && in_ram(route); ++off) scorch.route[off] = psx_mod_read_byte(route + off);
         scorch.resting |= 1u << SC_HUNT;
     }
+    /* We fell off: Hunter starts the round again (0x8007D54C). With another
+     * player among the palms it goes on with them instead. */
+    if ((r->leads & (1u << SC_HUNT)) && psx_mod_read_byte(hunter + 0x48) == 0x62 && !r->heir && (scorch.arena & ~(1u << me))) {
+        for (int j = 0; j < SC_MONKEYS; ++j) if (gone_byte(scorch_moby(SC_MONKEY + j))) scorch.hidden |= (uint8_t)(1u << j);
+        ++r->drops;
+        r->phase = 0;
+        r->leads &= (uint8_t)~(1u << SC_HUNT);
+        scorch_rest(SC_HUNT, 1);
+        scorch.dirty = 1;
+    }
     scorch_heir_tick(hunter, ai);
+    if (scorch_orphan(hunter, ai)) return;
     const int leader = scorch_leader(SC_HUNT);
     scorch_puppet_tick(SC_HUNT);
 
@@ -656,6 +747,12 @@ static void scorch_hunt_tick(void) {
     r->target = leader == me && state > 1 && state != 0x5D && round >= 0 && round < SC_MONKEYS
                     ? (uint8_t)rd(ai + 0x3C + 4 * (uint32_t)round) : 0;
     r->line = psx_mod_read_byte(ai + 2);
+    if (theirs) {
+        scorch.round = scorch.peer[leader];
+        scorch.round_of = leader;
+    }
+    r->phase = leader == me ? state : 0;
+    r->leg = (uint8_t)rd16(psx_mod_read_word(ai + 0x38) + 2);
     r->count = leader == me && psx_mod_read_word(0x80066F30u) == 1 ? (uint8_t)(psx_mod_read_word(0x80066FECu) + 1) : 0;
     /* Our own round moves the camera and the counter by itself. */
     if (leader == me) scorch.camera = scorch.counter = scorch.among = 0;
@@ -690,12 +787,24 @@ static void scorch_tick(const Player* me, const SpyroMpPeer* peers, int n) {
     for (int i = 0; i < n; ++i) if (peers[i].cur.level == W_SCORCH) scorch.present |= 1u << peers[i].slot;
     for (int slot = 0; slot < SPYRO_MP_MAX_PLAYERS; ++slot)
         if (!(scorch.present & (1u << slot))) scorch.known[slot] = 0, scorch.heard[slot] = 0;
+    uint16_t arena = 0;
+    for (int i = -1; i < n; ++i) {
+        int32_t at[3];
+        if (i < 0 ? psx_mod_read_word(W_STATE_ADDR) == 3 : peers[i].cur.level != W_SCORCH || peers[i].cur.game_state == 3) continue;
+        for (uint32_t c = 0; c < 3; ++c) {
+            at[c] = rd(W_SPYRO_ADDR + 4 * c);
+            if (i >= 0) memcpy(&at[c], peers[i].cur.block + 4 * c, 4);
+        }
+        if (scorch_near_palms(at, 10000, 1024)) arena |= (uint16_t)(1u << (i < 0 ? me->slot : peers[i].slot));
+    }
+    scorch.arena = arena;
     if (scorch.reload || scorch.base != s_base || tick < scorch.tick) {
         /* A new load of the actors. What the room did stays while someone
          * else is here. Alone, the native checkpoint decides. */
         scorch.reload = scorch.loaded = scorch.puppet = scorch.resting = 0;
         scorch.pulled = scorch.hidden = scorch.borrowed = scorch.wide = scorch.life = 0;
-        scorch.camera = scorch.counter = scorch.among = scorch.declined = scorch.room.heir = 0;
+        scorch.camera = scorch.counter = scorch.among = scorch.declined = scorch.room.heir = scorch.room.phase = 0;
+        scorch.widowed = 0;
         memset(scorch.struck, 0, sizeof scorch.struck);
         scorch.terrain_at = scorch.full = 0;
         memset(scorch.late, 0, sizeof scorch.late);

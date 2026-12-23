@@ -70,11 +70,11 @@ void spyro_mp_world_tick(CPUState* cpu);   /* spyro_mp_world.c */
 void spyro_mp_world_update_game(CPUState* cpu);
 void spyro_mp_breeze_hud(CPUState* cpu);
 void spyro_mp_zephyr_hud(CPUState* cpu);
-int spyro_mp_world_quiet_camera(uint32_t moby);
+int spyro_mp_world_quiet_camera(uint32_t s4, uint32_t s5);
 void spyro_mp_world_reset(void);
 void spyro_mp_speedway_pad(void);
 int spyro_mp_world_init(openpete_mod_t* self);
-void spyro_mp_world_add_gem(uint32_t gem);
+int spyro_mp_world_add_gem(uint32_t gem);
 uint32_t spyro_mp_world_anim_flags(uint32_t id);
 int spyro_mp_world_gate_started(uint32_t id);
 void spyro_mp_world_anim_changed(uint32_t id, uint32_t and_mask, uint32_t or_bits);
@@ -730,8 +730,7 @@ static void on_update(CPUState* cpu) {
 /* AddGem(gem): the world sync announces the gems that were spawned (out of
  * a basket, ...) from here; see spyro_mp_world.c. */
 static void on_add_gem(CPUState* cpu) {
-    spyro_mp_world_add_gem(cpu->a0);
-    g_mp_api->base(cpu);
+    if (!spyro_mp_world_add_gem(cpu->a0)) g_mp_api->base(cpu);
 }
 
 /* TerrainAnimFlags(id, and, or): a change made by gameplay is sent to the
@@ -756,9 +755,9 @@ static void on_start_dialog(CPUState* cpu) {
     g_mp_api->base(cpu);
 }
 
-/* s5 is the moby being updated. Another player's hit shows no scene here. */
+/* s4 or s5 is the moby being updated. Another player's hit shows no scene here. */
 static void on_camera_move(CPUState* cpu) {
-    if (!spyro_mp_world_quiet_camera(cpu->s5)) g_mp_api->base(cpu);
+    if (!spyro_mp_world_quiet_camera(cpu->s4, cpu->s5)) g_mp_api->base(cpu);
 }
 
 /* The game is quitting, or the mod reloads after its settings were applied:

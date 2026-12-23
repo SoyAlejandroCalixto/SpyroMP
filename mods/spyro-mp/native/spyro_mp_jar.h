@@ -1,4 +1,4 @@
-/* The "?" jar of Skelos Badlands and Zephyr (type 0xCE). It jumps to its next
+/* The "?" jar of Skelos Badlands, Zephyr and Shady Oasis (type 0xCE). It jumps to its next
  * place each time it breaks, and the camera follows for whoever broke it.
  * Where it goes next is in its path (AI +0, halfword +2) and not in its AI
  * block, so streaming it cannot work. The others break theirs instead,
@@ -20,7 +20,7 @@ static struct {
     uint8_t quiet[JAR_MAX], dirty;
 } jars;
 
-static int jar_level(uint32_t level) { return level == W_SKELOS || level == W_ZEPHYR; }
+static int jar_level(uint32_t level) { return level == W_SKELOS || level == W_ZEPHYR || level == W_SHADY; }
 
 static void jar_send(void) {
     jars.room.tag = W_JARS_MSG;
@@ -78,9 +78,11 @@ static void jar_tick(const SpyroMpPeer* peers, int n) {
     if (n && jars.count && (jars.dirty || s_frame % 20 == 5)) jar_send();
 }
 
-/* The camera move belongs to a jar that someone else broke. */
-int spyro_mp_world_quiet_camera(uint32_t moby) {
+/* The camera move belongs to a jar that someone else broke. The level's update
+ * keeps its moby in s4 in Shady Oasis and in s5 in the others. */
+int spyro_mp_world_quiet_camera(uint32_t s4, uint32_t s5) {
     if (!s_base || !jar_level(s_level)) return 0;
+    const uint32_t moby = s_level == W_SHADY ? s4 : s5;
     for (int k = 0; k < jars.count; ++k)
         if (jars.quiet[k] && moby == s_base + (uint32_t)jars.moby[k] * W_MOBY) return 1;
     return 0;

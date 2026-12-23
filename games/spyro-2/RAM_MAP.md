@@ -416,6 +416,21 @@ NTSC-U level_13 moby_update and hud_update, checked against isolated two-client 
   placement in the goal volume reached 12 from 11 on both, still in phase 7
   with HUD off. The free-play wire mode 3 is never written to native RAM.
 
+- The coach (0x8007A7BC-A8D4) cancels the local match, phase 3 or 6 and HUD mode 0,
+  when Spyro drops more than 256 below the floor: *(*(goalie AI +0xC)) + 0x164, or
+  the goalie's own z without that link. Read 17540 on the live level. Above the floor
+  it only takes the puck away. A death also cancels it. Accepting stores nothing in
+  the checkpoint, only wins do (0x8004C214). **Seen**
+- Match takeover, 2026-12-23: if the owner dies (game state 3), leaves the level or
+  room, or drops off the ice, the lowest slot at the rink continues from the last
+  snapshot with coach phase 2 or 5 and AI +0x6C = clock. `turn` in the message orders
+  the takeovers. A goal whose sequence was cut has its latch set back to 1, so the new
+  coach plays it without counting it again. With nobody at the rink the match ends. **Seen**
+- Scripted runs with injected goals and deaths: host and guest as starter, a guest
+  disconnect, a fall, a cut goal sequence, a win after the takeover (orb on both), a
+  native CPU goal after it, a normal loss, three players. Not tested: a takeover
+  with the puck in the starter's mouth, real play, visuals. **Seen**
+
 ## Colossus statues (level 13)
 
 - Live read-only comparison after the reported missed burn: both games had
@@ -1207,11 +1222,17 @@ same injections as the audit, not on screen.
   join after two were planted, a flamed plant, and "start over" (planted seeds
   stayed, no extra ones). A seed that leaves the level goes back to its place.
 - Professor 53 with a partner near: two seeds in the room, one conversation.
-- Target 206 is the "?" jar, type 0xCE, in Zephyr (206) and Skelos Badlands
-  (111, update 0x80081070). Both have three jumps and a final break. The next
+- Target 206 is the "?" jar, type 0xCE, in Zephyr (206), Skelos Badlands
+  (111, update 0x80081070) and Shady Oasis (173, 0x80078488). The first two have
+  three jumps and a final break, Shady has four and the break. The next
   place is halfword +2 of the path at AI +0, outside the streamed AI block.
   `spyro_mp_jar.h` shares the break count and each client replays it without
-  the camera (0x8001F24C is skipped).
+  the camera (0x8001F24C is skipped). At that call the jar is in s5, in Shady
+  Oasis in s4.
+- Its gems are dynamic, one per fixed marker of type 0x80 (+0x3A = the marker).
+  Shady drops 6 x 2, Zephyr 5+1+10+1+10+10+10. A gem that is already flying
+  to the player still calls AddGem (0x80039678) about 20 frames after the mod
+  removed it for a partner's pickup, which counted it twice. `s_gem_counted` skips that call.
 - An idle jar has moby +0x4A = 0x1E and is not updated from far away, so the
   replay never read its damage and the jar stayed at the old place. +0x4A =
   0xFF updates it at any distance. **Seen** in both levels, with injected hits
@@ -1511,3 +1532,270 @@ Limits: Earthshapers only chase the leader during a challenge, Hunter's arrows a
 not drawn for the partner, and a dead Earthshaper vanishes for them without its
 burst. Still not tested: real disconnects, real charges and headbashes (the runs
 write the damage bits), three or more players and visuals.
+
+### Bash round finisher, 2026-12-23
+
+- Hunter's round ends in state 1 with +0x49 = 0xCA at the end of his path. With
+  group 1 empty he zaps the local Spyro in front of him and goes to 0xC8 (0x80078F30).
+  He can get there before the last Earthshaper has finished falling.
+- Whoever bashes the last one gets that ending. If it was a partner, the leader holds
+  Hunter at 0xCB, which does nothing, until it is gone, then names the slot. That
+  client places Hunter at the leader's last pose and sets 0xCA. The leader stays put.
+- If they die or leave before the thanks, Hunter offers them to anyone after 600
+  frames, or at once to a player who is alone. **Seen** with host and guest as finisher, the leader
+  finishing, and the offer appearing after the finisher died. Bashes were injected.
+
+## Magma Cone (level 43) audit, 2026-12-22
+
+Level index 17, NTSC-U overlay at 0x80177780, 199 fixed mobys (210 after setup).
+Update 0x80071088, spawn 0x8007FEE0, HUD 0x80070CA0, camera 0x80070368. Addresses
+come from the disassembly; **Seen** marks what also ran. The mod had no code for
+this level at audit time: generic moby streaming and forwarded terrain animations.
+
+- Totals: 400 gems (0x8006AC48), three orbs (0x80069FE1, mask 7), talisman
+  0x8006B275. Orb flags 0x80067148: bits 0 and 1 Hunter, bit 2 Chedda. **Seen**
+- Moneybags 39 (0xFE, 0x8007AED8), entry 2: 200 gems, paid at 0x8006467A. Paying
+  sets elevator 40 (0x10B, 0x8007B10C) to state 1. States: 1 top, 4 descending,
+  2 bottom, 3 rising. It moves 0x40 per tick between z 32768 and 13568 for the
+  local rider (g_Spyro+0x144), with camera 0x16. It also descends from the top
+  when the local Spyro is far below. Nothing calls it up. **Seen**
+- Lid 12 (0x401, 0x8007F744), centre 57027,33055,33792. State 0 to 1 locks the
+  local Spyro (+0x20C = 0x10000002) and sets camera mode 10, then plays terrain
+  animation 1 and goes to 2. State 3 on load restores frame 50. **Seen**
+- Bippo 44 (0x13B, AI+0 = 2) waits 120 ticks after lid state 2, saves a
+  checkpoint beside them, reloads (0x8004C0C8 / 0x8004C1AC) and gives the
+  talisman. The reload lands at 71827,28027. **Seen**
+- Chedda 43 (0x13B, AI+0 = 3) offers Party Crashers only once powerup gate 33
+  (0x1CC, 0x80077A48) is on. That gate needs two kills. Accepting sets 0x8006ABF8.
+  Lava monsters 13-24 (0x128, 0x8007B5A4) add one to 0x80067088 when they rise.
+  The branch that reads damage 0x10100000 subtracts one. At zero, Chedda relocates
+  the local Spyro (0x8001F524) and awards bit 2 on the talk. **Seen**
+- Hunter 34 (0x14A, 0x8007E400) and crystals 35-37 (0x14B, 0x8007EE74). Goal 10,
+  then 15 (0x8006ABF9). Round active 0x80066F30, Spyro's score 0x80066FEC,
+  Hunter's 0x80067084. Crystal states: 99 idle, 1-4 flight, 5 taken by Spyro, 6 by
+  Hunter. Either result relocates the local Spyro to 66955,108051. **Seen**
+- The loader 0x8001C734 clears 0x80067084 and 0x80067088.
+- Fauns 7, 9 and 10 (0x13B) play a scene (0x8001F4A4) when Earthshaper 4, 5 or 6
+  (0x148) enters the radius AI+0x28 around the target moby AI+0x24. **Seen**
+
+Failures before the fixes below, host and guest pairs, all **Seen**:
+
+- Lid: one player landing on it locks everyone, moves their camera, reloads them,
+  teleports them to Bippo and opens the talisman dialogue for them. A guest at the
+  entrance (21900,93000) was moved in two runs. It also happens guest to host with
+  the host beside the lid. The streamed lid state 1 or 2 runs the scene locally.
+- Party Crashers, split kills: only the client that reads the hit subtracts from
+  0x80067088. With six kills each, all twelve were dead with the leader at 6 or
+  more and the partner at -6. A monster left in state 0 by the partner's copy also
+  kept rising on the leader and added one per cycle (9 to 13). No orb. After the
+  leader died, the checkpoint restored twelve, the partner's old removals took ten
+  without subtracting, and the counter stayed at 10. No orb either.
+- Hunter, partner near him: in two of three runs the finisher reached 10 and was
+  relocated, but no reward dialogue opened and neither client got the orb. It
+  failed with the host and with the guest playing. The third run did award it.
+- Hunter, distant partner: the streamed Hunter starts the round there too
+  (0x80066F30 = 1, HUD, own crystals), without talking. With their score for Hunter
+  forced to 8, his next two crystals ended that private round, and the partner was
+  teleported from the entrance to 66955,108051.
+- Fauns: a partner arriving beside the faun during the scene also gets the camera
+  and the lock. A distant partner does not.
+
+Verified, **Seen**: payment and one single charge, the elevator in both directions
+and for a late join, the talisman and portal on both, a late join with the lid
+closed, a death of each player after the talisman, Party Crashers led by either
+player when nobody else hits a monster, and vase gems (95 and 125) with equal
+totals. Solo: both Hunter orbs, Chedda's orb and all three faun scenes.
+
+Positions, damage bits, gem totals, kill counters, Earthshaper positions and the
+Triangle press were injected. Not tested: real play and flight, both players
+accepting a challenge, re-entry after a broken Party Crashers, late joins during a
+challenge, the non-finisher talking to Hunter or Chedda, disconnects, three or more
+players and visuals.
+
+### Fixes, 2026-12-23 (`spyro_mp_magma.h`)
+
+- The vents, lid, Chedda, Bippo, monsters, Hunter and crystals run locally. A room
+  message shares facts, who leads each round, kills and Hunter's pose.
+- Lid: only the player who closed it gets the scene, reload and dialogue. Others see
+  the terrain close and Bippo turned around. If two land together, the lower slot
+  keeps the scene and the other is released. Everyone gets the talisman. **Seen**
+- Party Crashers: kills are shared and 0x80067088 is the number of living monsters.
+  Only the leader is relocated. The challenge lasts while anyone else is in the
+  level: a death, or both dying together, keeps the kills. If the leader leaves, the
+  lowest slot takes over (Chedda +0x49 = 2, AI+2 = 3, 0x8006ABF8 = 1). A player left
+  alone who dies restarts with all twelve, as in single player. Tested with host and
+  guest starting it, and with the leader leaving before and after the last kill. **Seen**
+- Hunter: the first to accept plays. Others see a copy, may catch crystals for the
+  leader and get the orb without moving. Either can then play the round to 15. **Seen**
+- Fauns: only the client closest to the Earthshaper gets the camera. **Seen**
+
+- The zap, camera and thanks of both challenges go to whoever ends them; everyone
+  gets the orb. Party Crashers: the client whose hit completes the twelve claims it,
+  the leader parks Chedda at +0x49 = 3 and lets go, and the claimant takes over. AI
+  +0x2C delays the native zap (0x8007BFB0), which leaves time for that. If two last
+  monsters fall at once the leader waits 45 frames and keeps it. Hunter: a partner's
+  last catch is not counted by the leader. It ends its round and names the slot, and
+  that client sets the goal score with 0x80066F30 = 1, so 0x8007E4EC runs there. If
+  that player dies or leaves first, after 600 frames Hunter gives the orb to whoever
+  talks to him. **Seen** with host and guest as finisher, the same monster hit by
+  both, two last ones crossing, the finisher dying at the last catch, and solo.
+  Hits, catches and positions were injected.
+
+Native facts: Chedda's +0x49 is 0 talking, 1 camera, 2 challenge running. Bippo's
++0x49 is 0 until they turn to call the player. 0x8003A0D8 gives an orb line when its
+bit is set in 0x80067148 and clear in 0x80066FF0. 0x8003A98C refuses to talk when
+AI+5 is 0xFF. Moby states from 0x80 up are not updated. 0x80019928(-1) leaves the
+level; from the homeworld it takes the portal record index.
+
+Verified in scripted runs, **Seen**: both accepting Hunter or Chedda at once, a late
+join in each round, a death of leader or partner, the leader disconnecting in each
+round, three players in Party Crashers, leaving and re-entering mid-challenge, the
+non-finisher winning Hunter's second orb, one player alone in a room.
+
+Positions, hits, catches and Triangle were injected. Not tested: real play, visuals
+of the copies, starting Party Crashers again after re-entering, three players in
+Hunter's round. The faun, late join and three player cases ran before the last
+edits to the lid and dialogue lines.
+
+## Challenges that outlive their starter, 2026-12-23
+
+If the player leading one of these rounds dies or leaves, the lowest slot near
+it goes on from the same point. With nobody near, the native end runs. Hand-over
+messages repeat, since messages can be lost. A silent peer stays listed for
+about 5 to 7 s, so a disconnect resumes later than a death. Evidence: native
+code reading plus scripted two-client runs with injected positions, hits and
+shoves. The owner
+playtested Hunter's crystals and the Alchemist escort, both fine.
+
+- **Magma Cone, Hunter's crystals:** the count is kept. Host or guest starter
+  dying at 5 crystals, the partner finished 10 and both got the orb. A guest starter leaving
+  mid-round also passed: the host finished and got the orb. The
+  15-crystal round shares the code and was not run.
+- **Magma Cone, crystal smoke:** spawned by the function at `*(0x800670FC)`,
+  type 0x23, every 4 ticks while a crystal is in state 2, with the eruption at
+  2 to 3. The mod spawns it locally for copies, on its own counter.
+- **Scorch, monkeys and palms:** caught monkeys and Hunter's route are kept.
+  Falling off (Hunter state 0x62) hands over too. Coconut hits still fail.
+- **Sunny Beach, Turtle Soup I and II:** the hand-over carries the spawn cursor
+  and timers. Exit strips use chef AI +0x64 and +0x98 and set moby +0x49 = 2.
+  The next chef update cancels the round (state 0xA). Entry strip centre
+  88248,39414,27136, pot 92764,37233,27136. Turtle states: 0 walk, 2/4 pushed,
+  11 recover, 12 jump into the pot, 15 wait at the pot, 3/13 safe. Finishing
+  after a disconnect was not shown, only the takeover.
+- **Fracture Hills, Alchemist** (moby 46): AI +0x24 path (+2 point, +0xA
+  direction), +0x2C actor used for the checkpoint, +0x30 attacker, +5 accepted.
+  State 3 walks. +0x49: 3 accepted, 0xC8 lost. Only state 3 is handed over.
+- **Fracture Hills, Hunter** (moby 45): AI +0x38 path, +0x58 target, +0x60
+  limit, +0x64 cursor, +0x5C checkpoint actor. States 2 walk, 3 shoot, 1/0x64
+  wait for the target, 1/0xCA path end, 0x63 missed bash. The accept functions
+  are 0x8007A294 and 0x80078AE0. The heir saves the same checkpoint values,
+  so a later defeat offers a native retry.
+- **Fracture Hills, Earthshapers** (mobys 38 to 44): state 0 can resume
+  anywhere. States 9 and 0xA are stunned, timer AI +0x1C = 0xA0, restarted on a
+  hand-over. The seven stand up to 38000 units apart, so "near" for the bashes
+  means 16000 units from Hunter or from any still standing.
+- The previous leader's checkpoint still holds the accepted round. Its retry
+  dialogue opens on the first update after the load, before the mod ticks, so
+  the talk check blocks it while a partner leads.
+- Fracture runs that passed: escort with host or guest starter dying, defeat
+  after the takeover, guest leaving mid-walk; bashes with the same three starts,
+  one missed bash after the takeover, partner far away, solo, and the finisher
+  regressions (split hits both ways, finisher dying).
+
+## Shady Oasis (level 42) audit, 2026-12-23
+
+Level index 16, NTSC-U, 205 fixed mobys at 0x801669A8 (217 after setup). Update
+0x8006F9A8, spawn 0x80082EB0. Addresses come from the disassembly; **Seen** marks
+what also ran. The mod had no code for this level at audit time.
+
+- Totals: 400 gems (0x8006AC44), two orbs (0x80069FE0, mask 3), talisman
+  0x8006B274. Flags 0x80067148: bit 0 lamps, bit 1 Grundy round 1, bit 2 round 2.
+- Berry hippo 1 (0x189, 0x8007E3E0). AI +0x5C points to the path at 0x8016DE78
+  (151 nodes, cursor at +2). The cursor is outside the streamed AI block, so each
+  client walks its own. AI +0x38 is the current wall, +0x3C the target berry. Stops
+  at nodes 31, 59 and 132; node 150 gives the talisman. **Seen** 0 to 59 and, with
+  the cursor injected at 130, 132 to 150
+- Bushes 0, 2, 122, 123 (0x186, 0x8007C718) spawn berries (dynamic 0x187). The AI
+  of bush 0 holds the berry count (+4) and list head (+8, a local pointer). Walls
+  8 to 11 (0x20D) and 32 (0x20E).
+- Rock throwers 7, 24, 25, 148, 153 (0x14C, 0x8007B328). AI +0x14 points to the
+  held rock (dynamic 0x182); the throw writes 0x3C to rock +0x48. **Seen**
+- Lamp owner 12 (0x188, AI+0 = 1, 0x8007CDFC). States 0x33/0x34 present the
+  thieves with a lock and camera 9 for about 200 ticks. At count 3 (0x80066FEC)
+  they set flag bit 0, zap the local Spyro and give the orb. Thieves 13, 34, 35
+  (0x108, 0x80079E14) add to the count at the end of state 0x35, only on the
+  client that runs that death (0x8007AFA4). **Seen**
+- Grundy 31 (0x188, AI+0 = 4). AI +0x3E stage, +0x3F active, +0x46 spawned, +0x47
+  freed, +0x48 failed. Bashes 0x80067084, goal 0x80067088. The brothers are
+  dynamic 0x21E (0x80082748). The win zaps the local Spyro. Needs headbash and
+  powerup gate 30 (0x1CF, 11 spirits). **Seen** for the round of 8
+- The 15-cousin round is in the code and dialogue (bit 2), but no run opened it:
+  after the first orb AI+5 stayed 0xFF and Grundy refused to talk, solo too. The
+  level has only two orbs. Its native trigger is unresolved.
+
+Confirmed failures (two isolated clients; positions, damage, Triangle, spirits and
+headbash injected; native scripts ran the rest):
+
+1. The partner's game can freeze. With the host leading the hippo past thrower 25
+   and the guest at the entrance, the guest looped in MobyUpdateSector
+   (0x80041634), 2 runs of 2. The streamed AI +0x14 names a rock slot already free
+   on the guest; the throw writes 0x3C there and revives it out of its list.
+2. Split thieves lose the orb. Host killed 13 and 35, guest 34: counts 2 and 1,
+   all thieves gone on both, no orb.
+3. A death also loses it. The host killed 13 and died: count 0, thief 13 removed
+   again by the partner's summary. After 34 and 35 the count was 2. After another
+   death all three were removed and the count was 0.
+4. The streamed thief presentation locks a guest at the entrance (camera 9, lock
+   0x10000002, T258 to T454).
+5. A distant guest who got the lamp orb still has count 0 and flag 0. Talking to
+   the lamp owner gave the first invitation and started the presentation again.
+6. A partner beside Grundy gets a private round: own brothers and count, 4 and 8.
+   The host failed three times while the guest won alone.
+7. If Grundy's starter dies, the partner's stage keeps running. A partner who came
+   later had count 6 and goal 0 when the run ended. No award was seen.
+8. The hippo can split. A late joiner had it at node 0 while the host was at 31.
+   A guest standing by the first bush also kept it idle at node 0.
+
+Suspicion: bush 0's count reached -1 once with the partner nearer to it, so a berry
+might be lost.
+
+Passed: solo lamps, Grundy's 8 and hippo to node 31; hippo hand-over at node 31 with
+the partner at the entrance; talisman and portal for a distant guest; Grundy's orb
+for a distant guest without a teleport, and his failures not moving them.
+
+Orb rules: apply both (reward scene to the finisher, progress outlives the starter)
+to the lamps and to Grundy's brothers. The hippo needs only shared progress.
+
+Not tested: gems, real flames and charge, supercharge routes, unaided route from
+node 59 to 130, late join after killing thieves, disconnects, three players,
+re-entry, visuals.
+
+### Shady Oasis fixes, 2026-12-23
+
+`spyro_mp_shady.h`. The eight failures above no longer happen in the runs below.
+
+- Bruno, Grundy, the hippo, bushes, walls and pillars run locally. The room message
+  carries the thieves hit, the walls broken, the round's saved brothers, the
+  hippo's pose and cursor, and the berries on the ground.
+- Throwers are still streamed, but only the first 0x14 AI bytes, so the held rock
+  at +0x14 stays local. A rock left behind by a skipped release gets state 0x3D.
+- The count at 0x80066FEC is derived from the removed thieves. Whoever is not the
+  finisher keeps Bruno's timer (AI +0x64) at 0xB4, so the zap never starts there.
+- Grundy: a partner within 16000 units runs a copy of the round. Only the leader's
+  brothers can sink. AI +0x47 stays one short of the goal except for the finisher.
+- One client leads the hippo, the others show it with state 0x70. It passes to a
+  much closer player while it waits, or to whoever is left after a death or a
+  disconnect. Of two claims, the higher cursor wins, then the lower slot. Copied
+  berries sit in state 0x34, which the local hippo ignores.
+- Passed: split thieves, death after the first kill, two last hits crossing, death
+  after the last hit, late join, partner at the entrance past thrower 25, brothers
+  bashed by both, starter dying, walking away or disconnecting, a sunk brother with
+  the partner beside, either player feeding, hippo leader dying or disconnecting,
+  talisman for both, talking to Bruno afterwards, solo runs. No hang.
+- Not verified: rendering, the route from node 59 to 130 unaided, three players,
+  real flames and headbashes, supercharge routes.
+- The owner confirmed that Grundy has a single round. The script has code for a
+  second one (goal 15), but it is not part of the level's objectives.
+- Owner playtest, 2026-12-23: everything fine except the "?" jar, whose camera
+  played for both. Fixed, **Seen** with injected hits by host and guest in the three
+  levels: one scene per jump, only for the hitter.

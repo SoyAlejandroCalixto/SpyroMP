@@ -83,6 +83,7 @@ OPENPETE_MOD_IMGUI()
 #define G_LEVEL_ORBS   0x80069FD0u
 #define G_ORB_COUNT    0x80064834u
 #define G_TALISMANS    0x8006B264u
+#define G_TALISMAN_LEVEL 0x800648F4u   /* + index: nonzero = the level has a talisman */
 #define G_TOTAL_GEMS   0x800670CCu
 #define G_TOTAL_ORBS   0x8006702Cu
 #define GUIDE_PAGES    3
@@ -180,7 +181,9 @@ static void fill_guide(CPUState* cpu, Ui* u) {
     u->total_gems = (int)psx_mod_read_word(G_TOTAL_GEMS);
     u->total_orbs = psx_mod_read_byte(G_TOTAL_ORBS);
     u->talismans = 0;
-    for (uint32_t i = 0; i < 32; ++i) u->talismans += psx_mod_read_byte(G_TALISMANS + i) != 0;
+    /* Bosses set a flag here too when beaten. */
+    for (uint32_t i = 0; i < 32; ++i)
+        if (psx_mod_read_byte(G_TALISMAN_LEVEL + i)) u->talismans += psx_mod_read_byte(G_TALISMANS + i) != 0;
 }
 
 static void publish(CPUState* cpu) {

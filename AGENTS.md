@@ -37,6 +37,14 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   same address on both clients. Test a reload while another player fights
   and check that a snapshot skipping cleanup releases local children.
 
+- Look in a boss's AI block for timers that act on the local Spyro after a hit.
+  Keep them local, or one player's hit is applied to everyone. Test it with the
+  partner far away.
+- When a boss uses items that its helpers drop, give each item an id shared by
+  all clients and let only the leading client drop them. Send links as ids. Let
+  whoever launched the item count its hit and take the lead with it. Test a hit
+  with the partner closer, a late join, and one player dead at the victory.
+
 - For shared water changes, probe nearby dry platforms and pools after
   the last fill. Test entry both on foot and already diving with no
   surface plane. Blocking a new dive can leave an existing one active.
@@ -65,6 +73,10 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - When a replica skips native movement, verify its local collision bucket
   after crossing a cell boundary. Test the actual attack from the guest.
   Injecting damage directly only tests the reaction to an existing hit.
+
+- When merging saved flags, look for a separate native total and recount it the
+  way the save loader does. Scripts can test the total while the menus read the
+  flags. Skip flags of levels that lack the item, since bosses can reuse them.
 
 - For reversible objectives, restore both ends of each object link and
   rebuild reservations from live actors. Check deaths before and after the

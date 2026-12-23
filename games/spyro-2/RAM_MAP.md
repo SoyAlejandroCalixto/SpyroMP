@@ -157,6 +157,8 @@ progress by snapshot).
 | 0x8004C620 | jal DrawSpyro in the object pass; patched to our stub at 0x8000FE00 (spyro_mp.c). |
 | 0x8004C3D4 | MarkCollected(moby): sets the collected bit, adds +0x53 & 0x7F to 0x80066FB0. Called for gems and for killed enemies. |
 | 0x80041538 | MobyUpdateSector(moby, flags). Bit 2: sector = (x>>13) + ((y>>13)<<5); if it differs from +0x34 (and +0x34 >= 0) it walks the old bucket list to unlink the moby, then pushes it on the new one. The walk (0x80041634) has no end check: a moby not in its list makes it spin forever. That was the multiplayer freeze (freeze dumps: pc 0x80041634, a2 = 4, v0 = 0). Called with flags 2 from 0x8003BE04 (per-moby update 0x8003BB14). |
+| 0x80067108 | total talismans (u32) | Kept apart from the flags at 0x8006B264. The native award (0x80017064) sets the flag and adds 1; loading a save recounts it (0x80076B78, title overlay), adding the flag only for levels with a nonzero byte at 0x800648F4 + n. Elora in Autumn Plains (actor 4, type 0x16D, update near 0x800778E8) offers the Gulp fight only when it equals 14 exactly. Merging only the flags left it at 13 with all 14 talismans on both clients (**Seen**, live RAM 2026-12-23). |
+| 0x8006B264 + 8 | Crush defeated | The native Crush reward (level_26, 0x80073060) sets the talisman flag of the current level, although 0x800648F4 + 8 is 0. Adding up every flag gives 15 (**Seen**). |
 | 0x80039678 | AddGem(gem) (overridden by spyro_mp.c to announce spawned gems): value v = [0x80064428 + +0x49]; level gems [0x8006AC04 + 4 * [0x80066F54]] += v; 0x800670CC += v; colour into ring 0x80078218 + (0x800670B0 & 31); 0x800670B0 += 1; all-gems message 0x800676B8 = 0x78 when level gems == 100 * [0x800647F4 + level] and orbs/talisman not done; floats the value number (0x80038F90); MarkCollected on itself or its +0x3A owner; sets the owner's bit in 0x8006AC84 + 32 * level. Replicated by spyro_mp_world.c pick_gem; checked equal to a real pickup. |
 | 0x80039334 | DropGem(parent, flags, position, target): type-1 spawn through the active overlay function at [0x800670B4], then initializes state 2, colour from parent +0x50, appearance and velocity. Glimmer's breakable calls it at 0x80073A54 with all three optional arguments zero. The routine dereferences the allocated pointer before checking it, so callers must check capacity first. From the decomp (`mobyutil/func_80039334.s` and Glimmer's moby update). The mod calls it with flag 1 for a toss independent of the receiving player's attack. Seen in OpenPete creating a physical green gem on both instances from Glimmer basket 191 and Sunny Beach vase 78. |
 | 0x80066FD4 / 0x80066FB4 | Next dynamic moby slot / allocator limit. Allocation at 0x80041290 returns zero if next equals limit minus one 0x58-byte moby. From the decomp (`asm/updatemobys.s`). |
@@ -722,6 +724,80 @@ Crush combat (level_26, overlay 13). AI +0x28 is HP, +0x29 hits left in phase, +
 Fireball type 0x90 uses 0x800773A8, caller 0x800734C8. Spawn at 0x800776BC reads local position and velocity (+0xA0), writes signed XY velocity to projectile AI +0/+2, spin to +9, trail pointer to +0xC and boss to +0x14. AI +0xC4 of the boss selects a local rotating trail buffer. Native movement at 0x80073708 adds the two signed components. Paired shot trace observed the same start (37330,21738,11040) and next sampled position (35533,21738,11040) on both clients. Sources are the owner dump and isolated 2026-12-21 tests.
 
 Death recovery in isolated host and guest runs (2026-12-21). With the target 4000 units south of Crush and the observer 8500 units west, the fireball moved south on both clients. The guest died with zero Sparx health, entered game state 3, then returned to gameplay at level tick 18 with the initial seven HP. At tick 21 Crush had the surviving five HP and matching movement. Reversed roles on the build with shield cleanup: host state 3, native reset at tick 18, restored five HP by tick 24. Tests injected player positioning, health and virtual pad input. No boss HP, damage flags, projectile, victory state or exit was injected.
+
+### Gulp's Overlook (level 46, index 20): audit, 2026-12-23
+
+Sources: NTSC-U level_46/moby_update assembly and isolated host and guest runs.
+`spyro_mp_gulp.h` now runs the fight. The failures below were seen before it.
+
+- Seven fixed mobys. 0 is Gulp (0x191, update 0x800716AC, inferred AI length
+  0x58). 1, 2 and 4 are the pterodactyls (0x199, 0x80076EF8). 3 is type 0x1A4.
+- Gulp AI: +0 no-hit flag, +4 set up, +5 phase, +6 hits left in phase, +0x34
+  local model 0x1B2, +0x38 the item he is after, +0x48 its type, +0x4A HP (10),
+  +0x50 fight started. State 2 is a hit, 15 eats an item, 16 is the death.
+- Damage is any of 0x10100000 in moby +0x18, read at 0x80071B6C.
+- Pterodactyls drop 0x19E, which opens into 0x196, 0x197, 0x198 or 0x1BF. Each
+  client spawns its own. A charge (0x20000) on 0x196 or 0x197 launches it along
+  Spyro's yaw. Eating a 0x1BF gives Gulp one HP (0x80072AC0).
+- The death sets the flag 0x8006B278, 0x800646AA = 1 and calls 0x80019230(11).
+  0x800648F4 is zero for Crush, Gulp, Ripto and both levels after him, so none
+  of them counts as a talisman.
+
+Failures of the generic stream (**Seen**, fixed):
+
+- Freeze. The stream copies +0x38, a pointer to an item that only exists on the
+  sender. At the end of state 15 Gulp despawns it (0x80072A74). With another
+  type or an empty slot there, Despawn loops at 0x8004134C with
+  RA = 0x80072A7C. Traced that way on a host at HP 5 (slot 10 was 0x19E there
+  and 0x197 on the guest). A guest who joined at HP 6 also hung with an empty
+  target slot in state 15; its return address was not checked.
+- Lost hits. With the partner closer to Gulp, a hit lowers HP on the attacker
+  and the partner's snapshot restores it (10, 9, 10...). Same with the roles
+  swapped. HP ended at 10 on both.
+- Reset. A client that loads the level starts with a fresh Gulp. If the other
+  player is farther from him than the entrance, the fresh copy wins: HP 8 to 10
+  for everyone, after a late join and after a partner's death.
+- Items differ. The same drop was 0x196 on one client and 0x197 on the other,
+  and a launched item is not drawn for the partner.
+- A player who is dead when Gulp falls reloads into a new fight with HP 10
+  while the partner goes to the ending.
+
+Working (**Seen**): start of the fight, position and phases, hits when the
+attacker is closest, deaths with the survivor nearby (both roles), and the
+ending for two living players (level 77, flag and 0x800646AA on both).
+
+The module (**Seen** in isolated runs, no freeze in any of them):
+
+- One client leads Gulp, the pterodactyls and their drops. The lead has a term,
+  follows the nearest player and changes hands after 45 silent ticks. A client
+  that has just loaded listens first, so it adopts the fight in progress.
+- Items carry an id. Only the leader's drops and hatches are real: the spawn
+  function (0x8007A9A0, overlay 25) returns 0 elsewhere, which the native code
+  handles. +0x38 travels as an id. +0, +0x2A and +0x34 stay local.
+- AI +0x2A counts down from 80 after Gulp runs over the local Spyro (animation
+  0x1A in g_Spyro+0x50). While it runs, 0x80074584 ORs 0x16 into g_Spyro+0x24,
+  which flattens him and costs one health. Streaming it flattened every player
+  (**Seen** at 11320 units with the timer injected on the leader). Kept local,
+  only the player who was run over is hurt, with either role as the victim.
+- The launcher leads its item, and only its client counts the hit. Taking a hit
+  also takes the lead.
+- Despawn (0x8004132C) ignores an actor that is already gone in this level.
+- The winner repeats the result for 20 s from the ending. A client that was dead
+  takes a last native hit and follows to level 77.
+- 0x198 is the bomb Spyro carries: state 1 in the mouth, 2 thrown from the local
+  Spyro, 3 in flight, 4 and 5 exploding. A partner sees state 0x70, which its
+  update ignores. States 1 and 2 must never be streamed.
+- 0x1BF is food for Gulp, not a weapon. Its damage mask is 0x970000, which he
+  ignores. A solo run confirmed that hitting it slides it and lowers no HP.
+
+Checked: hits with the partner closer, carried bombs thrown by the guest (HP 9
+to 5 on both), eating at low HP, guest death with a distant survivor, late join
+at HP 5, death of the leader, both dead (fresh fight), victory with either
+player dead, the leader disconnecting and three players.
+
+Injected: positions, falls, many of the hits, the charge on the items, the type
+of some drops and the bomb's pick-up and throw states. Not tested: Elora's
+entrance, high latency, picking the same bomb at once and all visuals.
 
 ## Crystal Glacier (level 32, guidebook index 11)
 

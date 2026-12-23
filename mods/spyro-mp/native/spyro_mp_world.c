@@ -225,6 +225,8 @@ static int speedway_level(unsigned level) {
 #define W_ZEPHYR 34
 #define W_SCORCH 41
 #define W_SHADY 42
+#define W_GULP 46
+#define W_GULP_SPAWN 0x8007A9A0u
 #define W_MAGMA 43
 #define W_FRACTURE 44
 static int skelos_local(int i, uint32_t type);
@@ -241,6 +243,9 @@ static int zephyr_local(int i, uint32_t type);
 static int scorch_local(int i, uint32_t type);
 static int fracture_local(int i, uint32_t type);
 static int magma_local(int i, uint32_t type);
+static int gulp_local(int i, uint32_t type);
+static void gulp_spawn(CPUState* cpu);
+static void gulp_despawn(CPUState* cpu);
 static int shady_local(int i, uint32_t type);
 static int magma_camera(const CPUState* cpu);
 #define W_AI_MAX      256          /* bytes of AI block sent at most */
@@ -263,6 +268,8 @@ static int magma_camera(const CPUState* cpu);
 #define W_LEVEL_ORBS  0x80069FD0u  /* + n: orb flags of level n */
 #define W_TOTAL_ORBS  0x8006702Cu  /* byte */
 #define W_TALISMANS   0x8006B264u  /* + n: 1 = talisman of level n */
+#define W_TALISMAN_LEVEL 0x800648F4u  /* + n: nonzero = level n has a talisman */
+#define W_TOTAL_TALISMANS 0x80067108u  /* word; Elora opens Gulp's door at exactly 14 */
 #define W_PROGRESS_LEN (4 + 4 * W_LEVELS + 2 * W_LEVELS + 2 * 37)   /* + Moneybags flags (W_PAYMENTS) */
 
 static uint32_t s_base;           /* moby array of the current level, 0 = none */
@@ -381,6 +388,8 @@ static void crush_spawn(CPUState* cpu);
 int spyro_mp_world_init(openpete_mod_t* self) {
     s_self = self;
     if (g_mp_api->override_ovl(self, 13u, W_CRUSH_SPAWN, crush_spawn) != 0) return -1;
+    if (g_mp_api->override_ovl(self, 25u, W_GULP_SPAWN, gulp_spawn) != 0 ||
+        g_mp_api->override_addr(self, 0x8004132Cu, gulp_despawn) != 0) return -1;
     if (g_mp_api->override_addr(self, 0x8004D984u, speedway_result_label) != 0) return -1;
     if (g_mp_api->override_ovl(self, 9u, 0x8006F7A8u, h_update_actors) != 0) return -1;
     if (g_mp_api->override_addr(self, 0x8003873Cu, yeti_room_check) != 0) return -1;
@@ -634,6 +643,7 @@ static int local_script_actor(int i, uint32_t type) {
     if (s_level == W_SCORCH && scorch_local(i, type)) return 1;
     if (s_level == W_FRACTURE && fracture_local(i, type)) return 1;
     if (s_level == W_MAGMA && magma_local(i, type)) return 1;
+    if (s_level == W_GULP && gulp_local(i, type)) return 1;
     if (s_level == W_SHADY && shady_local(i, type)) return 1;
     if (type == 0xCE && (s_level == W_SKELOS || s_level == W_ZEPHYR || s_level == W_SHADY)) return 1; /* spyro_mp_jar.h */
     /* Initial ice shells are setup mobys, but a refreeze reuses arbitrary
@@ -1530,6 +1540,7 @@ static void run_anim(const uint8_t* msg) {
 #include "spyro_mp_scorch.h"
 #include "spyro_mp_fracture.h"
 #include "spyro_mp_magma.h"
+#include "spyro_mp_gulp.h"
 #include "spyro_mp_shady.h"
 #include "spyro_mp_jar.h"
 
@@ -2162,6 +2173,16 @@ static int merge_orbs(unsigned n, uint8_t flags) {
     return 1;
 }
 
+/* The game keeps the total apart from the flags and only recounts it when a
+ * save loads. Count the same way: beating Crush also sets a flag, but his
+ * level has no talisman. */
+static void sync_talisman_total(void) {
+    uint32_t total = 0;
+    for (uint32_t n = 0; n < W_LEVELS; ++n)
+        if (psx_mod_read_byte(W_TALISMAN_LEVEL + n)) total += psx_mod_read_byte(W_TALISMANS + n) != 0;
+    if (psx_mod_read_word(W_TOTAL_TALISMANS) != total) psx_mod_write_word(W_TOTAL_TALISMANS, total);
+}
+
 static void merge_progress(const uint8_t* msg) {
     ++s_prog_recv;
     /* the level we are in: by its index (level ids skip numbers, so
@@ -2183,6 +2204,7 @@ static void merge_progress(const uint8_t* msg) {
             ++s_prog_merged;
         }
     }
+    sync_talisman_total();
     merge_payments(msg + 4 + 6 * W_LEVELS);
 }
 
@@ -2918,6 +2940,7 @@ static void complete_level(int gems, int orbs) {
     if (orbs) merge_orbs(n, flags);
     if (gems && orbs && s_level % 10 >= 1 && s_level % 10 <= 4)
         psx_mod_write_byte(W_TALISMANS + n, 1);
+    sync_talisman_total();
     send_progress();
     spyro_mp_feedback(gems && orbs ? "Level collectibles complete." :
                       gems ? "All level gems collected." : "All level orbs collected.");
@@ -4300,6 +4323,10 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         if (fracture_active()) fracture_receive(msg, from);
         return;
     }
+    if (msg[0] == 'V' && len >= 4 && msg[1] == W_GULP) {
+        if (gulp_active()) gulp_receive(msg, len, from);
+        return;
+    }
     if (len == sizeof(MagmaRoom) && msg[0] == 'V' && msg[1] == W_MAGMA) {
         if (magma_active()) magma_receive(msg, from);
         return;
@@ -4613,6 +4640,7 @@ void spyro_mp_world_reset(void) {
     memset(&scorch, 0, sizeof scorch);
     memset(&fracture, 0, sizeof fracture);
     memset(&magma, 0, sizeof magma);
+    memset(&gulp, 0, sizeof gulp);
     memset(&jars, 0, sizeof jars);
     s_plate_latched = 0;
     s_water_finished = 0;
@@ -4805,6 +4833,8 @@ static void world_vblank(CPUState* cpu) {
         fracture_reload();
     }
     if (level == W_MAGMA && state == 3) magma_reload();
+    gulp_always(level, demo ? -1 : my_slot);
+    if (level == W_GULP && state == 3) gulp_reload();
     if (level == W_SHADY && state == 3) shady_reload();
     if (level == W_COLOSSUS && state == 3) hockey_reload();
     if (!speedway_level(level) || level != s_level || my_slot < 0 || demo || state == 3 || base != s_base) {
@@ -4954,6 +4984,7 @@ static void world_vblank(CPUState* cpu) {
     if (scorch_active()) scorch_tick(&me, peers, n);
     if (fracture_active()) fracture_tick(&me, peers, n);
     if (magma_active()) magma_tick(&me, peers, n);
+    if (gulp_active()) gulp_tick(&me, others, n_others);
     if (shady_active()) shady_tick(&me, peers, n);
     jar_tick(peers, n);
     plate_tick(n_others);

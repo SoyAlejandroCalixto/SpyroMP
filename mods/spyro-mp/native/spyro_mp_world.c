@@ -225,6 +225,8 @@ static int speedway_level(unsigned level) {
 #define W_ZEPHYR 34
 #define W_SCORCH 41
 #define W_SHADY 42
+#define W_MARSH 51
+#define W_CLOUD_TEMPLES 52
 #define W_GULP 46
 #define W_GULP_SPAWN 0x8007A9A0u
 #define W_MAGMA 43
@@ -247,6 +249,12 @@ static int gulp_local(int i, uint32_t type);
 static void gulp_spawn(CPUState* cpu);
 static void gulp_despawn(CPUState* cpu);
 static int shady_local(int i, uint32_t type);
+static int cloud_active(void);
+static int cloud_local(int i, uint32_t type);
+static int cloud_held(int i);
+static int marsh_active(void);
+static int marsh_local(int i, uint32_t type);
+static int marsh_held(int i);
 static int magma_camera(const CPUState* cpu);
 #define W_AI_MAX      256          /* bytes of AI block sent at most */
 #define W_SYNC_DIST   16000        /* we send only objects this close to us */
@@ -379,6 +387,8 @@ static void idol_action(CPUState* cpu);
 static void idol_sequence_camera(CPUState* cpu);
 static void h_update_actors(CPUState* cpu);
 static void crush_spawn(CPUState* cpu);
+static void cloud_spawn(CPUState* cpu);
+#define W_CLOUD_SPAWN 0x8007EB90u
 #define W_CRUSH 26
 #define W_CRUSH_SPAWN 0x800773A8u
 #define W_SPAWN_FN_PTR  0x800670B4u
@@ -388,6 +398,7 @@ static void crush_spawn(CPUState* cpu);
 int spyro_mp_world_init(openpete_mod_t* self) {
     s_self = self;
     if (g_mp_api->override_ovl(self, 13u, W_CRUSH_SPAWN, crush_spawn) != 0) return -1;
+    if (g_mp_api->override_ovl(self, 28u, W_CLOUD_SPAWN, cloud_spawn) != 0) return -1;
     if (g_mp_api->override_ovl(self, 25u, W_GULP_SPAWN, gulp_spawn) != 0 ||
         g_mp_api->override_addr(self, 0x8004132Cu, gulp_despawn) != 0) return -1;
     if (g_mp_api->override_addr(self, 0x8004D984u, speedway_result_label) != 0) return -1;
@@ -519,8 +530,9 @@ static void scan(uint32_t base, uint16_t level) {
              psx_mod_read_word(p + 0x10) == s_puzzle.jump_slot && s_puzzle.jump_slot)))
             len = W_FISH_AI;
         /* Tower markers have no allocation. Their pointers alias the next
-         * ring, manta or guide. A marker update must not reset a local ride. */
-        if (level == W_AQUARIA && i + 1 < s_count && p == psx_mod_read_word(m + W_MOBY))
+         * ring, manta or guide. A marker update must not reset a local ride.
+         * Cloud Temples 28 and 65 alias trolls 29 and 66, and their link to the ice. */
+        if ((level == W_AQUARIA || level == W_CLOUD_TEMPLES) && i + 1 < s_count && p == psx_mod_read_word(m + W_MOBY))
             len = 0;
         s_ai_len[i] = (uint16_t)(len & ~3u);
         s_ai_ptr[i] = p;
@@ -645,6 +657,8 @@ static int local_script_actor(int i, uint32_t type) {
     if (s_level == W_MAGMA && magma_local(i, type)) return 1;
     if (s_level == W_GULP && gulp_local(i, type)) return 1;
     if (s_level == W_SHADY && shady_local(i, type)) return 1;
+    if (s_level == W_CLOUD_TEMPLES && cloud_local(i, type)) return 1;
+    if (s_level == W_MARSH && marsh_local(i, type)) return 1;
     if (type == 0xCE && (s_level == W_SKELOS || s_level == W_ZEPHYR || s_level == W_SHADY)) return 1; /* spyro_mp_jar.h */
     /* Initial ice shells are setup mobys, but a refreeze reuses arbitrary
      * slots. Never apply a peer's shell update or despawn by slot. */
@@ -800,9 +814,25 @@ static void put32(uint8_t* b, int* n, uint32_t v) { memcpy(b + *n, &v, 4); *n +=
 #define W_COLLECTED  0x80067190u  /* collected bits of the level, one per moby index */
 #define W_COLLECT_SUM 0x80066FB0u /* += byte +0x53 & 0x7F per collected moby */
 #define W_POWERUP_KILLS 0x80066EFCu  /* local spirits collected, used by gate scripts */
-#define W_CLOUD_TEMPLES 52u
 #define W_CLOUD_GATE_OVERRIDE 30u   /* native demo setup at 0x80074660 */
 static int despawned(uint32_t m) { return psx_mod_read_byte(m + 0x48) == W_DESPAWNED; }
+
+/* Moves a copy to the bucket of the position it was given. The game only does
+ * it when its own update moves the actor, so one that arrived by network and
+ * stands still stays in the old bucket, where our Spyro's fire never looks. */
+static void relink_bucket(uint32_t m) {
+    const int16_t bucket = (int16_t)(psx_mod_read_word(m + 0x34) & 0xFFFF);
+    const int cell = (rd(m + 0x0C) >> 13) + ((rd(m + 0x10) >> 13) << 5);
+    if (bucket < 0 || bucket == cell || cell < 0 || cell >= 1024 || !s_cpu) return;
+    /* The native unlink never ends if the moby is missing from its list. */
+    uint32_t at = psx_mod_read_word(psx_mod_read_word(W_BUCKETS) + 4u * (uint32_t)bucket);
+    for (int k = 0; at != m; ++k, at = psx_mod_read_word(at + 4)) if (k > 600 || !in_ram(at)) return;
+    const CPUState saved = *s_cpu;
+    s_cpu->a0 = m;
+    s_cpu->a1 = 2;
+    g_mp_api->call(s_cpu, 0x80041538u);
+    *s_cpu = saved;
+}
 
 /* Takes moby m out of bucket list b (head [W_BUCKETS] + 4b, next at +4). */
 static void unlink_bucket(uint32_t m, int16_t b) {
@@ -858,6 +888,58 @@ static void crush_clear_shield(uint32_t ai) {
     }
 }
 
+/* Winter Tundra's rock (type 682) spawns its orb while the breaker's native
+ * update runs, so a replicated despawn has to spawn it as well. The rock is
+ * marked collected only once the orb is taken, as the game does: until then it
+ * comes back on a reload, which gives whoever lost the orb another try. */
+#define W_TUNDRA        50
+#define W_TUNDRA_INDEX  21u
+#define W_TUNDRA_ROCK   682u
+#define W_ORB_TYPE      113u
+#define W_ROCK_ORB      2u     /* orb number, orb AI +0x12 */
+
+static int tundra_rock(int i) {
+    return s_level == W_TUNDRA && i < s_count && moby_type(s_base + (uint32_t)i * W_MOBY) == W_TUNDRA_ROCK;
+}
+
+/* What 0x80078AE4-0x80078B28 does. 0: no room, try again on the next summary. */
+static int rock_orb_taken(void) {
+    return (psx_mod_read_byte(W_LEVEL_ORBS + W_TUNDRA_INDEX) >> W_ROCK_ORB) & 1;
+}
+static int spawn_rock_orb(uint32_t rock) {
+    if (rock_orb_taken()) return 1;
+    const uint32_t slot = psx_mod_read_word(W_SPAWN_NEXT), limit = psx_mod_read_word(W_SPAWN_LIMIT);
+    const uint32_t spawn = psx_mod_read_word(W_SPAWN_FN_PTR);
+    if (!s_cpu || !in_ram(slot) || !in_ram(limit) || !in_ram(spawn) ||
+        slot < psx_mod_read_word(W_ARRAY_END) || slot >= limit - W_MOBY) return 0;
+    CPUState* c = s_cpu;
+    const uint32_t a0 = c->a0, a1 = c->a1, a2 = c->a2, a3 = c->a3, v0 = c->v0, v1 = c->v1;
+    c->a0 = W_ORB_TYPE;
+    c->a1 = rock;
+    g_mp_api->call(c, spawn);
+    const uint32_t orb = c->v0;
+    c->a0 = a0; c->a1 = a1; c->a2 = a2; c->a3 = a3; c->v0 = v0; c->v1 = v1;
+    if (!in_ram(orb) || !in_ram(psx_mod_read_word(orb))) return 0;
+    psx_mod_write_byte(psx_mod_read_word(orb) + 0x12, W_ROCK_ORB);
+    psx_mod_write_byte(psx_mod_read_word(orb) + 0x13, 0);
+    psx_mod_write_byte(orb + 0x54, W_ROCK_ORB);
+    psx_mod_write_word(orb + 0x14, psx_mod_read_word(orb + 0x14) + 300u);
+    return 1;
+}
+
+/* A partner took the orb: ours goes too, unless we are already taking it. */
+static void remove_rock_orb(void) {
+    if (s_level != W_TUNDRA || !s_base || !s_cpu || psx_mod_read_word(W_LEVEL_ADDR) != W_TUNDRA) return;
+    for (int i = 0; i < s_count; ++i)
+        if (tundra_rock(i)) mark_collected(i);
+    for (int i = s_count; i < W_MAX_MOBYS; ++i) {
+        const uint32_t m = s_base + (uint32_t)i * W_MOBY;
+        if (!in_ram(m + 0x57) || psx_mod_read_byte(m + 0x48) == 0xFF) break;
+        const int parent = psx_mod_read_byte(m + 0x3A);
+        if (moby_type(m) == W_ORB_TYPE && !psx_mod_read_byte(m + 0x48) && tundra_rock(parent)) despawn_spawned(m);
+    }
+}
+
 static void despawn_local(int i) {
     const uint32_t m = s_base + (uint32_t)i * W_MOBY;
     if (local_script_actor(i, moby_type(m))) return;
@@ -869,9 +951,11 @@ static void despawn_local(int i) {
         return;
     }
     if (despawned(m) || m >= psx_mod_read_word(W_ARRAY_END)) return;
+    const int rock = tundra_rock(i);
+    if (rock && !spawn_rock_orb(m)) return;
     const int16_t bucket = (int16_t)(psx_mod_read_word(m + 0x34) & 0xFFFF);
     if (bucket >= 0) unlink_bucket(m, bucket);
-    mark_collected(i);
+    if (!rock || rock_orb_taken()) mark_collected(i);
     psx_mod_write_byte(m + 0x48, (uint8_t)W_DESPAWNED);
     s_desp_done[i] = 1;
     ++s_desp_applied;
@@ -1542,6 +1626,8 @@ static void run_anim(const uint8_t* msg) {
 #include "spyro_mp_magma.h"
 #include "spyro_mp_gulp.h"
 #include "spyro_mp_shady.h"
+#include "spyro_mp_cloud.h"
+#include "spyro_mp_marsh.h"
 #include "spyro_mp_jar.h"
 
 static void restore_water_animation(CPUState* cpu, unsigned id, unsigned frame) {
@@ -2165,6 +2251,7 @@ static int merge_orbs(unsigned n, uint8_t flags) {
     if (!missing) return 0;
     psx_mod_write_byte(W_LEVEL_ORBS + n, have | missing);
     psx_mod_write_byte(W_TOTAL_ORBS, (uint8_t)(psx_mod_read_byte(W_TOTAL_ORBS) + popcount8(missing)));
+    if (n == W_TUNDRA_INDEX && (missing & (1u << W_ROCK_ORB))) remove_rock_orb();
     /* The challenge giver keeps its own "first win pending" word. Clear it
      * with the shared orb, or a repeat plays the award scene again. */
     static const uint8_t courses[] = {7, 14, 19, 24};
@@ -2257,7 +2344,7 @@ static void send_owned(const Player* me, const Player* others, int n_others) {
         const uint32_t m = s_base + (uint32_t)i * W_MOBY;
         const uint32_t type = moby_type(m);
         if (type == 1 || type == 200 || type == 0x78 || local_script_actor(i, type) ||
-            gone_byte(m) || !tracked(i) || skelos_stale(i) || skelos_asleep(i)) continue;
+            gone_byte(m) || !tracked(i) || skelos_stale(i) || skelos_asleep(i) || cloud_held(i) || marsh_held(i)) continue;
         if (skelos_lizard(i) && !skelos_started(m)) continue; /* asleep, nothing to tell */
         if (breeze_mine(i) >= 0 && psx_mod_read_byte(m + 0x48) == 0x63) continue; /* exploding: goes in the message */
         const int share = skelos_share(i) || zephyr_falling(i);
@@ -4335,6 +4422,22 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         if (shady_active()) shady_receive(msg, from);
         return;
     }
+    if (len == 4 && msg[0] == 'F' && msg[1] == W_CLOUD_TEMPLES && msg[3] == 'd') {
+        if (cloud_active()) cloud_beast_receive(msg);
+        return;
+    }
+    if (len == sizeof(CloudShot) && msg[0] == 'F' && msg[1] == W_CLOUD_TEMPLES) {
+        if (cloud_active()) cloud_fire_receive(msg, from);
+        return;
+    }
+    if (len == sizeof(CloudRoom) && msg[0] == 'V' && msg[1] == W_CLOUD_TEMPLES) {
+        if (cloud_active()) cloud_receive(msg, from);
+        return;
+    }
+    if (len == sizeof(MarshRoom) && msg[0] == 'V' && msg[1] == W_MARSH) {
+        if (marsh_active()) marsh_receive(msg, from);
+        return;
+    }
     if (len == sizeof(JarRoom) && msg[0] == W_JARS_MSG) { jar_receive(msg); return; }
     if (len == sizeof(ZephyrSeeds) && msg[0] == 'V' && msg[1] == W_ZEPHYR) {
         if (zephyr_active()) zephyr_seeds_receive(msg);
@@ -4513,7 +4616,7 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         if (idx >= s_setup || !tracked(idx)) continue;
         const uint32_t m = s_base + (uint32_t)idx * W_MOBY;
         const uint32_t type = moby_type(m);
-        if (local_script_actor(idx, type)) continue;
+        if (local_script_actor(idx, type) || cloud_held(idx) || marsh_held(idx)) continue;
         if (level == W_AQUARIA && type == W_AQUARIA_SEAHORSE) continue;
         const int lizard = level == W_SKELOS && type == 0x49;
         const int mine = breeze_mine(idx) >= 0;
@@ -4558,6 +4661,10 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
             if (level == W_ZEPHYR && type == 0xD0 && src[0x48]) keep = 0;
             if (level == W_GLACIER) keep = glacier_keep(idx, type, m, p, src, ai, keep);
             if (lizard && ai > 0x3C && !skelos_started(m) && memcmp(src + W_MOBY + 0x3C, "\0\0\0", 4)) keep = 0;
+            /* Ours fell through the floor: near us only by its wrong position, and
+             * too far to be sent. The other player's is the good one. */
+            if (keep && level == W_CLOUD_TEMPLES && type == 0x1EEu &&
+                dist2(me, rd(m + 0x0C), rd(m + 0x10), rd(m + 0x14)) > (int64_t)W_SYNC_DIST * W_SYNC_DIST) keep = 0;
             if (keep) { ++s_kept_n[idx]; continue; }
         }
         /* A switch from idle delivered by the network is not a local hit,
@@ -4578,8 +4685,8 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
          * They describe OUR lists; the sender's values leave the moby in a
          * list its index does not name, and the game's next relink
          * (0x80041538) or Despawn walks that list forever without finding it.
-         * With our own index the game moves it to the right bucket itself
-         * once the new position is in another sector. */
+         * relink_bucket, below, then moves it to the bucket of its position:
+         * the game only does that for actors its own update moves. */
         for (uint32_t off = (gone || !in_ram(p)) ? 0 : 4; off < W_MOBY; off += 4) {
             if (off == 0x04 || off == 0x34) continue;
             if (boss && off == 0x18) continue; /* local flame contact */
@@ -4620,6 +4727,8 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
                 psx_mod_write_word(sp + (uint32_t)off, w);
             }
         s_sent_hash[idx] = hash_object(m, gone ? 0 : ai);   /* not ours to resend as changed */
+        if (!gone) relink_bucket(m);
+        if (level == W_CLOUD_TEMPLES) cloud_fire_saw(idx, type, src);
         ++s_stat_applied;
     }
 }
@@ -4821,6 +4930,8 @@ static void world_vblank(CPUState* cpu) {
     if (my_slot < 0 || demo || (level && level != W_FRACTURE)) memset(&fracture, 0, sizeof fracture);
     if (my_slot < 0 || demo || (level && level != W_MAGMA)) magma_leave();
     if (my_slot < 0 || demo || (level && level != W_SHADY)) shady_leave();
+    if (my_slot < 0 || demo || (level && level != W_CLOUD_TEMPLES)) cloud_leave();
+    if (my_slot < 0 || demo || (level && level != W_MARSH)) marsh_leave();
     if (my_slot < 0 || demo || (level && level != jars.room.level)) {
         memset(&jars, 0, sizeof jars);
         jars.room.level = (uint8_t)level;
@@ -4836,6 +4947,8 @@ static void world_vblank(CPUState* cpu) {
     gulp_always(level, demo ? -1 : my_slot);
     if (level == W_GULP && state == 3) gulp_reload();
     if (level == W_SHADY && state == 3) shady_reload();
+    if (level == W_CLOUD_TEMPLES && state == 3) cloud_reload();
+    if (level == W_MARSH && state == 3) marsh_reload();
     if (level == W_COLOSSUS && state == 3) hockey_reload();
     if (!speedway_level(level) || level != s_level || my_slot < 0 || demo || state == 3 || base != s_base) {
         course.attempt = 0;
@@ -4898,6 +5011,8 @@ static void world_vblank(CPUState* cpu) {
             if (level == W_FRACTURE && (state == 1 || state == 4)) fracture_idle_send();
             if (level == W_MAGMA && (state == 1 || state == 4)) magma_idle_send();
             if (level == W_SHADY && (state == 1 || state == 4)) shady_idle_send();
+            if (level == W_CLOUD_TEMPLES && (state == 1 || state == 4)) cloud_idle_send();
+            if (level == W_MARSH && (state == 1 || state == 4)) marsh_idle_send();
             /* The coach can offer the next match before dialogue ends. */
             if (state == 1 && s_frame % 15 == 0 &&
                 ((level == W_GLACIER && psx_mod_read_byte(W_LEVEL_ORBS + 11)) ||
@@ -4908,6 +5023,8 @@ static void world_vblank(CPUState* cpu) {
                  (level == W_FRACTURE && psx_mod_read_byte(W_FRACTURE_ORBS)) ||
                  (level == W_MAGMA && (psx_mod_read_byte(W_MAGMA_ORBS) || psx_mod_read_byte(W_MAGMA_TALISMAN))) ||
                  (level == W_SHADY && (psx_mod_read_byte(W_SHADY_ORBS) || psx_mod_read_byte(W_TALISMANS + 16))) ||
+                 (level == W_CLOUD_TEMPLES && (psx_mod_read_byte(W_CLOUD_ORBS) || psx_mod_read_byte(W_TALISMANS + 23))) ||
+                 (level == W_MARSH && (psx_mod_read_byte(W_MARSH_ORBS) || psx_mod_read_byte(W_TALISMANS + 22))) ||
                  (level == W_HURRICOS && h_awarded()) ||
                  (level == W_AQUARIA && (psx_mod_read_byte(W_LEVEL_ORBS + 5) & 7)) ||
                  (level == W_COLOSSUS && (psx_mod_read_byte(W_LEVEL_ORBS + 3) & 7)) ||
@@ -4986,6 +5103,8 @@ static void world_vblank(CPUState* cpu) {
     if (magma_active()) magma_tick(&me, peers, n);
     if (gulp_active()) gulp_tick(&me, others, n_others);
     if (shady_active()) shady_tick(&me, peers, n);
+    if (cloud_active()) cloud_tick(&me, others, n_others, peers, n);
+    if (marsh_active()) marsh_tick(&me, peers, n);
     jar_tick(peers, n);
     plate_tick(n_others);
     if (level == W_SUNNY) {

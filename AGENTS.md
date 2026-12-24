@@ -134,6 +134,12 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   target, and have the test partner follow the round.
 - Before calling a death handled, check what the native script does on the ticks
   before the reload. It may cancel the challenge first and broadcast that as its end.
+- A native scene can walk the local Spyro along a path. Streamed to a partner
+  elsewhere, it can walk them off a ledge. Trace the partner's position and health
+  through the whole scene, not only their camera and lock.
+- When a scene starts from a link to another actor, withhold that link from everyone
+  but the finisher and restore it on a death, an exit or when a player ends up alone.
+  Stop snapshots as soon as a hit is pending, or the copy claims it too.
 - When a session can end mid-round, restore every actor held as a copy before
   clearing the mod state. Test the leader disconnecting during the round.
 - When a counter only changes on the client that removes the actor, a network
@@ -144,6 +150,20 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - When a ride is kept local, a partner no longer sees it move. Draw the idle
   local copy under the rider and restore its position before the native update.
   Compare a suspicious replay with a solo run before calling it a sync bug.
+- When a script changes the state of a group of actors, check who streams each one.
+  A partner's snapshot with the old state can undo the change, on both clients. Test
+  every instance of a scripted actor in the level, not one per type. Each may move
+  different objects.
+- When reusing a native line-of-sight check, test one point in plain sight and one
+  behind a wall. A check that always gives the same answer passes half the tests. Look
+  at what the native caller changes first, such as hiding the watcher's own body.
+- When a failed attempt restarts on a condition each client checks alone, such as
+  hiding, make it wait for whoever failed too. Give that wait a time limit, so an
+  idle player cannot block the others.
+- When one player leads a chase or escort, hand the lead to whoever actually follows
+  the actor. Test the starter standing still while a partner completes the whole
+  route, through every door and up to the reward. Look for fail timers in other
+  actors, such as doors, that only check the local Spyro.
 - When one player leads a scripted actor, claim it when the conversation opens
   and keep the claim at any distance. Others hold a copy in a state the native
   update ignores. Test both players claiming inside the network delay, and
@@ -170,6 +190,10 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   When a controller spawns linked effects, share the triggering event and
   let each client allocate and remove its own children. Test overlapping
   removals and an observer outside the activation radius.
+- When snapshots of an actor stop, look for a condition that never clears, such as
+  damage the native code ignores in that state. Also check a copy so far from the real
+  position that its client believes it is closest but is out of sending range. Neither
+  side corrects the other then. Move a copy away by hand and check that it returns.
 - For carried objects, check which states read the local player or camera.
   Share the resulting launch vector and keep aim targets and sound handles local.
 - For one-way doors, check whether starting the animation again closes it.
@@ -223,6 +247,21 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   Overwrite what the spawn took from the local Spyro or camera. Check its
   first update for line-of-sight tests against the local Spyro.
 
+- Enemy projectiles have the same problem. If each client runs the enemy's attack, each
+  one aims at its own player. Let one client throw it and stream the position. Keep the
+  copy harmful, and let whoever it hits end the original. Test a partner stepping in
+  front, and a change of target right after a throw. The thrower also turns to the
+  local player between snapshots, so hold its streamed facing and block its own attack.
+  Follow `mods/spyro-mp/ENEMY_PROJECTILES.md` for the full method, the levels already
+  done and the tests.
+- When the owner describes an enemy, identify its type before fixing it. List every
+  type in the level that spawns something aimed at the player and check them all.
+- After fixing an enemy, kill it with real fire from each client while the other one
+  stands closer. A long death animation can be undone by the partner's live copy.
+  Repeat with the attacker arriving after the enemy has walked. Two players waiting
+  beside it from the start hide a copy left in its old collision bucket.
+- When a test holds a player in place, compare the position each client publishes with
+  the one it holds. The game can push the player back and fake a desync.
 - When every client evaluates the same group count or item counter, hold
   back the final value until one finisher is chosen. Filtering the zap
   afterwards still leaves the queued dialogue and camera behind. Leave the
@@ -230,6 +269,9 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - When a counter is held back this way, check every reader, including the level's
   HUD update. Compare the number on screen on both clients after each step and
   after the award.
+- When a breakable spawns its reward from its own update, a replicated despawn
+  must spawn that reward too. Check whether the game marks the breakable collected
+  when it breaks or when the reward is taken, and remove the other copies once taken.
 - If an enemy drops a required item locally, share the hit and the pickup
   as separate events. Sharing only the despawn loses the item for everyone
   who did not see the drop, including after a death or a late join.
@@ -263,15 +305,20 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 
 ## Owner rules
 
-- For every orb challenge in each new level, evaluate two behaviours and include
-  the verdict in the level audit:
+- For every orb challenge in each new level, evaluate these two behaviours
+  separately and include a verdict for each one in the level audit:
   1. The reward scene goes to whoever ends the challenge, not whoever started it.
   2. The challenge continues with its progress when whoever started it dies or
      leaves, while another player is taking part.
-  Decide each one yourself. Skip it when the challenge is individual by design,
-  such as speedways and personal rides, when being hit is the failure rule, as in
-  Scorch's flag chase, when another behaviour plays better, or when it needs
-  excessive technical debt. Say which ones you skipped and why.
+  They are independent. A challenge can have both, only one or neither, and a
+  reason to skip one does not skip the other. Decide each one yourself. Skip a
+  behaviour when the challenge is individual by design, such as speedways and
+  personal rides, when another behaviour plays better, or when it needs excessive
+  technical debt. Skip the second one when being hit is the failure rule, as in
+  Scorch's flag chase. Say which ones you skipped in each challenge and why.
+  Skipping either or both does not make the challenge personal. Keep it synced:
+  in Scorch only the player who started the chase is targeted, and the others
+  still see it.
 - When the owner names a level for a polish pass, start with a two-client
   completion audit. Map the route to 100% from the guidebook, native scripts
   and reliable walkthroughs as needed. Cover gems, orbs, talisman where
@@ -323,6 +370,8 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   stopping open Spyro game processes whenever needed, including to unblock a
   build. Always close them without asking, even mid-game. For other processes,
   stop only those you started.
+- Never have more than four game windows open at once, counting the owner's. Run
+  test pairs in a queue, one at a time while the owner has two open.
 - Protect real memory cards and save data. Tests use an isolated copy or fresh
   cards, never the active cards. The owner runs sudo and handles passwords.
 - The executable boots straight into the game. Settings belong in the

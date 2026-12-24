@@ -1875,3 +1875,234 @@ re-entry, visuals.
 - Owner playtest, 2026-12-23: everything fine except the "?" jar, whose camera
   played for both. Fixed, **Seen** with injected hits by host and guest in the three
   levels: one scene per jump, only for the hitter.
+
+## Winter Tundra (level 50, index 21): orb rock, 2026-12-23
+
+- Rock: fixed moby 20, type 682 (0x2AA). Update at 0x8007877C (shared with type
+  680). Damage 0x80000 at +0x18 with the local Spyro within 1600 units calls the
+  level spawn function `[0x800670B4](113, rock)` at 0x80078AE4, then sets orb AI
+  halfword +0x12 = 2, orb byte +0x54 = 2 and adds 300 to its Z. It then throws
+  type 681 debris and calls Despawn (0x80079A24). From the recompiled overlay.
+- Orb: type 113 (0x71), +0x3A = 20. AI +0x12 is the orb number, so this one is bit
+  2 (mask 4). State 0 waits, state 1 is the pickup. The update at 0x80071DBC only
+  removes an already owned orb when +0x3A is 0xFF, never one from the rock.
+- Breaking the rock does not set its collected bit, so an untaken orb's rock
+  returns on a reload. Taking the orb sets it. **Seen** in both cases.
+- Bug (**Seen** in the owner's two games and reproduced): the replicated despawn
+  removed the rock and set its collected bit without spawning the orb. Only the
+  player who broke it had an orb, whether host or guest.
+- Fix: `despawn_local` spawns the orb with the rock, and leaves the bit clear until
+  the orb is taken. `merge_orbs` removes the partner's copy and sets the bit.
+- Verified in isolated pairs: host breaks and guest takes, the reverse, both
+  breaking within the delay, guest dying before taking it (orb returns), late join,
+  and both dying (rock returns). Mask 4 and total 1 on both each time an orb was
+  taken. Damage, deaths and positions were injected. Not tested: both taking it
+  in the same instant, a real headbash and how it looks on screen. The partner
+  does not see the debris.
+
+## Mystic Marsh (level 51, index 22) audit, 2026-12-23
+
+NTSC-U, 238 fixed mobys at 0x80192324 (247 after setup). Update 0x80071238.
+Addresses come from the disassembly; **Seen** marks what also ran in isolated
+pairs with injected position, damage and Triangle.
+
+- Orbs 0x80069FE6 (mask 7): bit 0 fountain, bit 1 thieves, bit 2 pencil. Talisman
+  0x8006B27A. Flags 0x80067148 use the same bits, and only the client that runs
+  the award sets them. **Seen**
+- Basil 40 (0x1FE, 0x8007FB60). Talking sets 0x8006ABF8 = 1. At 0x80066FEC = 4 he
+  sets flag bit 1, AI +5 = 2, zaps the local Spyro and gives the orb. **Seen**
+- Thieves 29, 39, 43, 49 (0x1A, 0x8007B01C), states 7, 8, 9 while dying. The last
+  one spawns a spark plug (dynamic 0x273, 0x80080B34) that takes the local Spyro
+  as target: camera mode 0xC for about 90 ticks, then count++. **Seen**
+- Professor 63 (0x25C, 0x800801D8). Items 55 to 59 and 61 (0x15, 0x8007A4A0), kind
+  at moby +0x3C, 5 = pencil. States: 0 idle, 1 carried (copies the local Spyro's
+  position, hidden), 2 spat, 3 flying, 4 hidden, 5 taken, 6 tossed. A pencil in
+  state 0 within 0x1000 units sets flag bit 2 and gives the orb. **Seen**
+- Trades: 50 takes 55, bird 62 drops 56, 51 gives 57, 52 gives 58, 54 gives 59, 60
+  gives 61. **Seen** up to 54.
+- Snoozle 37 (0x1FB) sets flag bit 0. Jets 220 to 227 (0x420, 0x8008159C) run only
+  with flag bit 0 or 0x80066F44 = 1.
+
+Failures before the fix, each **Seen**:
+- Thieves: every death plays the spark plug camera on a partner at the entrance. On
+  the fourth plug that partner is also locked, zapped to Basil and put in his
+  dialogue. In one run Basil's streamed AI +5 = 2 arrived first and avoided it.
+- Thieves: the starter died with one kill each. The reload zeroed their counter and
+  the partner's removals came back without counting. With the partner gone, the
+  last two kills left the count at 3 of 4 and no thieves. No orb until re-entry.
+- Items: picking one up streams state 1, so the partner's copy sticks to the
+  partner, hidden. After the carrier drops it, the copies differ (120572,62108 and
+  110592,36536) and the partner's stays in state 1.
+- Trade scenes lock a distant partner for about 40 ticks (trader 51).
+- Pencil: two players beside the professor both get the zap and the dialogue. A
+  distant partner only receives the orb.
+- The partner's fountain flag stays 0 after the orb, so by the code their jets
+  stay off. Not seen on screen.
+
+Fixed in `spyro_mp_marsh.h`, 2026-12-23. The nine failing cases of both levels were
+rerun in isolated pairs and passed. Position, damage, Triangle and some item states
+were injected, and the scenes ran natively:
+- Basil, the professor, the traders and the items run locally. A room message carries
+  the accepted hunt, the thieves caught, who holds each item and each trade's phase.
+- A thief that has a hit pending or was caught takes no snapshots. Each client counts
+  the caught ones. The spark plug and Basil's scene go to the last hitter.
+- Trades run for whoever delivers the item. The others see a copy (state 0x70), then
+  the finished trader and the next item. A death or exit mid-trade completes it.
+- An item whose holder dies or leaves returns to its place, where it can be picked up.
+- **Seen**: starter dead with the partner finishing or leaving, holder dead or gone,
+  pencil with both beside him, finisher dead before the thanks, late join mid-chain.
+- Not checked on screen: the held item copy, the jets, trader animations.
+
+## Cloud Temples (level 52, index 23) audit, 2026-12-23
+
+NTSC-U, 206 fixed mobys at 0x8018B110 (212 after setup). Update 0x8006E8A8. Same
+method and marks as Mystic Marsh.
+
+- Orbs 0x80069FE7: flag bit 0 Agent Zero, bit 1 bells, bit 2 last wizard. Talisman
+  0x8006B27B.
+- Wizards (0x1C7, 0x8007797C): 1, 35, 36, 38 and 56 (last). AI +0x30 wand (0x1C8:
+  33, 34, 37, 39, 55), +0x34 done, +0x3C wall (0x1E: 51, 52, 53), +0x40 player path.
+  Warlocks 0, 7, 8, 16, 54 (0x1C9, 0x80079164) drop the wands. When the wand leaves
+  state 0 the script zaps and locks the local Spyro (0x10000002) with camera 9,
+  about 360 ticks for 35. **Seen** for 35 and 56
+- Bells 23, 25, 27 (0x14F, 0x80073E98): charge damage 0x20000, state 1, 0x80066FEC++
+  and Murgen 32's byte +0x49++. Murgen 3 gives the "one bell left" scene, 5 sets
+  flag bit 1 and the orb. The reward reads +0x49, not the counter. **Seen**
+- Trolls (0x1EE, 0x800750AC): superfreeze damage 0x1000000 gives state 4 and puts a
+  local pointer to spawned ice (dynamic 0x271) in AI +0. Thaw after 500 ticks.
+  AI +0x28 must be nonzero first. **Seen**
+- Agent Zero 22 (0x1E7, 0x8007A8D4): AI +2 accepted, +0x28 path (cursor at +2), +0x44
+  hide region, +0x60 hideout. States 2, 3, 6, 7 walk, 0xC caught, 0x1E zap, 0x1F
+  reset, 0x28 reward. All tests read the local Spyro. **Seen** except the hideout
+
+Failures before the fix, each **Seen**:
+- Wizard 35: a partner at the entrance runs the whole scene. The script walked them
+  off the edge from 16241,16507,16744 to 13145,13550,11644 and they died. Both
+  directions (host or guest killing the warlock). The wall opens on both.
+- Wizard 56: a distant partner is locked and zapped to 79490,75552.
+- Agent Zero: when the player is caught, a distant partner is locked and zapped to
+  86016,56796, beside his start.
+- Bells split two and one: if the first player stays closer to Murgen, their
+  snapshot (0/4) overwrites the finisher's stage 6 after about 5 ticks. The
+  finisher is zapped without scene or orb. Talking to Murgen then gives it. With
+  the other player far away it works. The counter reads 1 on the finisher.
+- Trolls: with a partner closer to the troll, the freeze is undone in 1 or 2 ticks.
+  With the partner far, their copy holds a pointer to a free slot. It thawed once
+  without a freeze or crash.
+
+Works: late join after a wizard scene, a partner beside wizard 35, one player
+ringing all three bells, and a death after the first bell. The bell counter shows
+one too many after a death in a solo run too.
+
+Fixed in `spyro_mp_cloud.h`, 2026-12-23, same method:
+- Native wizard scene: it starts in state 0 when the moby at AI +0x30 (wand, -1 =
+  none) has a state other than 0. The warlock sets it from AI +0x18 only on the
+  hitter's client. AI +0x34 = done, +0x38 = destination, +0x3C = wall. The mod
+  withholds the wand link in company, so only the hitter runs the scene.
+- The others see the wizard as a copy (state 0x70). When the scene ends, the hitter
+  dies or they leave, everyone gets the wall broken and the wizard in state 4.
+  The wall needs draw radius (+0x4A) 0xFF to break offscreen.
+- 0x800392A8(group, state) writes +0x48 of every moby in a group (table at
+  0x800670E0, halfword indices, bit 15 ends). It is not a terrain animation. Group 0
+  holds the steps 11 to 15 (0x76, 0x800769A8): 1 flies, 2 and 3 set them down in 60
+  ticks, 4 rests. Wizard 1 sets them to 2. Group 1 holds the trolls 29 and 79, in
+  state 3 until Murgen talks (0x80078508).
+- Owner playtest failure, fixed: after the first wizard both games kept the steps
+  flying. Each client's snapshots, still in state 1, undid the other's state 2. Read
+  from the owner's live RAM: wizard done, all five steps in state 1 on both. They are
+  now local and set down wherever wizard 1 is done. The trolls' release is shared as
+  a fact. **Seen** with host and guest hitting, and a late join.
+- Warlock fireballs (0x20F, 0x8007C5B4) are dynamic. A warlock in state 3 throws one at
+  0x80079658 through the level's spawn function 0x8007EB90 (overlay 28), AI +0x11 balls
+  left, AI +0x12 cooldown. Ball AI: +0 aims at the local Spyro, +2 life, +4 height, +8
+  thrower, +0xC trail from 0x800502FC. State 1 bursts. Even without aiming it drifts
+  20 units a tick towards the local Spyro's height.
+- Found while chasing the beast report below: every client threw its own ball at its own Spyro. Now
+  only the player closest to the warlock spawns it. The others show a copy that does
+  not aim but still burns. A copy that burns its player ends the original. **Seen**
+  with both roles as target and both stepping in front, one health lost each time.
+- Horned purple beasts (0x1EB, 0x8007BA14; actors 3, 5, 9, 43, 44, 46, 202) are a
+  different enemy from the warlocks (0x1C9). State 1 waits on AI +0x10 (0x8007BF10), 3
+  winds up, 4 throws a 0xAB at 0x8007C098, 6 dies and drops another 0xAB. Ball AI: +0
+  velocity, +6 life, +0xC ticks until it hits actors, +0xF hurts. State 3 flies, 4 bursts.
+- The owner's report was about these beasts. The first fix only covered the warlocks,
+  found from the owner's live RAM. Both now share the same code. The native update also
+  turns the thrower to the local Spyro and starts attacks on it, so everyone but the
+  closest player holds the streamed yaw at +0x46 and the cooldown. **Seen** on beasts 5
+  and 202 and warlock 7, both roles as target, and a partner stepping in front.
+- A beast dies in state 6 for about 53 ticks before it is removed. If the partner was
+  the closest player, their live copy undid that death on the attacker. Owner playtest
+  failure, reproduced with real fire on 202: the hit read 0x10000, state 6 lasted a few
+  ticks and went back. Snapshots now stop while a hit or state 6 is on, and the
+  attacker announces the death. **Seen** with real fire on 202, 5 and warlock 7, either
+  player attacking with the other closer, and both attacking 202.
+- The owner still could not kill beasts as the guest after that fix. Their live guest had
+  beast 5 in bucket 0x103 at a position in cell 0xE3, the host had 0xE3. A copy that
+  gets its position by network and stands still never runs the native relink, so fire
+  misses it. `relink_bucket` now runs after every applied snapshot, in all levels.
+  **Seen**: a guest arriving after the beast walked reproduced 0x103 against 0xE3 and
+  its real fire missed. With the fix it hit, and beast 5 died on both. Roles swapped too.
+- Spyro's real yaw is the 12-bit word at +0x6C. A test that only writes the byte +0x0E
+  breathes fire the wrong way.
+- 0x8001F618(from, to, 1) returns 1 for a clear line and 0 for a blocked one. It also
+  tests actors, the caller included: 0x8007B444 clears moby +8 first. The mod did not,
+  and read the answer backwards, so Zero saw everyone in his cone through walls (owner
+  playtest failure at 83335,58287,20072). **Seen** after the fix from his desk: hidden
+  there and at 86660,54000, in sight at 85351,57582 and 81838,56914. In pairs, the old
+  build caught a hidden host at 86660,51866 one tick after setting off. The new one did
+  not, and set off about 2 s after a caught player hid. A player in plain sight at
+  98304,60416 is still caught. The middle of the hide region is not hidden: he sees it
+  when he looks back, and that catch is native.
+- Agent Zero runs natively for whoever starts the walk. The others see a copy (state
+  0x70) that runs the native catch test against their own Spyro, up to 12000 units.
+  Whoever is caught gets state 0xC with AI +2 = 3, so the zap and "I saw you" are
+  theirs. The leader's walk ends and he goes home, without a scene. A second client
+  can lead next.
+- The walk changes hands. A follower less than half as far from him as the leader,
+  with the leader over 4000 units away, copies AI +0x2C to +0x37, the path cursor and
+  the state, and runs him from there. The same happens when the leader dies or leaves
+  with a follower within 24000 units. With no follower the walk restarts.
+- Native walk: states 2 and 3 walk, 0x14 and 0x15 stop, 0x16 looks back. He catches
+  anyone who touches or damages him. While he walks or looks back, a heading within
+  0x1C and a clear line (0x8001F618 from 900 above him, 1 = clear) also count, at
+  any distance. State 0 at the last waypoint = arrived. Entering the region at AI
+  +0x60 then gives state 0x28 and flag bit 0. The orb comes from talking to him.
+- He sets off (0x8007AAF8) when the local Spyro is in the region at AI +0x44, its
+  height at +0x4C, out of his sight (0x8001F618), with AI +2 not 0. So a caught
+  partner did not hold him back if the starter was already hidden. The mod raises
+  +0x4C by 0x10000000 on everyone else until the caught player is out of his sight,
+  over 12000 units away, dead or gone, or 600 ticks (20 s) after that dialogue.
+  **Seen** with both roles caught, a timeout, a death and an exit.
+- Doors 40, 41 and 42 (0x1F) open for him by AI +0x37, state 1 and then 2. A timer at
+  the door's AI +0x18 starts at 0x78. Crossing the thin region behind the door clears
+  it (0x80076530). If it runs out the door closes (state 3) and sets his byte +0x49
+  = 1 (0x80076404), and then he zaps the local Spyro with AI +2 = 4, "I lost you".
+  Only the local Spyro counts, even when the door is far away. The mod shares each
+  crossing and clears +0x49 on everyone but the leader. Doors open from the inside,
+  so nobody is trapped when the walk ends.
+- Owner playtest failure, fixed: the host started, the guest followed, the guest's
+  door stayed shut and the host got "I lost you". **Seen** fixed with both roles: the
+  follower crosses, finishes and gets the orb while the starter stays, dies or leaves.
+- Inline animation starts set moby +0x40 to 0 for one-frame animations and 0x30 for
+  the rest. The opposite value freezes the animation and its door.
+- Arrival is shared and survives a death. The first one into the hideout gets the
+  dialogue, and everyone gets the orb. **Seen** with host and guest as the intruder,
+  both arriving at once, late join mid-walk, leader dead or gone. The last stretch
+  was shortened by moving him to the third door. Not checked on screen.
+- Bells and Murgen are local. The room keeps the set of rung bells and derives the
+  counter and +0x49 from it. The scene goes to whoever rings the last one.
+- Actors 28 (0x150) and 29 (troll) share AI block 0x80193728, 65 (0x25B) and 66
+  (troll) share 0x80194698. 28 and 65 are markers with no storage of their own. Their
+  snapshots zeroed troll AI +0, the link to its ice, and the cube stayed for ever with
+  no owner. It needs a partner within 16000 of the marker. They now send no AI bytes.
+  **Seen** in the owner's RAM and on the old build, gone on the new one.
+- An unfrozen troll never clears flame damage (+0x18 = 0x10000). The mod read it as a
+  pending hit and stopped syncing that troll. Only 0x1000000 counts now. **Seen**
+- A troll copy found at z 0 on one client never recovered: that client judged itself
+  closest by the wrong position, and was too far from it to send. A copy out of
+  sending range now yields. What first dropped troll 63 is not known. **Seen**
+- Frozen trolls take no snapshots. Freeze, thaw and smash are shared as events and
+  each client spawns its own ice.
+- **Seen**: both hitting the warlock at once, host or guest hitting, the hitter dead or
+  gone mid-scene, late join mid-scene, last two bells at once, ringer leaving.
+- Not checked on screen: the wizard copy, the bell swing on the partner, the ice.

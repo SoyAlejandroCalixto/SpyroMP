@@ -44,11 +44,32 @@ The message starts with the tag `'F'` and the level. It is dispatched in
 `relink_bucket` already runs for every level after each applied snapshot. It keeps
 a copied enemy hittable, so there is nothing to add per level.
 
+## The shared module
+
+`native/spyro_mp_shots.h` does the same for every level before Cloud Temples from one table.
+What differs from the code above:
+
+- Only throws at Spyro are held back. The return address of the spawn call tells them from
+  throws at another actor, which are the same on every client.
+- Most shots fly in a straight line or an arc, so the first position and velocity are
+  enough and the copy flies natively. `SH_STREAM` is for those that roll, chase or come back.
+- Messages can get lost, so the start goes twice and the end, hit and death three times.
+- `attack` lists the states an enemy enters by looking at the local Spyro. If a client that
+  is not the target enters one alone, it goes back to the last snapshot.
+- `dying` must hold only states that always mean death. A state that also means hidden or
+  waiting would kill the enemy for everyone at the start of the level.
+- `words` marks the AI words that travel. Leave out pointers and sound handles.
+
+Do not call 0x80041438 on a copy. It links a moby into its collision bucket and the spawn
+already did it. Twice makes an endless list and the game freezes. Use `relink_bucket`.
+
 ## Steps for each level
 
 1. List what the level can throw. Read the level's spawn function (pointer at
    0x800670B4) and every caller of it in the level's moby update. The overlay id for
-   `override_ovl` is the level index plus 5 (Cloud Temples: index 23, id 28).
+   `override_ovl` is not always the level index plus 5: Skelos Badlands is 14 and Autumn
+   Plains 15. Look for `OP_OVLID_..._level_NN` in the SDK's `openpete_sdk_symbols.h`. A
+   wrong id disables the whole mod at boot.
 2. For each spawned type, decide whether it is aimed at the player, an effect, a
    drop, or something a player shoots. Write down all of them, also the discarded ones.
 3. For each shooter, find the state that waits, the cooldown, the state that throws,
@@ -59,22 +80,46 @@ a copied enemy hittable, so there is nothing to add per level.
    Never copy those pointers.
 5. Check that the native caller accepts a spawn that returns 0. If it does not, stop
    the attack earlier, in the state that starts it.
-6. If more than one level needs it, move the Cloud Temples code to a shared header
-   driven by a table (level, shooter type, projectile type, states, offsets) instead
-   of copying it. This has not been done yet.
+6. Add a row to `shot_kind` in `native/spyro_mp_shots.h` (and the level's spawn function to
+   `shot_level`). Cloud Temples still has its own code.
 7. Record the addresses in `games/spyro-2/RAM_MAP.md`.
 
 ## Known so far
 
-Check each of these again. Levels not listed have not been reviewed for this.
+Every level before Cloud Temples was reviewed and fixed on 2026-12-24. The list of shooters
+comes from the disassembly (levels 10 to 52). Before the fix each client got its own shot.
+"Checked" means isolated host and guest pairs saw the same shots, aimed at the closer player.
+Positions and some states were injected.
 
-| Level | Status |
-|---|---|
-| Cloud Temples (52) | Done: warlock 0x1C9 with 0x20F, beast 0x1EB with 0xAB. No other type in the level shoots at the player. |
-| Crush's Dungeon (26) | The boss fireball 0x90 already has its own replay (`crush_spawn`). |
-| Gulp's Overlook (46) | Has its own module (`spyro_mp_gulp.h`). Review its shots against this guide. |
-| Shady Oasis (42) | Rock throwers 0x14C (7, 24, 25, 148, 153) with rock 0x182. The held rock is local, so each client probably throws its own. Not tested. |
-| Breeze Harbor (33), Zephyr (34) | The shared cannonballs (0xC2) are the players', not an enemy's. Their enemies are not reviewed. |
+Kills were tested with real pad input (flame and charge), from the host and from the guest,
+with the other player always closer and the attacker arriving after the enemy had moved. Both
+clients saw every enemy that the game lets you kill that way die. Glacier's 0x4F, Zephyr's
+0xC7 and Fracture's 0x11 only accept a flame and Magma's 0x13E only a charge. Not covered: a charge at Zephyr's
+flying 0xC0, and any kill of Scorch's monkeys, whose code never reads damage.
+
+| Level | Shooter and shot | Result |
+|---|---|---|
+| Cloud Temples (52) | 0x1C9 with 0x20F, 0x1EB with 0xAB | Fixed in its own header. No other type shoots at the player. |
+| Aquaria Towers (22) | 0xA3 with shot 0x11F | Checked (161), with a player stepping in |
+| Sunny Beach (23) | 0xAF with shot 0x11F | Checked (21), with a player stepping in |
+| Skelos Badlands (31) | 0x26 with 0x27 | Checked with few shots (58) |
+| Crystal Glacier (32) | 0x4F with 0x9D | Checked (28, 29), with a player stepping in. Also throws at a fixed actor. |
+| Zephyr (34) | 0xBF with 0xC1 | Checked (0, 136, 137). Most of the others shoot a fixed target. |
+| Zephyr (34) | 0xC7 with 0x14D | Checked (20), with a player stepping in and a kill |
+| Zephyr (34) | 0xC0 with 0xC1 | Checked at its fixed target. No shot at a player was seen. |
+| Scorch (41) | 0x1DC with 0x1C5 | Checked (24), with a player stepping in and a kill. Attacks only if its target's camera sees it. |
+| Scorch (41) | Monkeys 0x1A8, coconut also 0x1A8 | Checked with two shots (38) |
+| Shady Oasis (42) | 0x14C with ball 0x182 | Checked (7, 153): same velocity on both, a player stepping in, a kill from each client. The first version never shared it (2026-12-25). It holds the ball until its target's camera faces it (within 0x18 of 256) with a clear line. That is native. |
+| Magma Cone (43) | 0x13E with 0x13F | Checked with few shots (1, 2, 3), with a kill |
+| Fracture Hills (44) | 0x11 with 0x8 | Bees from a tree. Fixed on 2026-12-25: the copies steered at the local Spyro and also hit the player further away. The copy now follows the streamed velocity. Checked (22): only the closest is hit, or whoever is in the way. It does not attack beyond 0xC00, which is native. |
+| Mystic Marsh (51) | 0x1FC with 0x26F, which splits into more 0x26F | Checked with the attack forced (9), with a player stepping in and a kill. The shrapnel is harmless and local. |
+
+Out of scope: Crush, Gulp and Scorch's three flagkeepers on carpets (0x1A6), which the owner
+confirmed are fine. Cannons 0x10E and the Breeze Harbor gun 0x173 belong to the players.
+Magma's lid 0x401 throws at fixed points. The other levels have no ranged attacker that
+hurts the player.
+
+Throw addresses are in `games/spyro-2/RAM_MAP.md`, "Enemies that shoot".
 
 ## Tests
 
@@ -97,7 +142,18 @@ Mistakes made the first time:
 - Holding a test player in the air without clearing its velocity (+0xA0). The other
   client then sees it elsewhere and both think they are the closest.
 - Aiming with the byte +0x0E. Spyro's real yaw is the 12-bit word at +0x6C.
-- Opening too many games. The limit is four windows, counting the owner's.
+- Pairing shots by the time they appear. Two personal shots thrown together look like one
+  shared shot. Compare their velocity and check that one client owns it and the other has a
+  copy. Put both players on the same side, facing the enemy, so that both could be shot.
+- Checking only the launch of a shot that steers. Its thrower can keep aiming at the local
+  Spyro in flight. Measure how close it gets to each player on both clients, and count the
+  hits on the player who is not the target.
+- Waiting for a state that lasts less than a tick. A shot can leave the hand and be flying
+  before the mod looks. Test for "at or past" the state.
+- Letting the test player sink into the floor. Flames then miss, also in single player. Hold
+  it about 360 above the enemy's origin and compare with a solo run before blaming the sync.
+- Holding both players at the same distance. The owner then flips on every tick.
+- Opening too many games. The limit is eight windows, counting the owner's.
 
 The harness used for this is kept in `.local/level-tests/` on the owner's PC. Its
 README explains how to run it.

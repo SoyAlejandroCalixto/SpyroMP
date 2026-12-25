@@ -38,6 +38,7 @@
 #include "openpete_menu.h"          /* menu state/layout for the settings-menu text */
 #include "openpete_perf_stats.h"    /* the overlay's levels + line text */
 #include "openpete_overlay_anchor.h" /* per-line alignment inside an anchored block */
+#include "openpete_devui.h"         /* the overlay that writes the menu rows */
 #include "openpete_osd.h"          /* toast ring - the OSD builder below */
 #include "openpete_build_id.h"     /* the version line below */
 #include "openpete_fiber.h"        /* speculative / replayed ticks skip the shimmer */
@@ -1409,6 +1410,8 @@ static float measure_string(const char* str, float cap_h) {
     return cursor;
 }
 
+#define CLOSE_ASPECT 0.92f   /* the close glyph's width over its height */
+
 /** @brief Emits the settings menu's close glyph at vertex v0 and positions it by its drawn extent.
  *
  * The layout square is an advance box: it carries the trailing inter-glyph
@@ -1443,15 +1446,18 @@ static void menu_close_anchor(emit_ctx_t* cx, int v0,
         if (vy < y0) y0 = vy;
         if (vy > y1) y1 = vy;
     }
-    const float dx = (L->panel_x1 - (y0 - L->panel_y0)) - x1;
+    /* The font's X is narrow for a button: widen it about its middle until it
+     * is nearly square, then move its right edge to the margin. */
+    const float mid = 0.5f * (x0 + x1), half = 0.5f * CLOSE_ASPECT * (y1 - y0);
+    const float wide = x1 > x0 ? half / (x1 - mid) : 1.0f;
+    const float at = L->panel_x1 - (y0 - L->panel_y0) - half;
     if (wob_phase >= 0) {
         cx->n = v0;
-        emit_string(cx, "X", L->close_x + dx, L->close_y, L->close_cap_h,
+        emit_string(cx, "X", L->close_x, L->close_y, L->close_cap_h,
                     FONT.fixed_tint, wob_phase);
-    } else {
-        for (int i = v0; i < cx->n; i++) cx->out[i].x += dx;
     }
-    openpete_menu_note_close_rect(x0 + dx, y0, x1 + dx, y1);
+    for (int i = v0; i < cx->n; i++) cx->out[i].x = at + (cx->out[i].x - mid) * wide;
+    openpete_menu_note_close_rect(at - half, y0, at + half, y1);
 }
 
 /** @brief Returns the largest cap height, at most cap, at which a string fits a width.
@@ -1482,10 +1488,66 @@ static void emit_centred(emit_ctx_t* cx, const char* str, float xc, float yc,
     emit_string(cx, str, xc - 0.5f * w, yc - cap * 0.5f, cap, rgb, wob);
 }
 
+/* The back arrow, traced from the owner's picture (726 x 867 pixels): flat
+ * facets, clockwise, each drawn as a fan from its first point. Each has a
+ * normal in the glyphs' axes (y down, z to the viewer), so the arrow takes
+ * the light and the gold of the letters. */
+enum { ARROW_W = 726, ARROW_H = 867 };
+static const struct { float nx, ny, nz; int n; short p[7][2]; } BACK_ARROW[] = {
+    { -.42f, -.42f, .80f, 6, { {0, 406}, {404, 0}, {461, 0}, {360, 164}, {102, 425}, {0, 425} } },
+    { 0, -.60f, .80f, 4, { {294, 396}, {381, 311}, {726, 311}, {637, 396} } },
+    { 0, 0, 1, 7, { {102, 425}, {360, 164}, {360, 332}, {294, 396}, {294, 476}, {360, 541}, {360, 686} } },
+    { 0, 0, 1, 4, { {294, 396}, {637, 396}, {637, 476}, {294, 476} } },
+    { .60f, 0, .80f, 6, { {360, 164}, {461, 0}, {461, 248}, {394, 311}, {381, 311}, {360, 332} } },
+    { .60f, 0, .80f, 4, { {637, 396}, {726, 311}, {726, 558}, {637, 476} } },
+    { .60f, 0, .80f, 5, { {360, 541}, {376, 558}, {461, 632}, {461, 788}, {360, 686} } },
+    { -.42f, .42f, .80f, 7, { {0, 425}, {102, 425}, {360, 686}, {461, 788}, {461, 867}, {426, 867}, {0, 436} } },
+    { 0, .60f, .80f, 4, { {294, 476}, {637, 476}, {726, 558}, {376, 558} } },
+};
+
+/** @brief Emits the header's back arrow into its layout rectangle.
+ *
+ * @param cx The menu's emission context.
+ * @param L The menu layout.
+ * @param lit Non-zero while the cursor is on it: the facets brighten. */
+static void emit_back_arrow(emit_ctx_t* cx, const openpete_menu_layout_t* L, int lit) {
+    const float sx = L->header_back_w / ARROW_W, sy = L->close_cap_h / ARROW_H;
+    const float z = txt_depth_vz(TXT_DEPTH_MID);
+    for (size_t f = 0; f < sizeof BACK_ARROW / sizeof BACK_ARROW[0]; f++) {
+        float t = BACK_ARROW[f].nx * cx->lt.dir[0] + BACK_ARROW[f].ny * cx->lt.ny_scale * cx->lt.dir[1] +
+                  BACK_ARROW[f].nz * cx->lt.dir[2];
+        if (!cx->lt.signed_nl) t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+        const uint32_t gold = lit_colour(&cx->lt, FONT.fixed_tint >> 16 & 255, FONT.fixed_tint >> 8 & 255,
+                                         FONT.fixed_tint & 255, t);
+        uint32_t c = 0xFF000000u;
+        for (int k = 0; k < 24; k += 8) {
+            uint32_t v = gold >> k & 255u;
+            if (lit) v += (255u - v) * 2u / 5u;
+            c |= v << k;
+        }
+        for (int i = 1; i + 1 < BACK_ARROW[f].n && cx->n + 3 <= cx->cap; i++) {
+            const int at[3] = { 0, i, i + 1 };
+            for (int k = 0; k < 3; k++) {
+                const short* p = BACK_ARROW[f].p[at[k]];
+                cx->out[cx->n++] = (openpete_hud_vert){ L->header_back_x + p[0] * sx, L->close_y + p[1] * sy, z, c };
+            }
+        }
+    }
+}
+
 /* draw_menu_overlay (native_render.c) draws the published text over the panel. */
 void text_moby_native_menu(void) {
     if (!openpete_native_scene_enabled()) return;
     text_moby_native_cache();
+    /* With the online mod's body font loaded the overlay writes the rows and
+     * the hint, and this builder keeps the title, the corner glyphs and the
+     * frame. */
+    const int overlay_rows = openpete_devui_menu_font();
+    if (overlay_rows) {
+        static openpete_menu_text_t s_text;
+        openpete_menu_text(&s_text);
+        openpete_devui_set_menu_text(&s_text);
+    }
     if (!openpete_menu_is_open() || !text_moby_native_ready()) {
         openpete_native_set_menu_glyphs(NULL, 0);
         glyph_census(1, 0, 0);
@@ -1514,7 +1576,9 @@ void text_moby_native_menu(void) {
     /* Pause-menu alignment: title centred; labels RIGHT-aligned to L.label_x;
      * values LEFT-aligned at L.value_x (the two columns meet at a central split). */
     const float pcx = 0.5f * (L.panel_x0 + L.panel_x1);   /* panel centre x */
-    emit_centred(&cx, openpete_menu_title(), pcx, L.title_y, L.title_cap_h,
+    const float title_end = (L.header_back_row >= 0 ? L.header_back_x : L.close_x) - 0.020f;
+    emit_centred(&cx, openpete_menu_title(), pcx, L.title_y,
+                 fit_cap(openpete_menu_title(), L.title_cap_h, 2.0f * (title_end - pcx)),
                  FONT.fixed_tint, -1);
     /* Uniform row font: shrink EVERY row (labels + values; the SETTINGS title
      * keeps its own cap) to the size the widest value needs to fit its column
@@ -1529,7 +1593,7 @@ void text_moby_native_menu(void) {
      * before the rows are placed so the anchor uses what was drawn. */
     openpete_menu_note_row_cap(row_cap);
     openpete_menu_get_layout(&L);
-    for (int r = 0; r < L.row_count; r++) {
+    for (int r = 0; r < L.row_count && !overlay_rows; r++) {
         const int wob = (r == cursor) ? phase : -1;   /* only the selected row wobbles */
         char vb[16];
         if (r == L.header_back_row) continue;
@@ -1554,30 +1618,13 @@ void text_moby_native_menu(void) {
     }
     /* Hint line: what the cursor row changes, centred, shrunk to the panel
      * width, without the wobble so it reads as a caption of the row. */
-    if (L.header_back_row >= 0 && cx.n + 9 <= cx.cap) {
-        const float x = L.header_back_x, y = L.close_y, h = L.close_cap_h;
-        const uint32_t color = cursor == L.header_back_row ? 0xFF91DBFFu : 0xFF4097D6u;
-        const float z = txt_depth_vz(TXT_DEPTH_MID);
-        const openpete_hud_vert arrow[] = {
-            {x + .16f*h, y + .50f*h, z, color},
-            {x + .48f*h, y + .19f*h, z, color},
-            {x + .48f*h, y + .81f*h, z, color},
-            {x + .45f*h, y + .39f*h, z, color},
-            {x + .85f*h, y + .39f*h, z, color},
-            {x + .45f*h, y + .61f*h, z, color},
-            {x + .85f*h, y + .39f*h, z, color},
-            {x + .85f*h, y + .61f*h, z, color},
-            {x + .45f*h, y + .61f*h, z, color},
-        };
-        memcpy(cx.out + cx.n, arrow, sizeof arrow);
-        cx.n += (int)(sizeof arrow / sizeof arrow[0]);
-    }
+    if (L.header_back_row >= 0) emit_back_arrow(&cx, &L, cursor == L.header_back_row);
 
-    const char* hint = openpete_menu_row_hint(cursor);
+    const char* hint = overlay_rows ? "" : openpete_menu_row_hint(cursor);
     emit_centred(&cx, hint, pcx, L.hint_y, fit_cap(hint, L.hint_cap_h, cavail),
                  FONT.fixed_tint, -1);
-    /* Close glyph: not a row, so the keyboard cursor never reaches it; the
-     * pointer resting on it wobbles it like the row under the cursor. */
+    /* Close glyph: not a row. The pointer resting on it, or the keyboard
+     * cursor on it, wobbles it like the row under the cursor. */
     menu_close_anchor(&cx, cx.n, &L,
                       openpete_menu_close_hovered() ? phase : -1);
     /* Gold frame - same rotating light as the rows above (cx still carries it). */

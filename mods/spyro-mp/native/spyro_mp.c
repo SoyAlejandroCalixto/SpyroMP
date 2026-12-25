@@ -22,9 +22,13 @@
  * kernel RAM, 0x80066F14 is pointed there, both steps run and the pointer is
  * put back.
  *
- * Name tags: right after DrawSpyro the GTE still holds Spyro's model
- * transform; its translation (TRX, TRY, TRZ) is the ghost's origin in camera
- * space, which the projection (OFX, OFY, H) turns into a screen point.
+ * What a player carries in the mouth or spits is drawn the same way, from the
+ * snapshot's copy of its moby. It is a picture: hits travel on their own.
+ *
+ * Name tags: the ghost's position goes through the camera matrix like
+ * DrawSpyro does, and the projection (OFX, OFY, H) turns it into a screen
+ * point. DrawSpyro itself gives up beyond 0x4000 units and leaves no
+ * transform; the native renderer draws those ghosts (player_draw_far).
  *
  * Tests: SPYRO_MP_FAKE=<dx> draws a ghost of our own Spyro dx units away.
  */
@@ -34,6 +38,7 @@
 #include "spyro_mp_effects.h"
 #include <psx_runtime.h>
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,7 +48,12 @@
 #define SPYRO_MP_BLOCK_ADDR  0x80069FF0u  /* Spyro state: x,y,z (s32) at +0,+4,+8 */
 #define SPYRO_MP_STATE_ADDR  0x800681C8u  /* game state, 0 = gameplay */
 #define SPYRO_MP_LEVEL_ADDR  0x80066F90u  /* current level id */
+#define SPYRO_MP_SUBSTATE    0x800698F0u  /* step within the game state */
+#define SPYRO_MP_SUBTIMER    0x800698ECu  /* ticks in that step */
+#define SPYRO_MP_CAMERA      0x80067E84u  /* g_Camera: matrix, position at +0x28 */
 #define SPYRO_MP_DRAW_SPYRO  0x80041DBCu  /* DrawSpyro(void) */
+#define SPYRO_MP_OBJECT_PASS 0x8004C534u  /* calls DrawSpyro only while Spyro is not hidden */
+#define SPYRO_MP_HIDDEN      0x8006A250u  /* g_Spyro +0x260: not drawn, inside a plant for example */
 #define SPYRO_MP_DRAW_RA     0x8004C628u  /* return address of the object pass's call at 0x8004C620 */
 #define SPYRO_MP_REFLECTION_DEPTH 0x2Cu   /* Spyro field cleared by the normal body draw */
 #define SPYRO_MP_DRAW_SHADOW 0x800495E8u  /* DrawSpyroShadow(void) */
@@ -72,6 +82,7 @@ void spyro_mp_breeze_hud(CPUState* cpu);
 void spyro_mp_zephyr_hud(CPUState* cpu);
 int spyro_mp_world_quiet_camera(uint32_t s4, uint32_t s5);
 void spyro_mp_world_reset(void);
+int spyro_mp_world_shares_items(uint32_t level);
 void spyro_mp_speedway_pad(void);
 int spyro_mp_world_init(openpete_mod_t* self);
 int spyro_mp_world_add_gem(uint32_t gem);
@@ -89,13 +100,14 @@ void spyro_mp_interaction_tick(openpete_mod_t* self, SpyroMpSnapshot* me, CPUSta
 
 typedef struct {
     uint8_t block[SPYRO_MP_BLOCK], shadow[SPYRO_MP_SHADOW], sparx[SPYRO_MP_SPARX], flame[SPYRO_MP_FLAME];
-    int has_sparx;
+    uint8_t item[SPYRO_MP_SPARX];
+    int has_sparx, has_item, hidden;
     uint8_t effect;
     char name[SPYRO_MP_NAME_LEN];
 } Ghost;
 
 static Ghost s_draw[SPYRO_MP_MAX_PLAYERS];
-static int s_draw_count;
+static int s_draw_count, s_draw_tags;
 static int s_inside;      /* our own nested DrawSpyro calls */
 static int s_fake_dx;
 
@@ -163,19 +175,26 @@ static Tag s_tags[SPYRO_MP_MAX_PLAYERS];
 static int s_tag_count;
 static uint8_t s_local_effect;
 
-/* Notes where a ghost landed: right after DrawSpyro the GTE still holds its
- * model transform, whose translation (TRX, TRY, TRZ) is its origin in camera
- * space; the projection (OFX, OFY, H) turns that into a screen point. */
+/* Where the Spyro in the state block lands on screen. DrawSpyro feeds the
+ * rotation (camera y - y, camera z - z, x - camera x). */
 static int project_spyro(CPUState* cpu, SpyroMpEffect* point) {
-    const int32_t trz = (int32_t)cpu->gte_ctrl[7];
+    const float in[3] = {
+        (float)(int32_t)(psx_mod_read_word(SPYRO_MP_CAMERA + 0x2C) - psx_mod_read_word(SPYRO_MP_BLOCK_ADDR + 4)),
+        (float)(int32_t)(psx_mod_read_word(SPYRO_MP_CAMERA + 0x30) - psx_mod_read_word(SPYRO_MP_BLOCK_ADDR + 8)),
+        (float)(int32_t)(psx_mod_read_word(SPYRO_MP_BLOCK_ADDR) - psx_mod_read_word(SPYRO_MP_CAMERA + 0x28))
+    };
+    float view[3] = { 0 };
+    for (uint32_t k = 0; k < 9; ++k)
+        view[k / 3] += (float)(int16_t)(psx_mod_read_word(SPYRO_MP_CAMERA + (2 * k & ~3u)) >> (k & 1 ? 16 : 0)) * in[k % 3] / 4096.0f;
+    const float trz = view[2];
     if (trz <= 0) return 0;
     const float h = (float)(uint16_t)cpu->gte_ctrl[26];
     const float ofx = (float)(int32_t)cpu->gte_ctrl[24] / 65536.0f;
     const float ofy = (float)(int32_t)cpu->gte_ctrl[25] / 65536.0f;
     if (ofx <= 0 || ofy <= 0) return 0;
-    point->u = (ofx + h * (float)(int32_t)cpu->gte_ctrl[5] / (float)trz) / (2.0f * ofx);
-    point->v = (ofy + h * (float)(int32_t)cpu->gte_ctrl[6] / (float)trz) / (2.0f * ofy);
-    point->depth = (float)trz;
+    point->u = (ofx + h * view[0] / trz) / (2.0f * ofx);
+    point->v = (ofy + h * view[1] / trz) / (2.0f * ofy);
+    point->depth = trz;
     return 1;
 }
 
@@ -217,8 +236,8 @@ static void on_present(const openpete_present_ctx_t* ctx) {
     }
 }
 
-/* The remote Sparx array the moby pass walks: (MAX + 1) mobys of 0x58
- * bytes, from guest_alloc at entry (the engine refuses mod data in the
+/* The array the moby pass walks, with the remote Sparx and carried objects:
+ * (2 * MAX + 1) mobys of 0x58 bytes, from guest_alloc at entry (the engine refuses mod data in the
  * kernel area below 0x10000, where the recomp port kept it). */
 static uint32_t s_sparx_array;
 
@@ -226,9 +245,14 @@ static void draw_sparx(CPUState* cpu) {
     if (!s_sparx_array) return;
     uint32_t at = s_sparx_array;
     for (int i = 0; i < s_draw_count; ++i) {
-        if (!s_draw[i].has_sparx) continue;
-        write_ram(at, s_draw[i].sparx, SPYRO_MP_SPARX);
-        at += SPYRO_MP_SPARX;
+        if (s_draw[i].has_sparx) {
+            write_ram(at, s_draw[i].sparx, SPYRO_MP_SPARX);
+            at += SPYRO_MP_SPARX;
+        }
+        if (s_draw[i].has_item) {
+            write_ram(at, s_draw[i].item, SPYRO_MP_SPARX);
+            at += SPYRO_MP_SPARX;
+        }
     }
     static unsigned dbg;
     if ((++dbg % 300u) == 1u && getenv("SPYRO_MP_DEBUG"))
@@ -248,6 +272,9 @@ static void draw_sparx(CPUState* cpu) {
     psx_mod_write_word(SPYRO_MP_MOBYS_PTR, saved);
 }
 
+static int s_others_drawn;
+static void draw_others(CPUState* cpu);
+
 static void on_draw_spyro(CPUState* cpu) {
     const uint32_t ra = cpu->ra;
     const int roll = !s_inside && ra == SPYRO_MP_DRAW_RA ? spyro_mp_interaction_roll() : 0;
@@ -257,6 +284,18 @@ static void on_draw_spyro(CPUState* cpu) {
     g_mp_api->base(cpu);
     if (roll) psx_mod_write_byte(roll_addr, original);
     if (s_inside || ra != SPYRO_MP_DRAW_RA) return;
+    draw_others(cpu);
+}
+
+/* While our Spyro is hidden the pass skips him, and the others with him. */
+static void on_object_pass(CPUState* cpu) {
+    s_others_drawn = 0;
+    g_mp_api->base(cpu);
+    if (!s_inside && !s_others_drawn && psx_mod_read_word(SPYRO_MP_HIDDEN)) draw_others(cpu);
+}
+
+static void draw_others(CPUState* cpu) {
+    s_others_drawn = 1;
     s_tag_count = 0;
     SpyroMpEffect effects[SPYRO_MP_MAX_PLAYERS + 1];
     int n_effects = 0;
@@ -280,11 +319,16 @@ static void on_draw_spyro(CPUState* cpu) {
         write_ram(SPYRO_MP_SHADOW_ADDR, s_draw[i].shadow, SPYRO_MP_SHADOW);
         write_flame(s_draw[i].flame);
         write_flame_active(s_draw[i].flame);
-        g_mp_api->call(cpu, SPYRO_MP_DRAW_SPYRO);
+        if (!s_draw[i].hidden) {
+            g_mp_api->player_draw_far(g_self, 1);
+            g_mp_api->call(cpu, SPYRO_MP_DRAW_SPYRO);
+            g_mp_api->player_draw_far(g_self, 0);
+        }
         if (project_spyro(cpu, &effects[n_effects])) {
-            mark_tag(&effects[n_effects], s_draw[i].name);
+            if (s_draw_tags) mark_tag(&effects[n_effects], s_draw[i].name);
             if (s_draw[i].effect) effects[n_effects++].effect = s_draw[i].effect;
         }
+        if (s_draw[i].hidden) continue;
         g_mp_api->call(cpu, SPYRO_MP_DRAW_SHADOW);
         g_mp_api->call(cpu, SPYRO_MP_DRAW_FLAME);
     }
@@ -326,6 +370,7 @@ static uint32_t s_title_frame_data;
 static int s_title_frame_uploaded;
 #define TITLE_SCREEN       0x80067E04u
 #define TITLE_FRAMES       0x80067E10u
+#define TITLE_IDLE         0x80067E18u
 #define TITLE_PC_IDLE      13u
 
 #define RAW_START    0x0008u
@@ -348,6 +393,15 @@ static volatile int s_title_file;
 static SpyroMpSaveSlot s_title_slots[MP_SAVE_SLOTS];
 static char s_title_level[MP_SAVE_SLOTS][28];
 static double s_join_deadline;
+
+int spyro_mp_freecam;
+
+/* The engine's free camera, for /fc. */
+void spyro_mp_freecam_set(int on) {
+    if (spyro_mp_freecam == on) return;
+    const openpete_mod_hc_t h = g_mp_api->host_control_find(g_self, "freecam");
+    if (g_mp_api->host_control_set_num(g_self, h, on) == 0) spyro_mp_freecam = on;
+}
 
 static int on_title(void) { return psx_mod_read_word(SPYRO_MP_STATE_ADDR) == SPYRO_MP_STATE_TITLE; }
 
@@ -430,7 +484,7 @@ static void on_read_pad(CPUState* cpu) {
         spyro_mp_room_input(g_self, &block);
         if (block != 0xFFFFu) {
             uint32_t menu_block = 0;
-            spyro_mp_menu_pad(~g_mp_api->pad_unfiltered(g_self) & 0xFFFFu, &menu_block);
+            spyro_mp_menu_pad(~g_mp_api->pad_unfiltered(g_self) & 0xFFFFu & ~block, &menu_block);
             block |= menu_block;
         }
         block |= spyro_mp_flight_block();   /* /ff reads these itself */
@@ -439,6 +493,7 @@ static void on_read_pad(CPUState* cpu) {
         return;
     }
 
+    spyro_mp_freecam_set(0);
     const uint32_t raw = ~g_mp_api->pad_unfiltered(g_self) & 0xFFFFu;
     static uint32_t prev;
     const uint32_t edge = raw & ~prev;
@@ -460,6 +515,8 @@ static void on_read_pad(CPUState* cpu) {
         spyro_mp_save_forget_slot();
         if (ph == 0 && sub == 2) {
             block = RAW_TRIANGLE | RAW_START | RAW_CROSS | RAW_LEFT | RAW_RIGHT;
+            /* After 900 idle ticks the title would play a demo. */
+            psx_mod_write_word(TITLE_IDLE, 0);
             if (edge & (RAW_START | RAW_CROSS)) s_title_started = 1;
             if (s_title_started && (frames & 2)) press = RAW_CROSS;
         }
@@ -495,14 +552,13 @@ static void on_read_pad(CPUState* cpu) {
             else if (confirm && s_title_slots[s_title_file].state != MP_SAVE_EMPTY)
                 title_launch(cpu, s_title_file);
         } else if (s_title_view == TITLE_HOME) {
-            if (edge & (RAW_DOWN | RAW_RIGHT)) {
-                s_title_cursor = (s_title_cursor + 1) % TITLE_ENTRIES;
-                if (join && s_title_cursor == TITLE_LOAD) s_title_cursor = TITLE_ROOM;
-            }
-            if (edge & (RAW_UP | RAW_LEFT)) {
-                s_title_cursor = (s_title_cursor + TITLE_ENTRIES - 1) % TITLE_ENTRIES;
-                if (join && s_title_cursor == TITLE_LOAD) s_title_cursor = TITLE_NEW;
-            }
+            /* New Game over Load Game in the frame, and Room Setup beside
+             * Settings under it. */
+            const int at = s_title_cursor, last = join ? TITLE_NEW : TITLE_LOAD;
+            if (edge & RAW_DOWN) s_title_cursor = at < last ? at + 1 : at == last ? TITLE_ROOM : TITLE_NEW;
+            if (edge & RAW_UP) s_title_cursor = at >= TITLE_ROOM ? last : at > TITLE_NEW ? at - 1 : TITLE_ROOM;
+            if ((edge & (RAW_LEFT | RAW_RIGHT)) && at >= TITLE_ROOM)
+                s_title_cursor = at == TITLE_ROOM ? TITLE_SETTINGS : TITLE_ROOM;
             if (confirm) switch (s_title_cursor) {
                 case TITLE_NEW:
                     if (join) title_request_join();
@@ -599,33 +655,120 @@ static void draw_title_entries(const openpete_present_ctx_t* ctx) {
         return;
     }
 
+    /* The entries fill the frame's interior, whose middle is at .213. The one
+     * under the cursor grows and breathes. */
+    static float grow[2];
+    static double before;
+    const double now = spyro_mp_net_now();
+    const float ease = now - before > .25 ? 1.f : (float)(1. - exp(-14. * (now - before)));
+    before = now;
+    for (int i = 0; i < (s_title_join ? 1 : 2); ++i) {
+        const int on = s_title_cursor == TITLE_NEW + i;
+        grow[i] += ((on ? 1.f : 0.f) - grow[i]) * ease;
+        const float cap = .062f + grow[i] * (.012f + .0015f * sinf((float)fmod(now, 6.2831853 / 4.) * 4.f));
+        const float middle = s_title_join ? .213f : i ? .272f : .154f;
+        title_text(ctx, middle - cap * .5f, cap, on, s_title_join ? "JOIN TO SERVER" : i ? "LOAD GAME" : "NEW GAME");
+    }
+}
+
+/* Room Setup and Settings are ours, not the game's: spyro_mp_menu.c draws
+ * them in the menu font. Returns 0 when the title shows something else, else
+ * 1 + the entry lit by the cursor (0 Room Setup, 1 Settings, 2 neither). */
+int spyro_mp_title_options(void) {
+    if (s_title_view != TITLE_HOME) return 0;   /* read on the render thread: no guest memory */
     const int cursor = s_title_cursor;
-    title_text(ctx, (s_title_join ? .153f : .114f) + kTitlePanelTextOffset, .043f,
-               cursor == TITLE_NEW && s_title_blink,
-               s_title_join ? "JOIN TO SERVER" : "NEW GAME");
-    if (!s_title_join)
-        title_text(ctx, .179f + kTitlePanelTextOffset, .043f, cursor == TITLE_LOAD && s_title_blink, "LOAD GAME");
-    title_text(ctx, .880f, .040f, cursor == TITLE_ROOM && s_title_blink, "ROOM SETUP");
-    title_text(ctx, .938f, .040f, cursor == TITLE_SETTINGS && s_title_blink, "SETTINGS");
+    return cursor < TITLE_ROOM ? 3 : 1 + cursor - TITLE_ROOM;
 }
 
 /* ---- once a tick --------------------------------------------------------- */
 
+/* ---- carried and spat objects -------------------------------------------- */
+
+#define MOUTH_MOBY   0x8006A138u /* the object being bitten, carried or spat */
+#define MOUTH_STATE  0x8006A15Cu /* 1 and 2 bite, 3 carries, 4 spits */
+#define MOBYS_SPAWNED 0x800670BCu /* where the spawned mobys start */
+enum { ITEM_TICKS = 300, ITEM_STILL = 20 };
+
+static uint32_t moby_index(uint32_t m) { return (m - psx_mod_read_word(SPYRO_MP_MOBYS_PTR)) / SPYRO_MP_SPARX; }
+
+/* Follow the object from the mouth until it lands, breaks or stops. */
+static void publish_item(SpyroMpSnapshot* me) {
+    static uint32_t item, type, pos[3];
+    static int ticks, still;
+    const uint32_t array = psx_mod_read_word(SPYRO_MP_MOBYS_PTR), mouth = psx_mod_read_word(MOUTH_STATE);
+    const uint32_t held = psx_mod_read_word(MOUTH_MOBY);
+    if (!me->visible || !me->level || spyro_mp_world_shares_items(me->level)) { item = 0; return; }
+    if ((mouth == 3 || mouth == 4) && array >= 0x80000000u && held >= array &&
+        held < array + 0x400u * SPYRO_MP_SPARX && (held - array) % SPYRO_MP_SPARX == 0) {
+        if (item != held) type = psx_mod_read_word(held + 0x34) >> 16;
+        item = held;
+        ticks = still = 0;
+    }
+    if (!item) return;
+    int moved = 0;
+    for (uint32_t k = 0; k < 3; ++k) {
+        const uint32_t v = psx_mod_read_word(item + 0x0C + 4 * k);
+        moved |= v != pos[k];
+        pos[k] = v;
+    }
+    still = moved ? 0 : still + 1;
+    if (item < array || psx_mod_read_word(item + 0x34) >> 16 != type || psx_mod_read_byte(item + 0x48) >= 0x80 ||
+        ++ticks > ITEM_TICKS || (still > ITEM_STILL && mouth != 3)) {
+        item = 0;
+        return;
+    }
+    /* In the mouth it has draw distance 0, and the game shows nothing. */
+    if (!psx_mod_read_byte(item + 0x4C)) return;
+    read_ram(item + 0x0C, me->item, SPYRO_MP_ITEM);
+    me->item_index = (uint16_t)moby_index(item);
+}
+
+/* A fixed object also exists here, and the world sync may already be moving
+ * our copy. Draw the picture only when that copy is somewhere else. */
+static int item_shown(const SpyroMpSnapshot* s) {
+    const uint32_t array = psx_mod_read_word(SPYRO_MP_MOBYS_PTR), m = array + s->item_index * SPYRO_MP_SPARX;
+    const uint32_t fixed = psx_mod_read_word(MOBYS_SPAWNED);
+    if (array < 0x80000000u || m < array || m >= fixed || psx_mod_read_word(m + 0x34) >> 16 != rd32(s->item, 0x28) >> 16 ||
+        psx_mod_read_byte(m + 0x48) >= 0x80) return 0;
+    for (int k = 0; k < 3; ++k)
+        if (abs((int32_t)psx_mod_read_word(m + 0x0C + 4u * (uint32_t)k) - rd32(s->item, 4 * k)) > 1500) return 0;
+    return 1;
+}
+
+/* Whether Spyro stands in the level's own space. Talking (1), a scene (2),
+ * a respawn (3) and the pause menu (4) keep him there. A portal (7) flies him
+ * out in step 0 and in again in step 4; the steps between load the level and
+ * show another scene with his state block. */
+static int spyro_visible(uint32_t state) {
+    const uint32_t step = psx_mod_read_word(SPYRO_MP_SUBSTATE);
+    if (state == 3) return step != 1;
+    if (state == 7) return step == 0 || (step == 4 && psx_mod_read_word(SPYRO_MP_SUBTIMER) != 0);
+    return state <= 2 || state == 4;
+}
+
 static void collect_ghosts(const SpyroMpSnapshot* me, uint32_t state, uint32_t level) {
     s_draw_count = 0;
-    if (state != 0 || level == 0) { s_tag_count = 0; return; }
+    s_draw_tags = state == 0 || state == 7;
+    if (!me->visible || level == 0) { s_tag_count = 0; return; }
 
     static SpyroMpPeer peers[SPYRO_MP_MAX_PLAYERS];
     const int n = spyro_mp_net_peers(peers, SPYRO_MP_MAX_PLAYERS);
     const double now = spyro_mp_net_now();
     for (int i = 0; i < n && s_draw_count < SPYRO_MP_MAX_PLAYERS; ++i) {
         const SpyroMpPeer* p = &peers[i];
-        if (p->cur.level != level || p->cur.game_state != 0) continue;
+        if (p->cur.level != level || !p->cur.visible) continue;
         Ghost* g = &s_draw[s_draw_count++];
+        g->hidden = p->cur.visible == 2;
         memcpy(g->block, p->cur.block, SPYRO_MP_BLOCK);
         memcpy(g->shadow, p->cur.shadow, SPYRO_MP_SHADOW);
         memcpy(g->sparx, p->cur.sparx, SPYRO_MP_SPARX);
         memcpy(g->flame, p->cur.flame, SPYRO_MP_FLAME);
+        const uint32_t item = (uint32_t)rd32(p->cur.item, 0x28) >> 16;
+        g->has_item = item && !item_shown(&p->cur);
+        if (g->has_item) {
+            memset(g->item, 0, 0x0C);
+            memcpy(g->item + 0x0C, p->cur.item, SPYRO_MP_ITEM);
+        }
         g->effect = now - p->cur_time < 0.18 ? p->cur.effect : 0;
         g->has_sparx = (p->cur.sparx[0x37] << 8 | p->cur.sparx[0x36]) == 0x78;
         memcpy(g->name, p->name, SPYRO_MP_NAME_LEN);
@@ -635,6 +778,7 @@ static void collect_ghosts(const SpyroMpSnapshot* me, uint32_t state, uint32_t l
         if (span < 1.0 / 120.0) span = 1.0 / 120.0;
         double a = (now - p->cur_time) / span;
         a = a < 0 ? 0 : (a > 1 ? 1 : a);
+        if (!p->prev.visible || p->prev.level != level) a = 1;   /* just arrived */
         for (int k = 0; k < 3; ++k) {
             const int32_t p0 = rd32(p->prev.block, 4 * k), p1 = rd32(p->cur.block, 4 * k);
             wr32(g->block, 4 * k, (int32_t)(p0 + (p1 - p0) * a));
@@ -643,6 +787,9 @@ static void collect_ghosts(const SpyroMpSnapshot* me, uint32_t state, uint32_t l
             const int32_t s0 = rd32(p->prev.shadow, 4 + 4 * k), s1 = rd32(p->cur.shadow, 4 + 4 * k);
             wr32(g->shadow, 4 + 4 * k, (int32_t)(s0 + (s1 - s0) * a));
             const int32_t x0 = rd32(p->prev.sparx, 0x0C + 4 * k), x1 = rd32(p->cur.sparx, 0x0C + 4 * k);
+            const int32_t i0 = rd32(p->prev.item, 4 * k), i1 = rd32(p->cur.item, 4 * k);
+            if (g->has_item && p->prev.item_index == p->cur.item_index && rd32(p->prev.item, 0x28) == rd32(p->cur.item, 0x28))
+                wr32(g->item, 0x0C + 4 * k, (int32_t)(i0 + (i1 - i0) * a));
             if (g->has_sparx && rd32(p->prev.sparx, 0x34) == rd32(p->cur.sparx, 0x34))
                 wr32(g->sparx, 0x0C + 4 * k, (int32_t)(x0 + (x1 - x0) * a));
         }
@@ -662,6 +809,10 @@ static void collect_ghosts(const SpyroMpSnapshot* me, uint32_t state, uint32_t l
         wr32(g->block, 0, rd32(me->block, 0) + s_fake_dx);
         wr32(g->shadow, 4, rd32(me->shadow, 4) + s_fake_dx);
         wr32(g->flame, 0, rd32(me->flame, 0) + s_fake_dx);
+        g->has_item = rd32(me->item, 0x28) != 0;
+        memset(g->item, 0, 0x0C);
+        memcpy(g->item + 0x0C, me->item, SPYRO_MP_ITEM);
+        wr32(g->item, 0x0C, rd32(me->item, 0) + s_fake_dx);
         g->has_sparx = (me->sparx[0x37] << 8 | me->sparx[0x36]) == 0x78;
         /* debug ghost: its Sparx right above its head, easy to see */
         for (int k = 0; k < 3; ++k) wr32(g->sparx, 0x0C + 4 * k, rd32(g->block, 4 * k) + (k == 2 ? 300 : 0));
@@ -685,9 +836,12 @@ static void on_update(CPUState* cpu) {
     read_ram(SPYRO_MP_SHADOW_ADDR, me.shadow, SPYRO_MP_SHADOW);
     read_flame(me.flame);
     const uint32_t sparx = psx_mod_read_word(SPYRO_MP_SPARX_PTR);
-    if (state == 0 && sparx >= 0x80000000u && sparx < 0x80200000u && (psx_mod_read_word(sparx + 0x34) >> 16) == 0x78
+    me.visible = network_state != SPYRO_MP_STATE_TITLE && spyro_visible(state);
+    if (me.visible && psx_mod_read_word(SPYRO_MP_HIDDEN)) me.visible = 2;
+    if (me.visible && sparx >= 0x80000000u && sparx < 0x80200000u && (psx_mod_read_word(sparx + 0x34) >> 16) == 0x78
         && (int8_t)psx_mod_read_byte(sparx + 0x48) >= 0)
         read_ram(sparx, me.sparx, SPYRO_MP_SPARX);
+    publish_item(&me);
     spyro_mp_interaction_tick(g_self, &me, cpu);
     s_local_effect = me.effect;
     if (network_state != 0) spyro_mp_effects_publish(NULL, 0);
@@ -712,16 +866,22 @@ static void on_update(CPUState* cpu) {
         if ((n++ % 15u) == 0u) {
             char st[128];
             spyro_mp_net_status(st, sizeof st);
-            g_mp_api->ui_status(g_self, "Session: %s", st);
-            /* Each change of the session state (room open, key in use,
-             * joined, a player in or out, the host lost) is shown on
-             * screen and logged: the player has no other way to see it. */
+            char text[128];
+            spyro_mp_net_summary(text, sizeof text);
+            g_mp_api->ui_status(g_self, "%s", text);
+            /* Each change of the session state is logged with its details. */
             static char last[128];
             if (strcmp(st, last) != 0 && strcmp(st, "starting") != 0 && strcmp(st, "restarting") != 0) {
                 snprintf(last, sizeof last, "%s", st);
                 g_mp_api->log(g_self, OP_MOD_LOG_INFO, "session: %s", st);
-                if (strcmp(st, "off") != 0 && (!spyro_mp_net_is_host() || s_hosting))
-                    g_mp_api->notify(g_self, "session", 6000u, "ONLINE: %s", st);
+            }
+            /* What the player needs to know is shown on screen: a room opened,
+             * someone in or out, the host lost. */
+            static unsigned slot;
+            while ((!spyro_mp_net_is_host() || s_hosting) && spyro_mp_net_notice(text, sizeof text)) {
+                char key[16];
+                snprintf(key, sizeof key, "session%u", slot++ % 4u);
+                g_mp_api->notify(g_self, key, 6000u, "%s", text);
             }
         }
     }
@@ -828,14 +988,15 @@ static void poll_settings(void) {
 int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
     g_mp_api = api;
     g_self = self;
-    if (api->api_version < 17u) {
-        api->log(self, OP_MOD_LOG_ERROR, "needs mod api 17; this engine has %u", api->api_version);
+    if (api->api_version < 18u) {
+        api->log(self, OP_MOD_LOG_ERROR, "needs mod api 18; this engine has %u", api->api_version);
         return 1;
     }
     const char* e = getenv("SPYRO_MP_FAKE");
     s_fake_dx = e && *e ? atoi(e) : 0;
     if (api->override_addr(self, SPYRO_MP_UPDATE, on_update) != 0) return 2;
     if (api->override_addr(self, SPYRO_MP_DRAW_SPYRO, on_draw_spyro) != 0) return 3;
+    if (api->override_addr(self, SPYRO_MP_OBJECT_PASS, on_object_pass) != 0) return 3;
     if (spyro_mp_interaction_init(self) != 0) return 9;
     if (api->override_addr(self, SPYRO_MP_READ_PAD, on_read_pad) != 0) return 4;
     if (api->override_addr(self, SPYRO_MP_ADD_GEM, on_add_gem) != 0) return 7;
@@ -850,7 +1011,7 @@ int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
     api->register_shutdown_hook(self, on_shutdown);
     api->register_present_hook(self, on_present);
     void* view = NULL;
-    s_sparx_array = api->guest_alloc(self, (SPYRO_MP_MAX_PLAYERS + 1u) * SPYRO_MP_SPARX, 8u, 0u, &view);
+    s_sparx_array = api->guest_alloc(self, (2u * SPYRO_MP_MAX_PLAYERS + 1u) * SPYRO_MP_SPARX, 8u, 0u, &view);
     if (!s_sparx_array) api->log(self, OP_MOD_LOG_WARN, "no guest memory for the remote Sparx; they are not drawn");
     s_title_frame_data = api->guest_alloc(self, sizeof kTitleFrameRects + sizeof kTitleFrame, 4u, 0u, &view);
     if (s_title_frame_data && view) {

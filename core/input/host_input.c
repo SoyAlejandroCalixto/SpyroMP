@@ -1609,6 +1609,10 @@ static void keymap_decode_slot(int slot, unsigned short* io_bits,
     }
 }
 
+static SDL_AtomicInt s_withhold_req;
+
+void openpete_host_input_withhold(void) { SDL_SetAtomicInt(&s_withhold_req, 1); }
+
 void openpete_host_input_sample(bool alt_held)
 {
     unsigned short bits = PAD_NEUTRAL_BITS;
@@ -1634,8 +1638,30 @@ void openpete_host_input_sample(bool alt_held)
          * this yields the neutral pad. */
         PsyX_Pad_DecodeGamepad(lock_filter_gamepad((SDL_Gamepad*)PsyX_Pad_GetGamepad(0)),
                                &bits, axes);
-    else if (!alt_held)
+    else if (!alt_held) {
         PsyX_Pad_DecodeP1(&bits, axes);
+        for (size_t i = 0; i < sizeof(kPadBits) / sizeof(kPadBits[0]); i++) {
+            const openpete_action_t a = (openpete_action_t)(OPK_PAD_CROSS + kPadBits[i].off);
+            int down = openpete_keymap_mouse_down(a);
+            /* PsyCross reads SDL's own key array, which a scripted run's
+             * keydown lines never reach. */
+            km_source_t src[KM_MAX_SOURCES];
+            const int ns = openpete_keymap_sources(a, src, KM_MAX_SOURCES);
+            for (int k = 0; k < ns && !down; k++)
+                down = src[k].kind == KM_SRC_KEY &&
+                       (s_inj_keys_marked[src[k].code] || s_inj_keys_raw[src[k].code]);
+            if (down) bits = (unsigned short)(bits & ~kPadBits[i].mask);   /* active-low */
+        }
+    }
+
+    /* Buttons held when the settings menu closed stay up for the game until
+     * they are released. */
+    {
+        static unsigned short withheld;
+        const unsigned short pressed = (unsigned short)~bits;
+        withheld = SDL_SetAtomicInt(&s_withhold_req, 0) ? pressed : (unsigned short)(withheld & pressed);
+        bits = (unsigned short)(bits | withheld);
+    }
 
     /* Applied last so the pulse survives whatever the live decode produced:
      * the schedule is the thing under test, and a real key held at the same

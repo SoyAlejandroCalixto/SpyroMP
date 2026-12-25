@@ -172,11 +172,11 @@ typedef enum {
   X(MENU, "menu", KM_DIGITAL, KM_CTX_ALWAYS, KM_REQUIRED, NULL, KM_OP_UI_NAV,  \
         "Escape,hold:pad:start", "open/close the settings menu")                    \
   X(DEVUI, "devui", KM_DIGITAL, KM_CTX_ALWAYS, KM_LEVEL, NULL, KM_OP_UI_NAV,   \
-        "M", "open/close the dev config overlay (closes on release)") \
+        "none", "open/close the dev config overlay (closes on release)") \
   X(ROOM_CHAT, "room_chat", KM_DIGITAL, KM_CTX_GAMEPLAY, KM_LEVEL, NULL, KM_OP_UI_NAV, \
-        "T", "open multiplayer room chat") \
+        "Return,pad:rightstick", "open multiplayer room chat") \
   X(ROOM_PLAYERS, "room_players", KM_DIGITAL, KM_CTX_GAMEPLAY, KM_LEVEL, NULL, KM_OP_UI_NAV, \
-        "Space,pad:back", "show connected players and their levels") \
+        "Tab,pad:back", "show connected players and their levels") \
   /* Dev overlay pad navigation, read while the overlay is open and fed to
    * imgui as its gamepad keys. Pad sources only: the keyboard drives the
    * overlay through imgui's own keyboard navigation. */                       \
@@ -222,22 +222,22 @@ typedef enum {
   X(SCREENSHOT, "screenshot", KM_DIGITAL, KM_CTX_ALWAYS, 0, "screenshot", KM_OP_FIRE, \
         "F12",            "save a PNG of the current frame")                   \
   X(BUG_REPORT, "bug_report", KM_DIGITAL, KM_CTX_ALWAYS, 0, "bug_report", KM_OP_FIRE, \
-        "F9",             "write a bug report zip to send")                    \
+        "none",           "write a bug report zip to send")                    \
   /* --- savestates / rewind / pacing --------------------------------- */     \
   X(STATE_SAVE, "savestate_save", KM_DIGITAL, KM_CTX_GAMEPLAY, 0, "state_save", KM_OP_FIRE, \
-        "1",              "quick-save to the active slot")                     \
+        "F1",             "quick-save to the active slot")                     \
   X(STATE_LOAD, "savestate_load", KM_DIGITAL, KM_CTX_GAMEPLAY, 0, "state_load", KM_OP_FIRE, \
-        "2",              "quick-load from the active slot")                   \
+        "F2",             "quick-load from the active slot")                   \
   X(STATE_CYCLE, "savestate_cycle", KM_DIGITAL, KM_CTX_GAMEPLAY, 0, "state_slot", KM_OP_CYCLE_UP, \
-        "3",              "cycle the active savestate slot")                   \
+        "F3",             "cycle the active savestate slot")                   \
   X(REWIND, "rewind", KM_DIGITAL, KM_CTX_GAMEPLAY, KM_LEVEL, "rewind_hold", KM_OP_HOLD, \
-        "Backspace",      "hold to rewind (needs --rewind)")                   \
+        "none",           "hold to rewind (needs --rewind)")                   \
   X(PAUSE, "pause", KM_DIGITAL, KM_CTX_ALWAYS, 0, "pause", KM_OP_TOGGLE,       \
-        "F7",             "pause / resume the sim")                            \
+        "none",           "pause / resume the sim")                            \
   X(FRAME_STEP, "frame_step", KM_DIGITAL, KM_CTX_ALWAYS, KM_LEVEL, "frame_step", KM_OP_FIRE, \
-        "F8",             "advance one tick while paused")                     \
+        "none",           "advance one tick while paused")                     \
   X(TURBO, "turbo", KM_DIGITAL, KM_CTX_ALWAYS, KM_LEVEL, "turbo", KM_OP_HOLD,  \
-        "Tab",            "hold to run unlocked (fast-forward)")               \
+        "none",           "hold to run unlocked (fast-forward)")               \
   X(FULLSCREEN, "fullscreen", KM_DIGITAL, KM_CTX_ALWAYS, 0, "fullscreen", KM_OP_TOGGLE, \
         "none",           "toggle fullscreen (Alt+Enter always works too)")    \
   /* Unbound by default and not KM_REQUIRED: the window close button and
@@ -246,11 +246,11 @@ typedef enum {
         "none",           "quit the game")                                     \
   /* --- camera -------------------------------------------------------- */    \
   X(FREECAM, "freecam", KM_DIGITAL, KM_CTX_ALWAYS, 0, "freecam", KM_OP_TOGGLE, \
-        "F",              "engage/disengage the debug free camera")            \
+        "none",           "engage/disengage the debug free camera")            \
   X(CAMLOCK, "camlock", KM_DIGITAL, KM_CTX_ALWAYS, KM_DEV, "camlock", KM_OP_TOGGLE, \
-        "G",              "lock the presented view while the sim runs")        \
+        "none",           "lock the presented view while the sim runs")        \
   X(TELEPORT, "teleport", KM_DIGITAL, KM_CTX_ALWAYS, 0, "teleport", KM_OP_FIRE, \
-        "T",              "drop Spyro at the free camera")                     \
+        "none",           "drop Spyro at the free camera")                     \
   X(FLY_FORWARD, "fly_forward", KM_DIGITAL, KM_CTX_FREECAM, KM_LEVEL, NULL, KM_OP_FREECAM_INPUT, \
         "W",              "free camera: move forward")                         \
   X(FLY_BACK, "fly_back", KM_DIGITAL, KM_CTX_FREECAM, KM_LEVEL, NULL, KM_OP_FREECAM_INPUT, \
@@ -287,69 +287,69 @@ typedef enum {
   X(LOOK_AXIS_Y, "look_axis_y", KM_AXIS, KM_CTX_FREECAM, KM_DELTA, NULL, KM_OP_FREECAM_INPUT, \
         "pad:-righty,mouse:-y", "free camera: pitch axis")                     \
   X(INTERP_TOGGLE, "interp_toggle", KM_DIGITAL, KM_CTX_ALWAYS, 0, "interp", KM_OP_TOGGLE, \
-        "I",              "toggle frame interpolation")                        \
+        "none",           "toggle frame interpolation")                        \
   X(LOD_TOGGLE, "lod_toggle", KM_DIGITAL, KM_CTX_ALWAYS, 0, "lod", KM_OP_TOGGLE, \
-        "L",              "toggle sector LOD original/extended")               \
+        "none",           "toggle sector LOD original/extended")               \
   /* --- development instruments (KM_DEV: unbound unless configured) --- */    \
   X(FILLPICK, "fillpick", KM_DIGITAL, KM_CTX_ALWAYS, KM_DEV, "fillpick", KM_OP_TOGGLE, \
-        "P",              "toggle the LP fill-tag inspector")                  \
+        "none",           "toggle the LP fill-tag inspector")                  \
   X(FILLPICK_PREVIEW, "fillpick_preview", KM_DIGITAL, KM_CTX_FILLPICK, KM_DEV, "fillpick_preview", KM_OP_TOGGLE, \
-        "H",              "fill-tag inspector: toggle preview")                \
+        "none",           "fill-tag inspector: toggle preview")                \
   X(FILLPICK_FILL, "fillpick_fill", KM_DIGITAL, KM_CTX_FILLPICK, KM_DEV, "fillpick_fill", KM_OP_FIRE, \
-        "Y",              "fill-tag inspector: mark FILL")                     \
+        "none",           "fill-tag inspector: mark FILL")                     \
   X(FILLPICK_NOFILL, "fillpick_nofill", KM_DIGITAL, KM_CTX_FILLPICK, KM_DEV, "fillpick_nofill", KM_OP_FIRE, \
-        "N",              "fill-tag inspector: mark NOFILL")                   \
+        "none",           "fill-tag inspector: mark NOFILL")                   \
   X(FILLPICK_NONE, "fillpick_none", KM_DIGITAL, KM_CTX_FILLPICK, KM_DEV, "fillpick_none", KM_OP_FIRE, \
-        "B",              "fill-tag inspector: clear the verdict")             \
+        "none",           "fill-tag inspector: clear the verdict")             \
   X(FILLPICK_UNDO, "fillpick_undo", KM_DIGITAL, KM_CTX_FILLPICK, KM_DEV, "fillpick_undo", KM_OP_FIRE, \
-        "U",              "fill-tag inspector: undo")
+        "none",           "fill-tag inspector: undo")
 
-/* The PSX pad. Defaults reproduce PsyCross's PsyX_Sys_InitialiseInput
- * exactly, so remapping is opt-in and a stock config plays identically.
+/* The PSX pad. The keyboard and mouse defaults are SpyroMP's own; WASD is the
+ * d-pad, so the keyboard stick directions start unbound.
  * KM_REQUIRED on the face buttons and d-pad: unbinding every source of
  * one of these makes the game unplayable, which is worth a warning even
  * though it is a legitimate thing for a pad-only player to do. */
 #define OPENPETE_KEYMAP_PAD_ACTIONS(X)                                         \
   X(CROSS,    "cross",    KM_DIGITAL, KM_CTX_GAMEPLAY, KM_REQUIRED,            \
-        "C,pad:south",        "PSX pad: cross")                                \
+        "Space,pad:south",        "PSX pad: cross")                                \
   X(CIRCLE,   "circle",   KM_DIGITAL, KM_CTX_GAMEPLAY, KM_REQUIRED,            \
-        "V,pad:east",         "PSX pad: circle")                               \
+        "mouse:left,pad:east",         "PSX pad: circle")                               \
   X(SQUARE,   "square",   KM_DIGITAL, KM_CTX_GAMEPLAY, KM_REQUIRED,            \
-        "X,pad:west",         "PSX pad: square")                               \
+        "mouse:right,pad:west",         "PSX pad: square")                               \
   X(TRIANGLE, "triangle", KM_DIGITAL, KM_CTX_GAMEPLAY, KM_REQUIRED,            \
-        "Z,pad:north",        "PSX pad: triangle")                             \
+        "E,pad:north",        "PSX pad: triangle")                             \
   X(L1,       "l1",       KM_DIGITAL, KM_CTX_GAMEPLAY, 0,                      \
-        "Left Shift,pad:leftshoulder",   "PSX pad: L1")                        \
+        "1,pad:leftshoulder",   "PSX pad: L1")                        \
   X(L2,       "l2",       KM_DIGITAL, KM_CTX_GAMEPLAY, 0,                      \
-        "Left Ctrl,pad:lefttrigger",     "PSX pad: L2")                        \
+        "2,pad:lefttrigger",     "PSX pad: L2")                        \
   X(L3,       "l3",       KM_DIGITAL, KM_CTX_GAMEPLAY, 0,                      \
         "[,pad:leftstick",               "PSX pad: L3")                        \
   X(R1,       "r1",       KM_DIGITAL, KM_CTX_GAMEPLAY, 0,                      \
-        "Right Shift,pad:rightshoulder", "PSX pad: R1")                        \
+        "3,pad:rightshoulder", "PSX pad: R1")                        \
   X(R2,       "r2",       KM_DIGITAL, KM_CTX_GAMEPLAY, 0,                      \
-        "Right Ctrl,pad:righttrigger",   "PSX pad: R2")                        \
+        "4,pad:righttrigger",   "PSX pad: R2")                        \
   X(R3,       "r3",       KM_DIGITAL, KM_CTX_GAMEPLAY, 0,                      \
         "],pad:rightstick",              "PSX pad: R3")                        \
   X(START,    "start",    KM_DIGITAL, KM_CTX_GAMEPLAY, KM_REQUIRED,            \
-        "Return,pad:start",   "PSX pad: start")                                \
+        "Escape,pad:start",   "PSX pad: start")                                \
   X(SELECT,   "select",   KM_DIGITAL, KM_CTX_GAMEPLAY, 0,                      \
-        "Space,pad:back",     "PSX pad: select")                               \
+        "Tab,pad:back",     "PSX pad: select")                               \
   X(DPAD_UP,  "dpad_up",   KM_DIGITAL, KM_CTX_GAMEPLAY, KM_REQUIRED,           \
-        "Up,pad:dpup",        "PSX pad: d-pad up")                             \
+        "W,pad:dpup",        "PSX pad: d-pad up")                             \
   X(DPAD_DOWN,"dpad_down", KM_DIGITAL, KM_CTX_GAMEPLAY, KM_REQUIRED,           \
-        "Down,pad:dpdown",    "PSX pad: d-pad down")                           \
+        "S,pad:dpdown",    "PSX pad: d-pad down")                           \
   X(DPAD_LEFT,"dpad_left", KM_DIGITAL, KM_CTX_GAMEPLAY, KM_REQUIRED,           \
-        "Left,pad:dpleft",    "PSX pad: d-pad left")                           \
+        "A,pad:dpleft",    "PSX pad: d-pad left")                           \
   X(DPAD_RIGHT,"dpad_right",KM_DIGITAL, KM_CTX_GAMEPLAY, KM_REQUIRED,          \
-        "Right,pad:dpright",  "PSX pad: d-pad right")                          \
+        "D,pad:dpright",  "PSX pad: d-pad right")                          \
   X(STICK_UP,   "stick_up",    KM_DIGITAL, KM_CTX_GAMEPLAY, 0,                 \
-        "W",              "PSX pad: left stick up (keyboard)")                 \
+        "none",           "PSX pad: left stick up (keyboard)")                 \
   X(STICK_DOWN, "stick_down",  KM_DIGITAL, KM_CTX_GAMEPLAY, 0,                 \
-        "S",              "PSX pad: left stick down (keyboard)")               \
+        "none",           "PSX pad: left stick down (keyboard)")               \
   X(STICK_LEFT, "stick_left",  KM_DIGITAL, KM_CTX_GAMEPLAY, 0,                 \
-        "A",              "PSX pad: left stick left (keyboard)")               \
+        "none",           "PSX pad: left stick left (keyboard)")               \
   X(STICK_RIGHT,"stick_right", KM_DIGITAL, KM_CTX_GAMEPLAY, 0,                 \
-        "D",              "PSX pad: left stick right (keyboard)")              \
+        "none",           "PSX pad: left stick right (keyboard)")              \
   X(LEFT_X,   "left_x",   KM_AXIS, KM_CTX_GAMEPLAY, 0,                         \
         "pad:leftx",      "PSX pad: left stick X")                             \
   X(LEFT_Y,   "left_y",   KM_AXIS, KM_CTX_GAMEPLAY, 0,                         \
@@ -659,8 +659,8 @@ int openpete_keymap_set_mod_default(const char* mod_id, const char* name,
 
 /** @brief Record a mod's live enabled state on every binding it registered.
  *
- * A disabled mod's bindings leave the mouse:left scan behind the
- * double-click fullscreen gate; the scan is recomputed on every call that
+ * A disabled mod's bindings leave the mouse:left scan
+ * (openpete_keymap_mouse_left_bound); the scan is recomputed on every call that
  * carries a mod id. The bindings stay stored and readable through
  * openpete_keymap_mod_binding.
  * @param mod_id the mod's id; NULL does nothing.
@@ -752,9 +752,7 @@ long long openpete_key_delta(openpete_action_t a);
 /** @brief Return whether any action or enabled mod binding carries a mouse:left source.
  *
  * Recomputed by openpete_keymap_resolve, by every mod-binding store, and by
- * openpete_keymap_set_mod_enabled; read on the pump thread by the
- * double-click fullscreen gate, so presses of a mouse:left-bound action do
- * not also toggle fullscreen.
+ * openpete_keymap_set_mod_enabled. Any thread.
  * @return 1 when mouse:left is bound, 0 otherwise. */
 int openpete_keymap_mouse_left_bound(void);
 
@@ -878,6 +876,14 @@ int openpete_keymap_scancode_down(int scancode);
  * @param s the source; NULL reads 0.
  * @return 1 when held, 0 otherwise. */
 int openpete_keymap_source_down(const km_source_t* s);
+
+/* Whether a gamepad button is held, read as the settings menu's own actions
+ * are: it still reads while the open menu keeps the pad from the game. */
+int openpete_keymap_menu_pad_down(int button);
+
+/* Whether a mouse button bound to the action is held. PsyCross has no mouse
+ * field, so the player-1 pad sample merges these after its own decode. */
+int openpete_keymap_mouse_down(openpete_action_t a);
 
 /** @brief Return whether a keyboard scancode is one of an action's sources.
  *
@@ -1167,6 +1173,13 @@ int openpete_keymap_capture_begin(openpete_action_t a, int slot, int hold,
  * loop only.
  * @param cause the cancel cause for the log ("escape", "timeout"). */
 void openpete_keymap_capture_cancel(const char* cause);
+
+/* Lets the next capture bind Escape, and a mouse button pressed anywhere, like
+ * any other key. It then ends only on an input or the timeout. Cleared when that capture ends. Any thread.
+ * share_menu: a game button may take the `menu` key without taking it away
+ * from `menu`, for a session where that key does nothing during play. */
+void openpete_keymap_capture_any(int share_menu);
+int  openpete_keymap_capture_is_any(void);
 
 /** @brief Take the result of the capture that last ended.
  *

@@ -9,7 +9,8 @@ user's own game while they play.
   python scripts/dev/read-ram.py --near [n]        list the n mobys closest to Spyro
 
 Windows only (ctypes, kernel32). The process holds more than one copy of the
-RAM (the live one and staged views); the first match is the live RAM.
+RAM (the live one and staged views); the first match can be a stale
+view. Read twice and check that something changes before trusting it.
 """
 import ctypes
 import ctypes.wintypes as W

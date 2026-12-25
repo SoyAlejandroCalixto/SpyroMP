@@ -84,6 +84,37 @@ The optional `RUN_LOG` overrides the run log destination.
 - Anything visual the user should judge (look, timing) still needs their
   eyes: say what was not seen on screen.
 
+## Engine keys removed by default
+
+OpenPete binds these development keys. SpyroMP leaves them unbound because a
+stray press can change the camera, stop the engine or desync a room. The
+actions still work. To use one again, add it to `openpete.toml` under
+`[keys.host]`, for example `devui = "M"`. To ship it again, change its default
+in `core/include/openpete_keymap.h`.
+
+| Action | Old key | Effect |
+| --- | --- | --- |
+| `devui` | `M` | open or close the dev overlay |
+| `freecam` | `F` | fly the camera while Spyro stands still |
+| `teleport` | `T` | bring Spyro to the free camera |
+| `camlock` | `G` | lock the view while the game runs |
+| `interp_toggle` | `I` | toggle frame interpolation |
+| `lod_toggle` | `L` | toggle the distant level detail |
+| `pause` | `F7` | pause or resume the engine |
+| `frame_step` | `F8` | advance one tick while paused |
+| `bug_report` | `F9` | write a bug report zip |
+| `rewind` | `Backspace` | hold to rewind, needs `--rewind` |
+| `turbo` | `Tab` | hold to fast-forward |
+| `fillpick` | `P` | toggle the fill-tag inspector |
+| `fillpick_preview` | `H` | inspector: toggle the preview |
+| `fillpick_fill` | `Y` | inspector: mark as fill |
+| `fillpick_nofill` | `N` | inspector: mark as not fill |
+| `fillpick_none` | `B` | inspector: clear the mark |
+| `fillpick_undo` | `U` | inspector: undo |
+
+The free camera is now the `/fc` chat command, allowed by the Freecam cheat.
+The save-state keys act only while their cheat is on. OpenPete had them on `1`, `2` and `3`; they are now `F1`, `F2` and `F3`.
+
 ## Engine and mod facts that cost time to find
 
 - Mod settings: the in-game Apply writes `openpete.toml`, but a prebuilt mod

@@ -3836,6 +3836,15 @@ static int api_moby_cull_append(openpete_mod_t* self, int on) {
     return 0;
 }
 
+int openpete_mods_player_draw_far;
+
+/* Documented at openpete_mod_api::player_draw_far. */
+static int api_player_draw_far(openpete_mod_t* self, int on) {
+    (void)self;
+    openpete_mods_player_draw_far = on != 0;
+    return 0;
+}
+
 /* Documented at openpete_mod_api::menu_open. */
 static int api_menu_open(openpete_mod_t* self, const char* page) {
     (void)self;
@@ -3916,6 +3925,7 @@ static int api_menu_open(openpete_mod_t* self, const char* page) {
     X(int, pad_filter, api_pad_filter, -1, (openpete_mod_t* self, uint32_t press, uint32_t block, uint32_t ticks), (self, press, block, ticks)) \
     X(uint32_t, pad_unfiltered, api_pad_unfiltered, 0xFFFFu, (openpete_mod_t* self), (self)) \
     X(int, moby_cull_append, api_moby_cull_append, -1, (openpete_mod_t* self, int on), (self, on)) \
+    X(int, player_draw_far, api_player_draw_far, -1, (openpete_mod_t* self, int on), (self, on)) \
     X(int, card_block_read, api_card_block_read, -1, (openpete_mod_t* self, int slot, const char* name, void* dst, uint32_t bytes), (self, slot, name, dst, bytes)) \
     X(int, card_block_store, api_card_block_store, -1, (openpete_mod_t* self, int slot, const char* name, const void* src, const void* expected, uint32_t bytes), (self, slot, name, src, expected, bytes))
 

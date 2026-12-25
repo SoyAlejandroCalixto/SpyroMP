@@ -910,7 +910,9 @@ static int eager_cap_afford(int afford, const eager_span_t *sp)
  * two more than afford and halve the plan. A span
  * that continues the previous one (prev set) places its slots after prev
  * through the lag-extended end, so spans chain at one spacing; otherwise
- * the first slot stays at first. op_eager_ladder_fill does the arithmetic;
+ * the first slot stays at first. When the --render-fps cap sets the count the
+ * spacing is the cap's own period and the next span carries the remainder
+ * (op_eager_cap_period). op_eager_ladder_fill does the arithmetic;
  * the span's length is kept in span_len for the drain floor and the grid
  * period in span_grid for the re-plan's floor. A span the presenter cap's
  * spacing plans fewer scenes for than the floor without it is marked
@@ -928,7 +930,8 @@ static op_time_t eager_span_fill(int afford, op_time_t grid_period, eager_span_t
     int n;
     s_eager.span_len = sp->end - start;
     s_eager.span_grid = grid_period;
-    const op_time_t p = op_eager_ladder_fill(s_eager.span_len, a, floor_ns, after, &n);
+    op_time_t p = op_eager_ladder_fill(s_eager.span_len, a, floor_ns, after, &n);
+    p = op_eager_cap_period(s_eager.span_len, n, p, floor_ns, grid_period, after);
     if (s_eager.span_cap_ns > 0 && !s_eager.span_capped) {
         int n_free;
         (void)op_eager_ladder_fill(s_eager.span_len, a, eager_free_floor(grid_period, 0), after, &n_free);

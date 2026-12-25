@@ -50,7 +50,6 @@ static SDL_Mutex*    s_capture_mx;
 static _Atomic int   s_capture_n;
 static _Atomic int      s_captured;
 static _Atomic int      s_menu_req;      /* 0 none, 1 = want closed, 2 = want open */
-static _Atomic unsigned s_dbl_count;
 static _Atomic int      s_shot_req;      /* the `shot` verb: a player screenshot */
 static _Atomic unsigned s_pump_iter;
 
@@ -936,27 +935,6 @@ int openpete_host_mouse_take_menu_request(int* open)
 int openpete_host_mouse_take_screenshot_request(void)
 {
     return atomic_exchange_explicit(&s_shot_req, 0, memory_order_acq_rel);
-}
-
-/* ---- double-click gate ------------------------------------------------- */
-
-int openpete_host_mouse_double_click_allowed(void)
-{
-    return !openpete_menu_is_open()
-        && !openpete_keymap_capture_active()
-        && !openpete_host_mouse_capture_requested()
-        && !openpete_keymap_mouse_left_bound();
-}
-
-void openpete_host_mouse_double_click_engaged(void)
-{
-    unsigned n = atomic_fetch_add_explicit(&s_dbl_count, 1u, memory_order_relaxed) + 1u;
-    if (s_probe) OPL_INFO_F("mouse", "double-click fullscreen engaged (count=%u)", n);
-}
-
-unsigned openpete_host_mouse_double_click_count(void)
-{
-    return atomic_load_explicit(&s_dbl_count, memory_order_relaxed);
 }
 
 /* ---- probe ------------------------------------------------------------- */

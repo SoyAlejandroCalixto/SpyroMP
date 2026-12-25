@@ -19,8 +19,7 @@
  *    drain;
  *  - while wants_keyboard() the host hotkey block and the keyboard->pad path
  *    must be gated off so typed text never steers the game, except that the
- *    overlay's own toggle action stays readable unless wants_text_input();
- *  - while wants_mouse() the double-click-fullscreen shortcut is skipped.
+ *    overlay's own toggle action stays readable unless wants_text_input().
  * The sim keeps running and the pad is NOT suppressed - this is a dev tool;
  * watching the live scene while flipping knobs is the point.
  */
@@ -177,6 +176,14 @@ int  openpete_devui_toggle(void);
  * Reads the open flag, which is a plain bool with no synchronisation.
  * @return 1 when initialised and open, else 0. */
 int  openpete_devui_is_open(void);
+
+/** @brief Return whether the online mod's body font is loaded, so the overlay can write the settings menu's rows. Any thread. */
+int  openpete_devui_menu_font(void);
+
+/** @brief Hand the overlay the settings menu's rows and hint (an openpete_menu_text_t) to draw from now on.
+ *
+ * @param text The text; copied. */
+void openpete_devui_set_menu_text(const void* text);
 
 /** @brief Close the config panel.
  *

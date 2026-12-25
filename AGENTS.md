@@ -118,6 +118,10 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   board. Many write the local Spyro's position or velocity from the actor
   state alone, so streaming that state moves or kills a bystander. Compare a
   partner beside the actor with one at the level entrance, then fail the ride.
+- For enemies that grab, swallow or carry the player, let whoever is caught own the enemy until
+  release, at any distance. Park the copies in a state that the native update ignores but that
+  keeps the animation. Test the partner at the level entrance, beside the enemy, killing it
+  mid-grab, and the caught player disconnecting.
 - When a landing starts a scene and a checkpoint reload, share the terrain change
   but keep the scene for one player. Test both landing within the network delay.
 - In a challenge with several targets, the zap and reward scene go to whoever ends
@@ -252,6 +256,8 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   copy harmful, and let whoever it hits end the original. Test a partner stepping in
   front, and a change of target right after a throw. The thrower also turns to the
   local player between snapshots, so hold its streamed facing and block its own attack.
+  `spyro_mp_shots.h` does this from a table. Share the death too, or a closer partner's
+  live copy revives the enemy.
   Follow `mods/spyro-mp/ENEMY_PROJECTILES.md` for the full method, the levels already
   done and the tests.
 - When the owner describes an enemy, identify its type before fixing it. List every
@@ -302,6 +308,12 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - Test ending an introduction outside the challenge area. A prop may
   already be idle when control changes hands, so publish its first free
   position even if no motion or score change remains to send.
+
+- Before keeping an object local or streaming it, look for a second record that draws part of it.
+  Portals keep their scenery outside the moby, so a streamed "open" state shows an empty frame.
+- A Yes/No answer starts a second dialog on the same NPC, after the payment. Never refuse a dialog
+  of the NPC the local player is already talking to. Test the answer within a few seconds, with a partner beside
+  the NPC. A slow scripted answer hides the bug.
 
 ## Owner rules
 
@@ -370,8 +382,9 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   stopping open Spyro game processes whenever needed, including to unblock a
   build. Always close them without asking, even mid-game. For other processes,
   stop only those you started.
-- Never have more than four game windows open at once, counting the owner's. Run
-  test pairs in a queue, one at a time while the owner has two open.
+- Never have more than eight game windows open at once, counting the owner's.
+  Queue any further test pairs. Launch test windows with `--ssaa 1`, since
+  supersampling is what slows the owner's PC.
 - Protect real memory cards and save data. Tests use an isolated copy or fresh
   cards, never the active cards. The owner runs sudo and handles passwords.
 - The executable boots straight into the game. Settings belong in the

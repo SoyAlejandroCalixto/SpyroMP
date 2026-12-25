@@ -157,8 +157,8 @@ void host_pace_env_build(char* env, unsigned env_bytes, const openpete_options_t
  *
  * SDL_SetWindowFullscreen belongs to the thread that owns the window: under
  * the thread split this loop raises the request on its own edge and main
- * consumes it; otherwise this loop consumes every raise (its own edge, a
- * double-click, a request from another thread) and toggles.
+ * consumes it; otherwise this loop consumes every raise (its own edge or
+ * a request from another thread) and toggles.
  * @param split Whether the thread split is active.
  * @param prev_alt_enter Whether Alt+Enter was down at the previous poll.
  * @return Whether Alt+Enter is down now. */

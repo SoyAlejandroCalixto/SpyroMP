@@ -255,26 +255,6 @@ int  openpete_host_mouse_take_menu_request(int* open);
  * @return 1 when a request was pending, else 0. */
 int  openpete_host_mouse_take_screenshot_request(void);
 
-/* ---- double-click fullscreen gate ------------------------------------ */
-
-/** @brief Return 1 when a left double-click may toggle fullscreen.
- *
- * Allowed when the O menu is closed, no binding capture is active
- * (openpete_keymap_capture_active), no owner has requested capture, and
- * no host or mod action binds mouse:left. The caller separately excludes a
- * click the dev overlay wants. Pump thread.
- * @return 1 when allowed, else 0. */
-int      openpete_host_mouse_double_click_allowed(void);
-/** @brief Count one left double-click that toggled fullscreen.
- *
- * Called by the consumer that toggles fullscreen. Logs the running count under
- * OPENPETE_MOUSE_PROBE. */
-void     openpete_host_mouse_double_click_engaged(void);
-/** @brief Return how many double-click fullscreen toggles have been counted.
- *
- * @return the count since boot. */
-unsigned openpete_host_mouse_double_click_count(void);
-
 /* ---- probe ----------------------------------------------------------- */
 
 /** @brief Return whether OPENPETE_MOUSE_PROBE is on.

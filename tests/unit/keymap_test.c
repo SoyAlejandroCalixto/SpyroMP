@@ -143,6 +143,27 @@ static int set1(const char* dom, const char* act, const char* val,
     return openpete_keymap_set(dom, act, toks, 1, rank, origin, "test");
 }
 
+/* The editing and conflict rules are tested on PsyCross's own layout, set at
+ * the lowest rank, so a change of the shipped defaults leaves them alone. */
+static void classic_init(void) {
+    static const char* const K[][2] = {
+        { "cross", "C,pad:south" }, { "circle", "V,pad:east" }, { "square", "X,pad:west" },
+        { "triangle", "Z,pad:north" }, { "l1", "Left Shift,pad:leftshoulder" }, { "l2", "Left Ctrl,pad:lefttrigger" },
+        { "r1", "Right Shift,pad:rightshoulder" }, { "r2", "Right Ctrl,pad:righttrigger" },
+        { "start", "Return,pad:start" }, { "select", "Space,pad:back" }, { "dpad_up", "Up,pad:dpup" },
+        { "dpad_down", "Down,pad:dpdown" }, { "dpad_left", "Left,pad:dpleft" }, { "dpad_right", "Right,pad:dpright" },
+        { "stick_up", "W" }, { "stick_down", "S" }, { "stick_left", "A" }, { "stick_right", "D" },
+    };
+    openpete_keymap_init();
+    for (size_t i = 0; i < sizeof K / sizeof K[0]; i++) (void)set1("pad", K[i][0], K[i][1], 1, "classic");
+    static const char* const H[][2] = {
+        { "devui", "M" }, { "pause", "F7" }, { "frame_step", "F8" }, { "bug_report", "F9" }, { "rewind", "Backspace" },
+        { "camlock", "G" }, { "freecam", "F" }, { "teleport", "T" }, { "interp_toggle", "I" }, { "lod_toggle", "L" }, { "fillpick", "P" },
+    };
+    for (size_t i = 0; i < sizeof H / sizeof H[0]; i++) (void)set1("host", H[i][0], H[i][1], 1, "classic");
+}
+
+
 static int n_sources(openpete_action_t a) {
     km_source_t s[KM_MAX_SOURCES];
     return openpete_keymap_sources(a, s, KM_MAX_SOURCES);
@@ -165,8 +186,8 @@ static void test_defaults_parse(void) {
 
     CHECK(has_source(OPK_MENU, KM_SRC_KEY, fake_to_code(KM_SRC_KEY, "Escape")),
           "menu should default to Escape");
-    CHECK(has_source(OPK_PAD_CROSS, KM_SRC_KEY, fake_to_code(KM_SRC_KEY, "C")),
-          "pad.cross should default to C");
+    CHECK(has_source(OPK_PAD_CROSS, KM_SRC_KEY, fake_to_code(KM_SRC_KEY, "Space")),
+          "pad.cross should default to Space");
     CHECK(has_source(OPK_PAD_CROSS, KM_SRC_PADBTN,
                      fake_to_code(KM_SRC_PADBTN, "south")),
           "pad.cross should also default to pad:south");
@@ -196,20 +217,14 @@ static void test_dev_unbound_by_default(void) {
 
 /* devui, interp_toggle and lod_toggle are player controls, not KM_DEV
  * rows: each defaults to its key; devui also to a hold of Back. */
-static void test_overlay_toggles_bound_by_default(void) {
+static void test_development_keys_by_default(void) {
     openpete_keymap_init();
-    CHECK(n_sources(OPK_DEVUI) == 2 &&
-          has_source(OPK_DEVUI, KM_SRC_KEY, fake_to_code(KM_SRC_KEY, "M")),
-          "devui should default to M and a pad source");
-    CHECK(n_sources(OPK_INTERP_TOGGLE) == 1 &&
-          has_source(OPK_INTERP_TOGGLE, KM_SRC_KEY, fake_to_code(KM_SRC_KEY, "I")),
-          "interp_toggle should default to I");
-    CHECK(n_sources(OPK_LOD_TOGGLE) == 1 &&
-          has_source(OPK_LOD_TOGGLE, KM_SRC_KEY, fake_to_code(KM_SRC_KEY, "L")),
-          "lod_toggle should default to L");
-    CHECK(n_sources(OPK_FREECAM) == 1 &&
-          has_source(OPK_FREECAM, KM_SRC_KEY, fake_to_code(KM_SRC_KEY, "F")),
-          "freecam should default to F alone");
+    static const openpete_action_t OFF[] = {
+        OPK_DEVUI, OPK_INTERP_TOGGLE, OPK_LOD_TOGGLE, OPK_CAMLOCK, OPK_PAUSE, OPK_FRAME_STEP,
+        OPK_BUG_REPORT, OPK_REWIND, OPK_TURBO, OPK_FREECAM, OPK_TELEPORT, OPK_FILLPICK, OPK_FILLPICK_UNDO,
+    };
+    for (size_t i = 0; i < sizeof OFF / sizeof OFF[0]; i++)
+        CHECK(n_sources(OFF[i]) == 0, "a development key should default to unbound");
 }
 
 /* Player 2 is a valid namespace but defaults to unbound - giving it P1's
@@ -344,7 +359,7 @@ static void test_pad_qualified_without_reader(void) {
 /* A higher scope replaces the action's whole list; "none" and an empty
  * array both unbind. */
 static void test_unbind(void) {
-    openpete_keymap_init();
+    classic_init();
     CHECK(n_sources(OPK_REWIND) == 1, "rewind starts bound");
 
     CHECK(set1("host", "rewind", "none", 100, "global") == 0, "unbind rewind");
@@ -451,7 +466,7 @@ static void test_stock_resolve_is_clean(void) {
 
 static void test_conflict_detection(void) {
     /* Two ALWAYS actions on one key: a real clash. */
-    openpete_keymap_init();
+    classic_init();
     CHECK(set1("host", "teleport", "F", 100, "g") == 0, "teleport -> F");
     CHECK(openpete_keymap_resolve() > 0,
           "two ALWAYS actions on F must be reported");
@@ -459,7 +474,7 @@ static void test_conflict_detection(void) {
     /* Disjoint contexts sharing a key: not a clash. The pad's left-stick
      * keys (GAMEPLAY) and the freecam's fly keys (FREECAM) have shared
      * WASD since long before the keymap existed. */
-    openpete_keymap_init();
+    classic_init();
     CHECK(has_source(OPK_PAD_STICK_UP, KM_SRC_KEY, fake_to_code(KM_SRC_KEY, "W")),
           "pad.stick_up is W");
     CHECK(has_source(OPK_FLY_FORWARD, KM_SRC_KEY, fake_to_code(KM_SRC_KEY, "W")),
@@ -471,12 +486,12 @@ static void test_conflict_detection(void) {
 /* KM_REQUIRED warns only when EVERY source is gone - a pad-only player
  * unbinding the keyboard half of cross is legitimate. */
 static void test_required_warns_only_when_fully_unbound(void) {
-    openpete_keymap_init();
+    classic_init();
     CHECK(set1("pad", "cross", "pad:south", 100, "g") == 0, "pad-only cross");
     CHECK(openpete_keymap_resolve() == 0,
           "dropping one of two sources must not warn");
 
-    openpete_keymap_init();
+    classic_init();
     CHECK(set1("pad", "cross", "none", 100, "g") == 0, "unbind cross");
     CHECK(openpete_keymap_resolve() > 0,
           "unbinding a required action entirely must warn");
@@ -485,7 +500,7 @@ static void test_required_warns_only_when_fully_unbound(void) {
 /* The edge latch: one press = one pressed(), held stays down, and an
  * unbound action never fires. */
 static void test_edge_latch(void) {
-    openpete_keymap_init();
+    classic_init();
     fake_reset();
     int o = fake_to_code(KM_SRC_KEY, "Escape");
 
@@ -519,7 +534,7 @@ static void test_edge_latch(void) {
 /* Suspending the keyboard must leave PAD sources live: mouse-only devui
  * interaction is meant to leave the game playable. */
 static void test_suspend_is_keyboard_only(void) {
-    openpete_keymap_init();
+    classic_init();
     fake_reset();
     CHECK(set1("host", "freecam", "F,pad:leftstick", 100, "g") == 0,
           "freecam -> F + pad:leftstick");
@@ -546,7 +561,7 @@ static void test_suspend_is_keyboard_only(void) {
 static int rd_btn(void* ctx, int slot, int b) { (void)ctx; (void)slot; return fake_btn(b); }
 
 static void test_suspend_pad_exempt_set(void) {
-    openpete_keymap_init();
+    classic_init();
     fake_reset();
     CHECK(set1("host", "savestate_save", "1,pad:misc1", 100, "g") == 0,
           "savestate_save -> 1 + pad:misc1");
@@ -592,7 +607,7 @@ static void test_suspend_pad_exempt_set(void) {
 /* A hold: source reads held only after KM_HOLD_MS of unbroken hold, fires
  * one press edge, and resets on release. */
 static void test_hold_source(void) {
-    openpete_keymap_init();
+    classic_init();
     fake_reset();
     const int back = fake_to_code(KM_SRC_PADBTN, "back");
     CHECK(has_source(OPK_DEVUI, KM_SRC_PADBTN, back), "devui defaults to a Back source");
@@ -636,7 +651,7 @@ static void test_hold_source(void) {
     CHECK(set1("host", "pause", "hold:F7", 100, "g") == 0, "hold accepted on a key");
 
     char lbl[128];
-    openpete_keymap_init();
+    classic_init();
     openpete_keymap_action_label(OPK_DEVUI, lbl, sizeof lbl);
     CHECK(strstr(lbl, "(hold)") != NULL, "the player label marks the hold: %s", lbl);
 }
@@ -644,7 +659,7 @@ static void test_hold_source(void) {
 /* KM_CTX_DEVUI shares the pad with GAMEPLAY and the menu without a report:
  * the contexts are never live together. */
 static void test_devui_ctx_disjoint(void) {
-    openpete_keymap_init();
+    classic_init();
     CHECK(has_source(OPK_DEVUI_ACTIVATE, KM_SRC_PADBTN, fake_to_code(KM_SRC_PADBTN, "south")),
           "devui_activate is pad:south, as cross is");
     CHECK(openpete_keymap_resolve() == 0, "devui navigation beside the PSX pad stays quiet");
@@ -653,7 +668,7 @@ static void test_devui_ctx_disjoint(void) {
 }
 
 static void test_axis(void) {
-    openpete_keymap_init();
+    classic_init();
     fake_reset();
     int lx = fake_to_code(KM_SRC_PADAXIS, "leftx");
     int ly = fake_to_code(KM_SRC_PADAXIS, "lefty");
@@ -673,7 +688,7 @@ static void test_axis(void) {
 
     /* A digital source on an axis action reads as full throw, so a
      * keyboard binding on an axis still works. */
-    openpete_keymap_init();
+    classic_init();
     fake_reset();
     CHECK(set1("host", "fly_axis_x", "D", 100, "g") == 0, "key on an axis");
     g_keys[fake_to_code(KM_SRC_KEY, "D")] = 1;
@@ -684,7 +699,7 @@ static void test_axis(void) {
 /* Axis-as-digital: the analog triggers bound to speed_up/speed_down must
  * only register past a real pull, not a resting finger. */
 static void test_axis_as_digital(void) {
-    openpete_keymap_init();
+    classic_init();
     fake_reset();
     int rt = fake_to_code(KM_SRC_PADAXIS, "righttrigger");
 
@@ -705,7 +720,7 @@ static void test_quit_binding(void) {
     int esc = fake_to_code(KM_SRC_KEY, "Escape");
     int f10 = fake_to_code(KM_SRC_KEY, "F10");
 
-    openpete_keymap_init();
+    classic_init();
     CHECK(!openpete_keymap_key_binds(OPK_QUIT, esc),
           "quit must default to unbound");
     /* An unbound quit must NOT warn: the window close button still quits. */
@@ -718,7 +733,7 @@ static void test_quit_binding(void) {
     CHECK(!openpete_keymap_key_binds(OPK_QUIT, esc),
           "quit = \"none\" must stop Escape quitting");
 
-    openpete_keymap_init();
+    classic_init();
     CHECK(set1("host", "quit", "Escape", 100, "global") == 0, "bind quit");
     CHECK(set1("host", "quit", "F10", 200, "global") == 0, "rebind quit");
     CHECK(openpete_keymap_key_binds(OPK_QUIT, f10), "quit should now be F10");
@@ -736,7 +751,7 @@ static void test_quit_binding(void) {
  * the key the filter dismisses on, that closed the menu and reopened it
  * in the same press. Consuming the key is the fix. */
 static void test_consume_key(void) {
-    openpete_keymap_init();
+    classic_init();
     fake_reset();
     /* The default binds menu on the dismiss key. */
     int esc = fake_to_code(KM_SRC_KEY, "Escape");
@@ -778,7 +793,7 @@ static void test_consume_key(void) {
           "a fresh press after release must fire again");
 
     /* Consuming one key must not deafen another. */
-    openpete_keymap_init();
+    classic_init();
     fake_reset();
     openpete_keymap_consume_key(fake_to_code(KM_SRC_KEY, "O"));
     g_keys[fake_to_code(KM_SRC_KEY, "F7")] = 1;
@@ -788,7 +803,7 @@ static void test_consume_key(void) {
 }
 
 static void test_mod_bindings(void) {
-    openpete_keymap_init();
+    classic_init();
     km_source_t s[KM_MAX_SOURCES];
     int n = 0;
     CHECK(!openpete_keymap_mod_binding("supercharge", "warp", s, 4, &n),
@@ -812,7 +827,7 @@ static int set_mod1(const char* mod, const char* name, const char* val) {
 
 /* Parse acceptance and rejection by domain and by action class. */
 static void test_mouse_parse(void) {
-    openpete_keymap_init();
+    classic_init();
     CHECK(set1("host", "teleport", "mouse:right", 100, "g") == 0,
           "mouse:right on a host digital action");
     CHECK(has_source(OPK_TELEPORT, KM_SRC_MOUSEBTN, KM_MOUSE_RIGHT),
@@ -836,8 +851,8 @@ static void test_mouse_parse(void) {
           "pad:north on a mod binding");
 
     /* Rejections. */
-    CHECK(set1("pad", "cross", "mouse:left", 100, "g") != 0,
-          "the pad domain must reject a mouse source");
+    CHECK(set1("pad", "cross", "mouse:wheel_up", 100, "g") != 0,
+          "the pad domain must reject a wheel notch");
     CHECK(set1("pad2", "cross", "mouse:left", 100, "g") != 0, "pad2 too");
     CHECK(set1("pad3", "cross", "mouse:left", 100, "g") != 0, "pad3 too");
     CHECK(set1("pad4", "cross", "mouse:left", 100, "g") != 0, "pad4 too");
@@ -866,37 +881,37 @@ static void test_mouse_parse(void) {
 /* Resolve-time clauses: the MENU-context unreachable warning, the menu
  * gesture warning, the one-device clash, and the left_bound predicate. */
 static void test_mouse_resolve(void) {
-    openpete_keymap_init();
+    classic_init();
     CHECK(set1("host", "menu_up", "Up,mouse:x1", 100, "g") == 0, "menu_up+x1");
     CHECK(openpete_keymap_resolve() == 1,
           "a mouse source on a MENU action is unreachable and warns once");
 
-    openpete_keymap_init();
+    classic_init();
     CHECK(set1("host", "menu_close", "pad:start,mouse:middle", 100, "g") == 0,
           "menu_close+middle");
     CHECK(openpete_keymap_resolve() == 0,
           "menu_close is exempt from the unreachable clause");
 
-    openpete_keymap_init();
+    classic_init();
     CHECK(set1("host", "menu", "O,mouse:left", 100, "g") == 0, "menu+left");
     CHECK(openpete_keymap_resolve() == 1,
           "menu on mouse:left is a menu gesture and warns");
     CHECK(openpete_keymap_mouse_left_bound(),
           "left_bound is true with a mouse:left source");
 
-    openpete_keymap_init();
+    classic_init();
     CHECK(set1("host", "menu", "O,mouse:wheel_up", 100, "g") == 0, "menu+wheel");
     CHECK(openpete_keymap_resolve() == 1,
           "menu on a wheel source is a menu gesture and warns");
 
-    openpete_keymap_init();
+    classic_init();
     CHECK(set1("host", "menu", "O,mouse:middle", 100, "g") == 0, "menu+middle");
     CHECK(openpete_keymap_resolve() == 0,
           "menu on mouse:middle is reachable and not a gesture");
     CHECK(!openpete_keymap_mouse_left_bound(),
           "left_bound is false without a mouse:left source");
 
-    openpete_keymap_init();
+    classic_init();
     CHECK(set1("host", "teleport", "mouse:left", 100, "g") == 0, "teleport left");
     CHECK(set1("host", "pause", "mouse:left", 100, "g") == 0, "pause left");
     CHECK(openpete_keymap_resolve() == 1,
@@ -904,7 +919,7 @@ static void test_mouse_resolve(void) {
 
     /* A mod binding counts toward left_bound, and is seen when registered
      * after resolve. */
-    openpete_keymap_init();
+    classic_init();
     CHECK(openpete_keymap_resolve() == 0, "stock");
     CHECK(!openpete_keymap_mouse_left_bound(), "stock: no mouse:left");
     CHECK(set_mod1("probe", "fire", "mouse:left") == 0, "mod left");
@@ -918,7 +933,7 @@ static void test_mouse_resolve(void) {
 /* Buttons are levels through the arbitrated view; pulses count notches
  * per poll; deltas sum signed counts with the invert applied. */
 static void test_mouse_live(void) {
-    openpete_keymap_init();
+    classic_init();
     fake_reset();
     CHECK(set1("host", "teleport", "mouse:right", 100, "g") == 0, "teleport right");
     CHECK(set1("host", "speed_up", "],mouse:wheel_up", 100, "g") == 0, "speed_up");
@@ -990,7 +1005,7 @@ static void test_mouse_live(void) {
  * snapped so nothing made under it is delivered when it closes; menu and
  * menu_close exempt from the menu's ownership only. */
 static void test_mouse_owned(void) {
-    openpete_keymap_init();
+    classic_init();
     fake_reset();
     CHECK(set1("host", "teleport", "mouse:right", 100, "g") == 0, "teleport right");
     CHECK(set1("host", "menu", "O,mouse:middle", 100, "g") == 0, "menu middle");
@@ -1028,7 +1043,7 @@ static void test_mouse_owned(void) {
 /* Mouse sources never route into a pad reader, and the formatter prints
  * them with the mouse: prefix. */
 static void test_mouse_reader_and_format(void) {
-    openpete_keymap_init();
+    classic_init();
     fake_reset();
     CHECK(set1("host", "teleport", "mouse:right", 100, "g") == 0, "teleport right");
     g_mouse_mask = OPENPETE_MOUSE_RIGHT;
@@ -1047,7 +1062,7 @@ static void test_mouse_reader_and_format(void) {
  * it whatever the order; a key that fails to parse registers unbound; a
  * disabled mod's mouse:left leaves the double-click scan. */
 static void test_mod_defaults(void) {
-    openpete_keymap_init();
+    classic_init();
     km_source_t s[KM_MAX_SOURCES];
     int n = -1;
     CHECK(openpete_keymap_set_mod_default("dflt", "go", "pad:north", "m.toml") == 0,
@@ -1093,7 +1108,7 @@ static int PA(const char* n) { return fake_to_code(KM_SRC_PADAXIS, n); }
 static void editor_reset(void) {
     fake_reset();
     openpete_keymap_set_layer_bounds(5000, 2000);
-    openpete_keymap_init();
+    classic_init();
     (void)openpete_keymap_resolve();
     openpete_keymap_poll();
     openpete_keymap_poll();
@@ -1242,6 +1257,55 @@ static void test_capture_cancels(void) {
     CHECK(!openpete_key_down(OPK_MENU), "Escape reads consumed after the cancel");
     g_keys[K("Escape")] = 0; openpete_keymap_poll();
     CHECK(binding_is(OPK_PAD_CROSS, "C,pad:south"), "cross unchanged");
+
+    /* A capture that binds Escape takes it as a key. The next one does not. */
+    editor_reset();
+    openpete_keymap_capture_any(1);
+    begin(OPK_PAD_CROSS, 0, 0);
+    g_keys[K("Escape")] = 1; openpete_keymap_poll();
+    CHECK(KM_CAPWORD_STATE(openpete_keymap_capture_word()) == KM_CAP_CANDIDATE, "Escape is a candidate");
+    CHECK(!openpete_key_down(OPK_MENU), "Escape does not fire the menu while captured");
+    g_keys[K("Escape")] = 0; openpete_keymap_poll();
+    CHECK(has_source(OPK_PAD_CROSS, KM_SRC_KEY, K("Escape")), "Escape bound");
+    CHECK(has_source(OPK_MENU, KM_SRC_KEY, K("Escape")), "the menu keeps Escape");
+    CHECK(!openpete_keymap_capture_is_any(), "Escape binding is per capture");
+    (void)take();
+
+    /* It takes a click anywhere too, in place of the key, and the game reads
+     * the button unless the menu owns the mouse or the click was consumed. */
+    editor_reset();
+    openpete_keymap_capture_any(1);
+    begin(OPK_PAD_CROSS, -1, 0);
+    g_mouse_mask = 1u << KM_MOUSE_LEFT; openpete_keymap_poll();
+    CHECK(!openpete_keymap_mouse_down(OPK_PAD_CROSS), "not read while captured");
+    g_mouse_mask = 0; openpete_keymap_poll();
+    CHECK(take() == KM_EDIT_COMMITTED, "a click commits");
+    CHECK(binding_is(OPK_PAD_CROSS, "mouse:left,pad:south"), "the click replaces the key");
+    openpete_keymap_poll();
+    g_mouse_mask = 1u << KM_MOUSE_LEFT; openpete_keymap_poll();
+    CHECK(openpete_keymap_mouse_down(OPK_PAD_CROSS), "the bound click reads held");
+    g_mouse_owned = OPENPETE_MOUSE_OWNED_MENU;
+    CHECK(!openpete_keymap_mouse_down(OPK_PAD_CROSS), "not while the menu owns the mouse");
+    g_mouse_owned = OPENPETE_MOUSE_OWNED_NONE;
+    openpete_keymap_consume_input(KM_SRC_MOUSEBTN, KM_MOUSE_LEFT);
+    CHECK(!openpete_keymap_mouse_down(OPK_PAD_CROSS), "not once consumed");
+    g_mouse_mask = 0; openpete_keymap_poll();
+
+    /* The room actions share any input. A host action only loses its own. */
+    editor_reset();
+    begin(OPK_ROOM_CHAT, -1, 0);
+    g_btns[PB("west")] = 1; openpete_keymap_poll();
+    g_btns[PB("west")] = 0; openpete_keymap_poll();
+    CHECK(take() == KM_EDIT_COMMITTED, "a pad button binds to the chat");
+    CHECK(has_source(OPK_ROOM_CHAT, KM_SRC_PADBTN, PB("west")) &&
+          binding_is(OPK_PAD_SQUARE, "X,pad:west"), "square keeps it too");
+    editor_reset();
+    openpete_keymap_capture_any(1);
+    begin(OPK_PAD_CROSS, -1, 0);
+    g_keys[K("F")] = 1; openpete_keymap_poll();
+    g_keys[K("F")] = 0; openpete_keymap_poll();
+    CHECK(take() == KM_EDIT_COMMITTED && !has_source(OPK_FREECAM, KM_SRC_KEY, K("F")) &&
+          !has_source(OPK_FREECAM, KM_SRC_KEY, K("C")), "freecam loses F and gets no other key");
 
     /* Timeout, and a stick throw on a digital action does not stop it. */
     editor_reset();
@@ -1547,7 +1611,7 @@ int main(void) {
     test_axis();
     test_axis_as_digital();
     test_quit_binding();
-    test_overlay_toggles_bound_by_default();
+    test_development_keys_by_default();
     test_consume_key();
     test_mod_bindings();
     test_mouse_parse();

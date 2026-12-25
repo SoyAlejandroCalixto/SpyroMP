@@ -263,7 +263,7 @@ static void openpete_on_quit_backstop(int sig) {
 }
 #endif
 
-/* Set by the event pump on a window double-click, by
+/* Set by
  * openpete_native_request_fullscreen_toggle from any thread, and by the
  * host loop on its own key edge under the thread split; consumed with an
  * atomic exchange by the thread that owns the window, so a raise between a
@@ -354,7 +354,7 @@ void sim_teardown_begin(void) {
 /** @brief Take a key event while a binding capture owns the keyboard.
  *
  * From the capture's start until the inputs it latched are released,
- * Escape posts the cancel (the key is latched so the poll does not also
+ * Escape posts the cancel, unless the capture binds it (the key is latched so the poll does not also
  * fire Escape's binding), the quit test is skipped, and no key event or
  * repeat reaches PsyCross's debug keys, so Backspace stays capturable.
  * @param ev the event.
@@ -365,6 +365,7 @@ static bool capture_owns_key_event(const SDL_Event* ev) {
         return false;
     if (ev->type == SDL_EVENT_KEY_DOWN && !ev->key.repeat &&
         ev->key.scancode == SDL_SCANCODE_ESCAPE &&
+        !openpete_keymap_capture_is_any() &&
         KM_CAPWORD_STATE(openpete_keymap_capture_word()) != KM_CAP_IDLE) {
         openpete_keymap_consume_key(ev->key.scancode);
         openpete_rebind_request_cancel("escape");
@@ -515,9 +516,7 @@ void openpete_pump_events(void) {
  * and the dev overlay see every remaining event; a joystick arrival is
  * reported against the mapping databases; mouse activity re-arms the
  * cursor idle timer. Quit and window close set the shutdown flag and are
- * consumed, so PsyX_Exit stays unreachable. A left double-click raises the
- * fullscreen toggle request unless the overlay, the menu, a mouse capture
- * or a mouse:left binding claims it. Escape closes an open dev overlay or
+ * consumed, so PsyX_Exit stays unreachable. Escape closes an open dev overlay or
  * settings menu and is consumed until release; the quit binding shuts
  * down; an Escape left over is consumed so it cannot reach PsyCross's debug
  * keys.
@@ -555,17 +554,6 @@ static bool openpete_handle_event(SDL_Event* ev) {
         g_shutdown_requested = 1;
         openpete_launcher_return_cancel();   /* a quit ends the process */
         return false;  /* never reaches PsyCross, so PsyX_Exit stays unreachable */
-    }
-    /* Double-click toggles native-window fullscreen (see the host loop) -
-     * unless the click landed on the dev overlay, the settings menu is open,
-     * a camera or mod has requested capture, or some action binds
-     * mouse:left (two quick presses of it are not a window gesture). */
-    if (ev->type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
-        ev->button.button == SDL_BUTTON_LEFT && ev->button.clicks == 2 &&
-        !openpete_devui_wants_mouse() &&
-        openpete_host_mouse_double_click_allowed()) {
-        openpete_host_mouse_double_click_engaged();
-        SDL_SetAtomicInt(&g_native_fs_toggle_request, 1);
     }
     if (ev->type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
         g_shutdown_requested = 1;
@@ -1081,6 +1069,7 @@ static void stamp_psx_pad_bindings(int warn) {
         int have_kbd = 0, have_pad = 0, ignored = 0;
 
         for (int s = 0; s < n; s++) {
+            if (src[s].kind == KM_SRC_MOUSEBTN) continue;   /* openpete_host_input_sample merges it */
             const int is_key = src[s].kind == KM_SRC_KEY;
             const int fits = is_key ? shape != KM_PADSHAPE_AXIS_ONLY
                            : shape == KM_PADSHAPE_KEY_AND_PAD ||

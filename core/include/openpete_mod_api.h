@@ -781,7 +781,7 @@ typedef struct openpete_mod_cam_pose {
 typedef void (*openpete_mod_host_fn)(openpete_mod_t* self);
 
 /** @brief The api version this header describes. */
-#define OPENPETE_MOD_API_VERSION 17u
+#define OPENPETE_MOD_API_VERSION 18u
 
 /**
  * @brief Return value of an api entry whose surface the running game does not serve.
@@ -2390,6 +2390,18 @@ typedef struct openpete_mod_api {
      * @since api 17
      */
     void (*draw_text_centered)(float x, float y, float cap_h, uint32_t rgb, const char* str);
+    /**
+     * @brief Draw the player model past the game's own draw distance.
+     *
+     * Set it to 1 around a player draw the mod runs itself (another
+     * player's model), then back to 0. The game's draw drops a model more
+     * than 0x4000 units from the camera on any axis; the native renderer
+     * then draws it anyway if it is in front of the camera. Spyro 2 and 3
+     * only. Tick context.
+     * @return 0.
+     * @since api 18
+     */
+    int (*player_draw_far)(openpete_mod_t* self, int on);
     /** @} */
 } openpete_mod_api_t;
 

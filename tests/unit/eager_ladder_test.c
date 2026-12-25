@@ -249,6 +249,35 @@ static void test_fill(void)
     check(n == 1 && p == 10 * MS, "fill: one instant from the start");
 }
 
+/** @brief Check that chained free spans average the render rate cap at every menu limit, evenly spaced, and that a budget-limited span keeps the fill's spacing. */
+static void test_cap_rate(void)
+{
+    static const int fps[] = { 60, 75, 90, 120, 144, 165, 240 };
+    const int64_t tick = 33430222;
+    for (int i = 0; i < (int)(sizeof fps / sizeof fps[0]); i++) {
+        const int64_t cap = 1000000000LL / fps[i];
+        int64_t last = 0;
+        int total = 0, even = 1;
+        for (int s = 1; s <= 3000; s++) {
+            /* the span's end moves with the capture stamp */
+            const int64_t end = s * tick + (s % 3 - 1) * 200000;
+            int n = 0;
+            const int64_t len = end - last;
+            int64_t p = op_eager_ladder_fill(len, 22, cap, 1, &n);
+            p = op_eager_cap_period(len, n, p, cap, cap, 1);
+            even &= p == cap;
+            last += n * p;
+            total += n;
+        }
+        const double rate = total * 1e9 / (3000.0 * (double)tick);
+        check(even && rate > fps[i] - 0.1 && rate < fps[i] + 0.1, "cap: chained free spans average the limit");
+    }
+    int n = 0;
+    const int64_t p = op_eager_ladder_fill(tick, 2, 6944444, 1, &n);
+    check(n == 2 && op_eager_cap_period(tick, n, p, 6944444, 6944444, 1) == p, "cap: a budget-limited span stays even");
+    check(op_eager_cap_period(tick, n, p, 8 * MS, 6944444, 1) == p, "cap: a measured floor keeps the fill");
+}
+
 /** @brief Check the display grid and the span period per present mode: a fixed grid coarsens, vsync off and --vrr are free, --vrr floors at one refresh.
  *
  * The render periods are 480 Hz (2.083 ms) and 120 Hz (8.333 ms); the
@@ -2209,6 +2238,7 @@ int main(int argc, char **argv)
     test_steps();
     test_replay(argc > 1 && !strcmp(argv[1], "replay"));
     test_fill();
+    test_cap_rate();
     test_display_period();
     test_free(argc > 1 && !strcmp(argv[1], "replay"));
     test_chain();

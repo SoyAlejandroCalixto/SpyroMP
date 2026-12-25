@@ -3893,6 +3893,104 @@ static void devui_tex_audit_report(const char *when)
                st->over, st->no_set_draws, st->drawn_destroys, st->unretired);
 }
 
+/* ------------------------------------------------------------------ */
+/* The settings menu's rows, in the online mod's body font             */
+/* ------------------------------------------------------------------ */
+
+static SDL_AtomicInt s_menu_font_ready;
+static SDL_SpinLock  s_menu_text_lock;
+static openpete_menu_text_t s_menu_text;     /* under s_menu_text_lock */
+static ImFont *s_menu_font;                  /* imgui frame thread */
+
+int openpete_devui_menu_font(void) { return SDL_GetAtomicInt(&s_menu_font_ready); }
+
+void openpete_devui_set_menu_text(const void *text)
+{
+    SDL_LockSpinlock(&s_menu_text_lock);
+    memcpy(&s_menu_text, text, sizeof s_menu_text);
+    SDL_UnlockSpinlock(&s_menu_text_lock);
+}
+
+/** @brief Draw one line with its capitals centred on y, shrunk to a width.
+ *
+ * @param dl The draw list.
+ * @param s The text.
+ * @param n Its length in bytes.
+ * @param x The anchor, in pixels.
+ * @param y The centre, in pixels.
+ * @param size The font size, in pixels.
+ * @param avail The width it may take.
+ * @param align 0 starts at x, 0.5 centres on it, 1 ends there.
+ * @param col The colour. */
+static void menu_line(ImDrawList *dl, const char *s, int n, float x, float y, float size, float avail,
+                      float align, ImU32 col)
+{
+    if (n <= 0) return;
+    float w = s_menu_font->CalcTextSizeA(size, FLT_MAX, 0.0f, s, s + n).x;
+    if (w > avail && w > 0.0f) { size *= avail / w; w = avail; }
+    const ImFontGlyph *h = s_menu_font->GetFontBaked(size)->FindGlyph('H');
+    const float mid = h ? 0.5f * (h->Y0 + h->Y1) : size * 0.5f;
+    const ImVec2 p(floorf(x - w * align), floorf(y - mid));
+    const float off = std::max(1.0f, floorf(size / 16.0f));
+    dl->AddText(s_menu_font, size, ImVec2(p.x + off, p.y + off), IM_COL32(20, 10, 32, 230), s, s + n);
+    dl->AddText(s_menu_font, size, p, col, s, s + n);
+}
+
+/** @brief Draw the settings menu's rows and, in a box under them, the wrapped hint of the row under the cursor. */
+static void draw_menu_text(void)
+{
+    if (!s_menu_font || !openpete_menu_is_open()) return;
+    static openpete_menu_text_t t;
+    SDL_LockSpinlock(&s_menu_text_lock);
+    t = s_menu_text;
+    SDL_UnlockSpinlock(&s_menu_text_lock);
+    if (t.n <= 0) return;
+
+    const float H = ImGui::GetIO().DisplaySize.y;
+    ImDrawList *dl = ImGui::GetBackgroundDrawList();
+    const ImU32 ink = IM_COL32(232, 220, 200, 255), on = IM_COL32(255, 255, 255, 255);
+    const float size = std::min(0.056f, t.row_h * 1.25f) * H, pad = 0.018f * H;
+    const float x0 = t.panel_x0 * H + pad, x1 = t.panel_x1 * H - pad, mid = 0.5f * (x0 + x1);
+    for (int i = 0; i < t.n; i++) {
+        if (i == t.header_back_row) continue;
+        const float y = t.row_y[i] * H;
+        const bool sel = i == t.cursor;
+        if (sel)
+            dl->AddRectFilled(ImVec2(x0, y - t.row_h * 0.48f * H), ImVec2(x1, y + t.row_h * 0.48f * H),
+                              IM_COL32(150, 90, 190, 130), 0.006f * H);
+        const ImU32 col = sel ? on : ink;
+        if (t.centered[i]) {
+            menu_line(dl, t.label[i], (int)strlen(t.label[i]), mid, y, size, x1 - x0, 0.5f, col);
+            continue;
+        }
+        menu_line(dl, t.label[i], (int)strlen(t.label[i]), t.label_x * H, y, size, t.label_x * H - x0 - pad * 0.5f, 1.0f, col);
+        menu_line(dl, t.value[i], (int)strlen(t.value[i]), t.value_x * H, y, size, x1 - t.value_x * H - pad * 0.5f, 0.0f, col);
+    }
+
+    if (!t.hint[0]) return;
+    /* Wrap first at the reading size, smaller only if the box has no room. */
+    const char *line[8]; int len[8]; int n = 0;
+    float hs = 0.044f * H;
+    const float room = (t.hint_y1 - t.hint_y0) * H;
+    for (int pass = 0; pass < 6; pass++, hs *= 0.9f) {
+        n = 0;
+        const char *s = t.hint, *end = s + strlen(s);
+        while (s < end && n < 8) {
+            const char *stop = s_menu_font->CalcWordWrapPosition(hs, s, end, x1 - x0 - 2.0f * pad);
+            if (stop == s) stop = s + 1;
+            line[n] = s; len[n++] = (int)(stop - s);
+            for (s = stop; s < end && *s == ' '; s++) {}
+        }
+        if ((float)n * hs + pad <= room) break;
+    }
+    const float step = hs, box = (float)n * step + pad;
+    const float y1 = t.hint_y1 * H, y0 = y1 - box;
+    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(24, 12, 40, 170), 0.010f * H);
+    dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(200, 160, 60, 150), 0.010f * H);
+    for (int i = 0; i < n; i++)
+        menu_line(dl, line[i], len[i], mid, y0 + pad * 0.5f + step * ((float)i + 0.5f), hs, x1 - x0 - 2.0f * pad, 0.5f, ink);
+}
+
 int openpete_devui_frame_wanted(void)
 {
     if (!s_inited) return 0;
@@ -3962,7 +4060,15 @@ void openpete_devui_render(struct rhi_device *dev)
             if (io.Fonts->Fonts.empty()) io.FontDefault = io.Fonts->AddFontDefault();
             ImFontConfig cfg;
             std::snprintf(cfg.Name, sizeof(cfg.Name), "Spyro MP Body");
-            io.Fonts->AddFontFromFileTTF(path, 20.0f, &cfg);
+            s_menu_font = io.Fonts->AddFontFromFileTTF(path, 20.0f, &cfg);
+            /* The file has no comma, brackets or underscore: take what it
+             * lacks from the default font. */
+            ImFontConfig rest;
+            rest.MergeMode = true;
+            io.Fonts->AddFontDefault(&rest);
+            /* Its capital X is an empty glyph: draw the small one. */
+            if (s_menu_font) s_menu_font->AddRemapChar('X', 'x');
+            SDL_SetAtomicInt(&s_menu_font_ready, s_menu_font != nullptr);
         }
     }
 
@@ -3999,6 +4105,7 @@ void openpete_devui_render(struct rhi_device *dev)
     else        openpete_keymap_capture_set_rect(0, 0, 0, 0);   /* no prompt drawn */
     s_mod_keyboard_request = -1;
     if (always_n > 0) draw_always_sections();
+    draw_menu_text();
     s_mod_keyboard_owner = s_mod_keyboard_request;
     SDL_SetAtomicInt(&s_mod_keyboard, s_mod_keyboard_owner >= 0);
     if (fillpick) { draw_fillpick_crosshair(); draw_fillpick_panel(); }

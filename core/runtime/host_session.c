@@ -257,7 +257,7 @@ static int open_outputs(host_session_t* S) OP_REQUIRES(sim)
      * ladder from the refresh queried at open. Applies nothing: the menu
      * reflects what the game launched with (the FPS row reads the live
      * pacer target, which already holds the resolved render-fps default). */
-    openpete_menu_init(opts, S->refresh_hz);
+    openpete_menu_init(opts);
     host_eager_start(&S->out.ftl, opts);
     return OPENPETE_EXIT_OK;
 }

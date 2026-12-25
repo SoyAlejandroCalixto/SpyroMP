@@ -9398,7 +9398,7 @@ void openpete_native_toggle_fullscreen(void)
     SDL_SetAtomicInt(&s_nr_fullscreen, !fs);
     OPL_INFO_F("native", "fullscreen %s", !fs ? "on (borderless desktop)" : "off");
     /* Announced HERE rather than at the call sites: Alt+Enter, the fullscreen
-     * binding, a window double-click, the O-menu DISPLAY row and the M-overlay
+     * binding, the O-menu DISPLAY row and the M-overlay
      * row all funnel through this one function, and the toast should read the
      * same whichever of them the player used. */
     openpete_osd_notify("host", "menu.display", 0,

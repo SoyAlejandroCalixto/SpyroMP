@@ -100,6 +100,8 @@
 #define W_STATE_ADDR  0x800681C8u  /* game state, 0 = gameplay */
 #define W_DEMO_ADDR   0x80067024u
 #define W_LEVEL_ADDR  0x80066F90u  /* current level id */
+#define W_LEVEL_PORTAL  0x40A   /* in the homeworlds */
+#define W_RETURN_PORTAL 0x1AA   /* rises with the talisman */
 #define W_GLIMMER     11u
 #define W_GLIMMER_LEVEL_INDEX 1
 #define W_GLIMMER_ZOE 0x110u
@@ -388,6 +390,7 @@ static void idol_sequence_camera(CPUState* cpu);
 static void h_update_actors(CPUState* cpu);
 static void crush_spawn(CPUState* cpu);
 static void cloud_spawn(CPUState* cpu);
+static int shots_init(openpete_mod_t* self);
 #define W_CLOUD_SPAWN 0x8007EB90u
 #define W_CRUSH 26
 #define W_CRUSH_SPAWN 0x800773A8u
@@ -399,6 +402,7 @@ int spyro_mp_world_init(openpete_mod_t* self) {
     s_self = self;
     if (g_mp_api->override_ovl(self, 13u, W_CRUSH_SPAWN, crush_spawn) != 0) return -1;
     if (g_mp_api->override_ovl(self, 28u, W_CLOUD_SPAWN, cloud_spawn) != 0) return -1;
+    if (shots_init(self) != 0) return -1;
     if (g_mp_api->override_ovl(self, 25u, W_GULP_SPAWN, gulp_spawn) != 0 ||
         g_mp_api->override_addr(self, 0x8004132Cu, gulp_despawn) != 0) return -1;
     if (g_mp_api->override_addr(self, 0x8004D984u, speedway_result_label) != 0) return -1;
@@ -649,6 +653,11 @@ static unsigned glacier_builder_bit(int i) {
 /* These scripts drive local camera or player state. Their shared effects
  * travel through the level event or purchase summaries. */
 static int local_script_actor(int i, uint32_t type) {
+    /* A portal opens for each player on its own, from the shared talismans
+     * and payments. Its scenery is a separate record (+0x40, how far it is
+     * drawn) which only this update fills, so a copied open portal shows an
+     * empty frame. */
+    if (type == W_LEVEL_PORTAL || type == W_RETURN_PORTAL) return 1;
     if (s_level == W_SKELOS && skelos_local(i, type)) return 1;
     if (s_level == W_BREEZE && breeze_local(i, type)) return 1;
     if (s_level == W_ZEPHYR && zephyr_local(i, type)) return 1;
@@ -1628,6 +1637,8 @@ static void run_anim(const uint8_t* msg) {
 #include "spyro_mp_shady.h"
 #include "spyro_mp_cloud.h"
 #include "spyro_mp_marsh.h"
+#include "spyro_mp_shots.h"
+#include "spyro_mp_plant.h"
 #include "spyro_mp_jar.h"
 
 static void restore_water_animation(CPUState* cpu, unsigned id, unsigned frame) {
@@ -2003,6 +2014,7 @@ static void on_talk_check(CPUState* cpu) {
  * A dialog is refused for a moby updated from another
  * player in the last W_TALK_REMOTE frames unless the local game accepted
  * a manual request or a known local reward. Returns 1 to refuse. */
+#define W_TALK_NPC    0x80066F78u /* the moby of the open dialog */
 #define W_TALK_REMOTE 300   /* 5 s: the talker sends nothing while its dialog is open */
 int spyro_mp_world_refuse_dialog(uint32_t moby) {
     const int manual = s_manual_talk == moby;
@@ -2010,6 +2022,10 @@ int spyro_mp_world_refuse_dialog(uint32_t moby) {
     if (!s_base || moby < s_base || (moby - s_base) % W_MOBY) return 0;
     const int i = (int)((moby - s_base) / W_MOBY);
     if (i >= s_setup) return 0;
+    /* The answer to a Yes/No menu starts another dialog of the NPC we are
+     * already talking to. Moneybags has taken the gems by then, so refusing
+     * it would leave his menu open. */
+    if (psx_mod_read_word(W_STATE_ADDR) == 1 && psx_mod_read_word(W_TALK_NPC) == moby) return 0;
     /* Builder states 20/21 and the automatic request bit are local.
      * The native thaw or successful proximity check owns this request,
      * even if another player last moved the builder. */
@@ -2358,7 +2374,10 @@ static void send_owned(const Player* me, const Player* others, int n_others) {
         if (!boss && !share && !glacier_shared(i, type) && dist2(me, x, y, z) > (int64_t)W_SYNC_DIST * W_SYNC_DIST) continue;
         if (s_level == 12 && type == W_IDOL_FISH) {
             if (!idol_send_fish(i, psx_mod_read_byte(m + 0x48), me->slot)) continue;
-        } else if (!boss && !share && !glacier_summary && !we_own(me, others, n_others, x, y, z)) continue;
+        } else if (!boss && !share && !glacier_summary) {
+            const int ours = plant_ours(i, type);
+            if (ours < 0 ? !we_own(me, others, n_others, x, y, z) : !ours) continue;
+        }
         /* Share rescues via despawns only. Intermediate phases start a
          * camera, queue King Flippy and release the local controls. */
         if (s_level == W_AQUARIA && type == W_AQUARIA_SEAHORSE) continue;
@@ -3069,6 +3088,18 @@ static void cheat_command(char* line, const Player* me, const Player* others, in
         spyro_mp_feedback(spyro_mp_free_flight ?
             "Free flight on. D-pad moves, Cross rises, Square sinks, R1 is faster. /ff again to land." :
             "Free flight off.");
+        return;
+    }
+    if (!strncmp(line, "/fc", 3)) {
+        if (!(spyro_mp_room_cheats() & MP_FREECAM)) {
+            spyro_mp_feedback("The host has disabled /fc.");
+            return;
+        }
+        const int on = !spyro_mp_freecam;
+        spyro_mp_freecam_set(on);
+        spyro_mp_feedback(spyro_mp_freecam != on ? "The camera is not available now." : on ?
+            "Free camera on. WASD or left stick moves, mouse or right stick looks, Space or R1 rises, Shift or L1 sinks. /fc again to return." :
+            "Free camera off.");
         return;
     }
     if (!teleport_enabled()) {
@@ -3940,6 +3971,60 @@ static void shot_receive(const uint8_t* msg, int bubble) {
     ++s_shot_recv;
 }
 
+/* ---- homeworld portals ---------------------------------------------------- */
+
+/* Moneybags or an NPC opens a portal in its own script, on the client that
+ * paid or talked: the portal's moby goes to state 0 and byte +0x40 of its
+ * scenery record becomes the distance it is drawn at, in 1024 units. The
+ * other clients would only repeat it at the next load. Send those bytes. */
+#define W_PORTAL_RECORDS 0x80066F00u
+#define W_PORTAL_COUNT   0x80066FA8u
+enum { PORTAL_BYTES = 0x44, PORTALS = 16, PORTAL_LEN = 8 + PORTALS };
+
+static int portal_scene(uint8_t* seen) {
+    const uint32_t records = psx_mod_read_word(W_PORTAL_RECORDS), n = psx_mod_read_word(W_PORTAL_COUNT);
+    memset(seen, 0, PORTALS);
+    if (s_level != 10 && s_level != 30 && s_level != W_TUNDRA) return 0;
+    if (!n || n > PORTALS || !in_ram(records) || !in_ram(records + n * PORTAL_BYTES)) return 0;
+    for (uint32_t k = 0; k < n; ++k) seen[k] = psx_mod_read_byte(records + k * PORTAL_BYTES + 0x40);
+    return (int)n;
+}
+
+static void portal_tick(int n_others) {
+    static uint8_t sent[PORTALS];
+    uint8_t msg[PORTAL_LEN] = { 'Q' };
+    const int n = portal_scene(msg + 8);
+    if (!n || !n_others || (!memcmp(sent, msg + 8, PORTALS) && s_frame % W_SUMMARY)) return;
+    msg[1] = (uint8_t)n;
+    memcpy(msg + 2, &s_level, 2);
+    memcpy(msg + 4, &s_base, 4);
+    if (spyro_mp_net_send_msg(msg, sizeof msg)) memcpy(sent, msg + 8, PORTALS);
+}
+
+static void portal_receive(const uint8_t* msg) {
+    uint8_t mine[PORTALS];
+    const int n = portal_scene(mine);
+    if (!n || msg[1] != n || psx_mod_read_word(W_LEVEL_TICK) < 60) return;
+    for (int k = 0; k < n; ++k) {
+        const uint32_t record = psx_mod_read_word(W_PORTAL_RECORDS) + (uint32_t)k * PORTAL_BYTES;
+        if (mine[k] || !msg[8 + k]) continue;
+        for (int i = 0; i < s_count; ++i) {
+            const uint32_t m = s_base + (uint32_t)i * W_MOBY;
+            if (moby_type(m) != W_LEVEL_PORTAL || psx_mod_read_byte(m + 0x48) != 1 ||
+                abs(rd(m + 0x0C) - rd(record + 0x18)) > 700 || abs(rd(m + 0x10) - rd(record + 0x1C)) > 700) continue;
+            psx_mod_write_byte(m + 0x48, 0);
+            psx_mod_write_byte(record + 0x40, msg[8 + k]);
+            /* Two speedways are opened by an NPC, who keeps it in a table
+             * entry without a price that merge_payments leaves alone. */
+            const uint8_t to = psx_mod_read_byte(record + 0x42);
+            if (to == W_OCEAN) wr16(W_PAY_TABLE + 4u * 31 + 2, 1);
+            if (to == W_METRO) wr16(W_PAY_TABLE + 4u * 32 + 2, 1);
+            fprintf(stdout, "spyro-mp: portal to level %u opened by another player\n", to);
+            fflush(stdout);
+        }
+    }
+}
+
 #include "spyro_mp_hurricos.h"
 
 /* Sunny Beach. Group 1 is queried before Gromit's zap, potentially in
@@ -4430,6 +4515,14 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         if (cloud_active()) cloud_fire_receive(msg, from);
         return;
     }
+    if (len == 4 && msg[0] == 'F' && msg[1] == s_level && msg[3] == 'd') {
+        if (shots_active()) shots_down_receive(msg);
+        return;
+    }
+    if (len == sizeof(ShotMsg) && msg[0] == 'F' && msg[1] == s_level && s_level != W_CLOUD_TEMPLES) {
+        if (shots_active()) shots_receive(msg, from);
+        return;
+    }
     if (len == sizeof(CloudRoom) && msg[0] == 'V' && msg[1] == W_CLOUD_TEMPLES) {
         if (cloud_active()) cloud_receive(msg, from);
         return;
@@ -4476,6 +4569,10 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
             s_plate_from[from] = msg[1];
             s_plate_until[from] = s_frame + W_PLATE_EXPIRE;
         }
+        return;
+    }
+    if (len == PORTAL_LEN && msg[0] == 'Q') {
+        if (!memcmp(msg + 2, &s_level, 2) && !memcmp(msg + 4, &s_base, 4)) portal_receive(msg);
         return;
     }
     if (len == 12 && msg[0] == 'V') { statue_receive(msg); return; }
@@ -4627,6 +4724,7 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         if (lizard && psx_mod_read_byte(m + 0x48) == 5 && src[0x48] != 5) continue;
         if (level == 12 && type == W_IDOL_FISH && (gone || ai != W_FISH_AI)) continue;
         if (gone_byte(m) || src[0x48] >= 0xFDu) continue;   /* 'D' does those */
+        if (shots_stale(idx, type, src)) continue;
         if ((uint32_t)(src[0x36] | src[0x37] << 8) != type) continue;   /* not the same object */
         const uint32_t p = psx_mod_read_word(m);
         if (idx >= s_count && (gone || ai || !in_ram(p))) continue;   /* spawned at setup: moby bytes only, never +0 */
@@ -4659,6 +4757,7 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
             int keep = we_own(me, others, n_others, rd(m + 0x0C), rd(m + 0x10), rd(m + 0x14));
             if (zephyr_falling(idx)) continue;
             if (level == W_ZEPHYR && type == 0xD0 && src[0x48]) keep = 0;
+            keep = plant_keep(idx, type, src, keep, from, me->slot);
             if (level == W_GLACIER) keep = glacier_keep(idx, type, m, p, src, ai, keep);
             if (lizard && ai > 0x3C && !skelos_started(m) && memcmp(src + W_MOBY + 0x3C, "\0\0\0", 4)) keep = 0;
             /* Ours fell through the floor: near us only by its wrong position, and
@@ -4699,6 +4798,9 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
             if (((level == 12 && type == W_IDOL_FISH) || lizard) && off == 0x18)
                 w &= ~0x10000u;
             if (mine && off == 0x18) continue; /* only its attacker's hit counts */
+            /* A hit of ours that its update has not read yet, and not one the sender will read. */
+            if (off == 0x18 && plant_is(idx, type)) w = (w & ~0x70000u) | (psx_mod_read_word(m + off) & 0x70000u);
+            if (off == 0x48) w = (w & ~0xFFu) | plant_state(idx, type, (uint8_t)w);
             /* State 1 would fire a second, real cannonball from here. */
             if (type == W_CANNON && cannon_level(level) && off == 0x48 && src[0x48] == 1) w = (w & ~0xFFu) | 2;
             psx_mod_write_word(m + off, w);
@@ -4729,12 +4831,19 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         s_sent_hash[idx] = hash_object(m, gone ? 0 : ai);   /* not ours to resend as changed */
         if (!gone) relink_bucket(m);
         if (level == W_CLOUD_TEMPLES) cloud_fire_saw(idx, type, src);
+        else shots_saw(idx, type, src);
         ++s_stat_applied;
     }
 }
 
 static void debug_log(void);
 static volatile int s_test_gem;
+
+/* Whether this level already shows a partner's carried object: the hockey
+ * puck, Gulp's bombs, the seeds and the marsh items have their own copies. */
+int spyro_mp_world_shares_items(uint32_t level) {
+    return level == W_COLOSSUS || level == W_GULP || level == W_ZEPHYR || level == W_MARSH;
+}
 
 void spyro_mp_world_reset(void) {
     memset(&storm, 0, sizeof storm);
@@ -4902,6 +5011,12 @@ static void world_vblank(CPUState* cpu) {
     if (my_slot < 0 || (spyro_mp_speed != 1 && !(spyro_mp_room_cheats() & MP_SPEED)))
         spyro_mp_speed = 1;
     if (my_slot < 0 || !(spyro_mp_room_cheats() & MP_FLIGHT)) spyro_mp_free_flight = 0;
+    {   /* The camera's place means nothing in another level. */
+        static uint32_t cam_level;
+        const uint32_t now_level = psx_mod_read_word(W_LEVEL_ADDR);
+        if (my_slot < 0 || !(spyro_mp_room_cheats() & MP_FREECAM) || now_level != cam_level) spyro_mp_freecam_set(0);
+        cam_level = now_level;
+    }
     unlock_abilities(my_slot >= 0 ? spyro_mp_room_cheats() & MP_ABILITIES : spyro_mp_solo_abilities());
     const uint16_t level = (uint16_t)psx_mod_read_word(W_LEVEL_ADDR);
     const uint32_t base = psx_mod_read_word(W_MOBYS_PTR);
@@ -4948,6 +5063,7 @@ static void world_vblank(CPUState* cpu) {
     if (level == W_GULP && state == 3) gulp_reload();
     if (level == W_SHADY && state == 3) shady_reload();
     if (level == W_CLOUD_TEMPLES && state == 3) cloud_reload();
+    if (my_slot < 0 || demo || state == 3 || level != s_level || base != s_base) shots_clear();
     if (level == W_MARSH && state == 3) marsh_reload();
     if (level == W_COLOSSUS && state == 3) hockey_reload();
     if (!speedway_level(level) || level != s_level || my_slot < 0 || demo || state == 3 || base != s_base) {
@@ -5105,6 +5221,8 @@ static void world_vblank(CPUState* cpu) {
     if (shady_active()) shady_tick(&me, peers, n);
     if (cloud_active()) cloud_tick(&me, others, n_others, peers, n);
     if (marsh_active()) marsh_tick(&me, peers, n);
+    if (shots_active()) shots_tick(&me, others, n_others);
+    plants_tick(&me, others, n_others);
     jar_tick(peers, n);
     plate_tick(n_others);
     if (level == W_SUNNY) {
@@ -5128,6 +5246,7 @@ static void world_vblank(CPUState* cpu) {
         s_yeti_playing != playing_before || (s_yeti_playing && s_frame % 15 == 0))) send_level_events();
     sync_underwater(cpu, &me, remote_fills);
     run_pay_live(cpu);
+    portal_tick(n_others);
     {   /* SPYRO_MP_TEST_PAY=<entry> (tests): pays that Moneybags entry 600 ticks into gameplay */
         static int entry = -2;
         static unsigned frames;

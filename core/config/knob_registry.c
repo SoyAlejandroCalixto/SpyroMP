@@ -1129,8 +1129,12 @@ static void cheats_get_str(const knob_desc_t *k, char *buf, size_t cap) {
                                                              : "(none)");
 }
 
-/** @brief 1 when the freecam is active, else 0. */
-static double freecam_get(const knob_desc_t *k) { (void)k; return openpete_freecam_active() ? 1.0 : 0.0; }
+/** @brief 1 when the freecam is active, or about to be by a pending request, else 0. */
+static double freecam_get(const knob_desc_t *k) {
+    (void)k;
+    const int pending = openpete_freecam_pending_active();
+    return (pending >= 0 ? pending != 0 : openpete_freecam_active()) ? 1.0 : 0.0;
+}
 /** @brief Request the freecam engaged (`v` nonzero) or disengaged; the host loop's camera site applies it. */
 static int freecam_set(knob_desc_t *k, double v) {
     (void)k;
@@ -1345,14 +1349,14 @@ static const char *const k_custom_mode_tokens[] = { "own-slot", "replace-donor" 
 static const knob_desc_t g_builtin[] = {
     /* -------- Display -------- */
     { "fullscreen", "Fullscreen", "Display", "--fullscreen", NULL,
-      "Borderless-desktop fullscreen (Alt+Enter and a double-click toggle it too).",
+      "Borderless-desktop fullscreen (Alt+Enter toggles it too).",
       KNOB_BOOL, KNOB_LIVE, NULL, 0, 0, 0,
       fullscreen_get, fullscreen_set, NULL, NULL, KNOB_SRC_DEFAULT, 0, {0}, 0,
       .replay = KNOB_REPLAY_HOST, .effect = KNOB_EFFECT_PRESENTATION,
       .def_str = "0",
       .help_arg = "0|1", .help_order = 110,
       .help_text = "launch in borderless-desktop fullscreen (default {def} = windowed;\n"
-          "on|off also accepted). Alt+Enter, a double-click and the\n"
+          "on|off also accepted). Alt+Enter and the\n"
           "settings menu's DISPLAY row toggle it live." },
 
     { "aspect", "Aspect ratio", "Display", "--aspect", NULL,

@@ -767,6 +767,11 @@ int openpete_mods_missing_games(const openpete_options_t* opts, const char* runn
  * frame's list instead of replacing it. Sim thread. */
 extern int openpete_mods_moby_cull_append;
 
+/* Set by a mod (openpete_mod_api::player_draw_far) around a player draw of
+ * its own: the renderer draws the model even where the game's draw culled it
+ * for its distance. Sim thread. */
+extern int openpete_mods_player_draw_far;
+
 /* ── Config schema ([[config]] rows in mod.toml) ─────────────────────
  * The author declares what is configurable; the ENGINE renders each
  * mod's settings section in the Mods panel from these rows. Values

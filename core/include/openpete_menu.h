@@ -16,24 +16,25 @@
 #ifndef OPENPETE_MENU_H
 #define OPENPETE_MENU_H
 
+/* Width of the header's back arrow over its height. */
+#define OPENPETE_MENU_BACK_ASPECT (726.0f / 867.0f)
+
 #include "openpete.h"   /* openpete_options_t */
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/** @brief Seed the menu's rows from the launch state and build the FPS ladder.
+/** @brief Seed the menu's rows from the launch state.
  *
- * The ladder is 30, 60, every multiple of 60 below the refresh, the refresh
- * itself when above 60, then UNLIMITED, capped at 16 entries. The FPS row
+ * The FPS ladder is fixed: 30, 60, 90, 120, 144, 240, UNLIMITED. The FPS row
  * seeds from the live pacer target (30 when it reads 0 or less); WOBBLE,
  * PIXELATION, TEXTURES and FOG from the values the renderer and no_lod
  * already resolved; ASPECT, FOV, VSYNC, SHOW FPS, SSAA, DITHER and LOD from
  * @p opts, a numeric value to its nearest ladder entry. Resets the cursor to
  * the first row. Applies nothing. Called once before the host loop.
- * @param opts The launch options; NULL builds the ladder and seeds nothing.
- * @param refresh_hz Monitor refresh in Hz; below 60 is treated as 60. */
-void openpete_menu_init(const openpete_options_t* opts, int refresh_hz);
+ * @param opts The launch options; NULL seeds nothing. */
+void openpete_menu_init(const openpete_options_t* opts);
 
 /** @brief Open the menu when closed, close it when open.
  *
@@ -77,6 +78,7 @@ typedef struct {
      * consumer tests, so the hit region is the pixels that were drawn. */
     int header_back_row;   /* row activated by the corner arrow, -1 if absent */
     float header_back_x;   /* left edge; shares the close button height */
+    float header_back_w;   /* width: the height times OPENPETE_MENU_BACK_ASPECT */
     float close_x, close_y, close_cap_h;   /* top-left corner, side */
     /* The hint line: one centred line naming what the cursor row changes,
      * between the last settings row and the bottom-anchored EXIT row. */
@@ -125,6 +127,9 @@ void openpete_menu_note_row_cap(float cap_h);
  * @return Non-zero while the menu is open and the pointer was inside the
  *         close glyph at the last poll. */
 int openpete_menu_close_hovered(void);
+/* A sub-page returns to the page it was opened from; Settings and Room Setup
+ * close the menu. */
+void openpete_menu_back(void);
 
 /** @brief One settings-menu row as the surface dump lists it. */
 typedef struct {
@@ -266,6 +271,27 @@ int  openpete_menu_text_editing(void);
 /** @brief Pass one typed character to the text row being typed: a letter, digit, '.', '-', '\b' (erase), '\r' (keep) or 27 (drop). Pump thread.
  * @return 1 when the menu took it, 0 when no text row is being typed. */
 int  openpete_menu_text_event(int ch);
+
+/** @brief The rows and the hint of the open menu, for the overlay that writes them in the online mod's body font.
+ *
+ * The title, the frame and the corner glyphs stay with the 3D text builder. */
+typedef struct {
+    int   n;                 /* 0: the menu is closed */
+    int   header_back_row;   /* drawn as the corner arrow, not as a row; -1 none */
+    int   cursor;
+    float row_y[24];         /* centres, in window heights */
+    float row_h, label_x, value_x, panel_x0, panel_x1;
+    float hint_y0, hint_y1;  /* the band the hint box may fill */
+    unsigned char centered[24];
+    char  label[24][32], value[24][48];
+    char  hint[256];
+} openpete_menu_text_t;
+
+/** @brief Fill the text of the open menu, in mixed case; n is 0 when it is closed.
+ *
+ * Call it on the thread that owns the menu state (the sim side).
+ * @param out Receives the text. */
+void openpete_menu_text(openpete_menu_text_t* out);
 
 /** @brief Do nothing; an empty entry point with no caller.
  *

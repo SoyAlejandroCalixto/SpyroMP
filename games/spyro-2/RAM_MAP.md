@@ -59,6 +59,7 @@ Tools: `tools/dis.py <exe> <addr> [n]`, `tools/xref.py <exe> <seeds> <lo> <hi>`
 | Action 0x0D | Charge collision recoil. `func_80035D38` enters it at 0x8003708C when the collision normal opposes motion or speed collapses. `func_800351D8(0x0D)` sets movement group 1 and substate 0, reverses and quarters the horizontal velocity, clamps negative vertical velocity, plays the impact sound and requests controller vibration. The initializer does not use the damage path. From the decompiled assembly; multiplayer flame hit observed in Colossus with action 0x0D, position displacement, full Sparx and unchanged lives. |
 | 0x80067E84 | `g_Camera`, 0x1F4 bytes. `+0x46` and `+0x48` are 12-bit pitch and yaw (u16). `+0x28` is the camera position, and `+0x4C` the camera mode, where 7 is first-person aiming. Spyro's angles `+0x64`, `+0x68` and `+0x6C` are also 12-bit. `func_8002A164` turns them into bytes `+0xC`, `+0xD` and `+0xE` after movement. | Decomp `asm/data/game.bss.s` and the superflame spawn at `level_23` `0x80080F00` (`RotVec8ToMatrix` from `+0x46 >> 4` and `+0x48 >> 4`). The free-flight cheat (`/ff`) steers by camera yaw. Pending in-game check of the d-pad directions. |
 | Spyro +0x7C..+0x87 | Accumulated movement vector for the current tick (s32 per axis, 1/64 position units). | Decomp and asm: `func_8002A07C` clears it, `func_80033300` adds movement (+0x94), and `func_800347A4` dispatches collision and movement before state changes. `func_8002D9C4` also adds movement of the current platform, in units shifted left six bits. Adding an impulse before the dispatch moved the receiving Spyro in a running two-instance Glimmer test. |
+| Spyro +0x90 | Vertical velocity (s32). Falls by 384 a tick. +3400 in the bonk state (0x0D) raises Spyro about 440 units, then state 0x06 takes over the fall. | Verified at runtime with `SPYRO_MP_HIT_LOG=1`, which logs each tick of a player hit. |
 | Spyro +0x58 = 0x0B or 0x0C; +0x50 = 0x2A for swim charge | Water locomotion, including surface swimming. +0xFC holds the water plane height used for the transition checks. | Aquaria Towers overlay asm: `func_level_22_8006F0D0` maps actions 0x28 and 0x29 to group 0x0B and 0x2A to group 0x0C and enables the charge collision flag. The transition at 0x8006FF0C in `func_level_22_8006F9A0` enters 0x2A from a square hold. `func_level_22_8006EC1C` delegates to the same collision functions as land. Reading of the overlay, pending in-game verification. |
 | Water detection (`0x8002D054`–`0x8002D0D4`) | The player probe copies position, adds `0x264` to Z, and calls `0x8003EE84` downward with range `0x4C8` and return address `0x8002D07C`. A nonzero probe result with nonzero `0x8006ABA4` stores the signed plane at Spyro `+0xFC` and sets byte `+0x108`. A failed probe clears `+0x108` and clears the plane if the previous probe also failed. | `asm/nonmatchings/spyroupdate/func_8002CC88.s` and the generated return address. In the first Aquaria pool both instances had the same surface geometry, but at X 62,956, Y 56,218 the guest stood at Z 12,651 with plane 0. The host swam at the same X/Y with detected plane 15,360. |
 
@@ -206,6 +207,7 @@ progress by snapshot).
 | 0x800176A4 | Pause (state 4). Substate 0x800698F0: 0 opening (timer 0x800698EC to 0x20), 1 main page, 2 closing (timer to 0x11, then the action), 3 guidebook. Row 0x800698F4; page 0x800698F8: 0 main, 1 Save Game, 2 Options, 3 Sound, 4 the Quit Game? confirm. Rows (label table 0x80063A9C): 0 Continue, 1 Guidebook, 2 Save Game, 3 Options, 4 Sound, 5 Exit Level (Quit Game when 0x80066EE4 is set, a homeworld; hidden in Glimmer before Summer Forest was visited). Cross on the main page: row 1 substate 3, row 2 page 1, row 3 page 2, row 4 page 3, row 5 substate 2 (or page 4 in a homeworld). Closing with page 0, row 5: Exit Level (0x80019928(-1), or 0x80019230 for ids ending in 6); with page 4: 0x8001A6F8. In the pause assembly at 0x800183D8–0x80018424, boss ids 26 and 46 pass 5 and 9 respectively to 0x80019230; other ids ending in 6 pass 13. After this call the boss path writes 1 to 0x8006991C and 0x800698FC and clears 0x80066EEC. These boss-path details are from the decompilation, pending in-game verification. The direct regular call was seen in Idol Springs: state 0 entered state 7 and headed to Summer Forest without state 4. Writing what cross writes once substate is 1 works (seen: Save Game page and Exit Level). |
 | 0x8001A6F8 | QuitToTitle: state 9, which fades and goes to the title (to the homeworld instead when lives < 0). Called directly from gameplay it goes to the title (seen). |
 | 0x8004C534 | the object pass: 0x8001B3E4, ListMobys, DrawMobys, 0x80046FD8, 0x800499D4, 0x8002B078, DrawSpyro x2, DrawSpyroShadow, 0x80048F04. |
+| Spyro +0x260 | Hidden. Set by bit 0x2000 of +0x20C. The object pass (0x8004C534) then skips DrawSpyro, his shadow and his flame. The Fracture Hills plant clears it when it spits, so killing it earlier leaves it set. The mod publishes it as `visible` = 2 and draws the partners itself while the local Spyro is hidden. | **Seen** on both clients |
 | 0x80077E3C / 0x80079878 / 0x80079CA8 | Title overlay card line, menu sprite and save-file thumbnail. The save percentage sprites return to 0x8007C8F4 in the title draw routine after the thumbnail call. From the title overlay assembly and the thumbnail row observed in an online title test. |
 | Title menu frame | Sprites 1 and 2 are the left and right 160×104 halves of the frame. Their 8-bit texture data starts at VRAM word positions (512, 352) and (640, 352). Both use the palette at (512, 510). | NTSC-U sprite table at `0x80063F44` and draw calls at `0x8007C2A8` and `0x8007C2BC`. Confirmed by exporting the texture from an isolated title VRAM dump. |
 | Title menu tint | The translucent rectangle has a stable bottom at screen Y 100. The two frame sprites start at screen Y 4, so a lower rail spanning texture rows 95–98 covers that edge. | NTSC-U title draw at `0x8007C288`–`0x8007C2C0` and the rectangle emitter at `0x80079804`. |
@@ -2106,3 +2108,80 @@ Fixed in `spyro_mp_cloud.h`, 2026-12-23, same method:
 - **Seen**: both hitting the warlock at once, host or guest hitting, the hitter dead or
   gone mid-scene, late join mid-scene, last two bells at once, ringer leaving.
 - Not checked on screen: the wizard copy, the bell swing on the partner, the ice.
+
+## Enemies that shoot, 2026-12-24
+
+NTSC-U. Each address is the call through the spawn pointer 0x800670B4 in the level's moby
+update, from the disassembly. **Seen** means the shot also ran in isolated pairs, where each
+client spawned its own copy. Results per enemy are in `mods/spyro-mp/ENEMY_PROJECTILES.md`.
+
+- Aquaria Towers (22): 0xA3 spawns 0x11F at 0x8007A3E4 (local Spyro) and 0x80079B3C (another
+  actor). **Seen**
+- Sunny Beach (23): 0xAF spawns 0x11F at 0x80078644 (local Spyro) and 0x80078374 (another
+  actor). **Seen**
+- Skelos Badlands (31): 0x26 spawns 0x27 at 0x800774D0 (local Spyro) and 0x80076F4C (another
+  actor). **Seen**
+- Crystal Glacier (32): 0x4F spawns 0x9D at 0x800782E4 (probably local Spyro), 0x80077D50 and
+  0x80078640 (other actors). **Seen**
+- Zephyr (34): 0xBF and 0xC0 spawn 0xC1, and 0xC7 spawns 0x14D along its facing. **Seen**
+- Scorch (41): 0x1DC spawns 0x1C5 at 0x8007B9C0 and 0x8007BF4C. Monkeys 0x1A8 throw a coconut
+  of their own type at 0x8007ADDC, aimed at the local Spyro plus a lead from its velocity
+  (+0xA0). With the monkey's +0x49 = 2 it goes to a linked actor instead. **Seen**
+- Shady Oasis (42): 0x14C spawns rock 0x182 at 0x8007B6B0. The rock stays in the hand for
+  about 30 ticks before it flies. **Seen**
+- Magma Cone (43): 0x13E spawns 0x13F at 0x8007D120. The spawn (0x80080908) aims it. **Seen**
+- Fracture Hills (44): 0x11 spawns 0x8 at 0x80072348 and 0x80072480. The target is at AI
+  +0x1C. **Seen** 0x11 is a bee tree, its trunk is 0x69 (index at tree AI +4) and 0x8 is a bee.
+  The trunk wakes it with Spyro within 0x1C00 (trunk AI +0xC, OctDistance) and 0x1000 in height
+  (+0x10). Tree state 2 gathers the swarm, 3 attacks and 4 calls it back. It only goes from 2 to 3
+  within 0xC00. Further out the bees come out and go home, also in single player. **Seen**
+  State 3 copies the local Spyro to AI +0x1C on every tick.
+- Fracture Hills (44): 0x60 is the plant that swallows Spyro (update 0x80072928). AI +0 is 1 in
+  the ones that attack (3, 7, 11 among others) and 0 in the rest. AI +4 points to a word shared
+  by the group with the moby whose turn it is to attack. States: 6 warns, 7 chases, 8 bites
+  (+0x49 = 2 once it has someone), 4 and 5 hold, 10 spits, 9 goes back, 11 and 12 die. States 8,
+  4, 5 and 10 write g_Spyro +0x20C, +0x21C, +0x22A and +0x24 without checking who is inside, so
+  a streamed copy hid, moved and hurt a partner anywhere in the level. **Seen**
+  `spyro_mp_plant.h` parks the copy in state | 0x40, which the update ignores. A flame does not
+  touch the plant in 4 and 5. It does from 10 on. **Seen**
+- Mystic Marsh (51): 0x1FC spawns 0x26F at 0x8007F110 and 0x8007F150. The spawn (0x80082A14)
+  aims it. State 4 is the attack and needs the drawn flag +0x4D. The burst spawns up to four
+  more 0x26F whose parent is the first. **Seen** with state 4 injected.
+- 0x80041438 links a moby into its collision bucket. The level spawn functions already do it,
+  and a second call makes an endless list that freezes the game. 0x80041538 relinks it
+  safely. **Seen**: the freeze, in Zephyr.
+- Overlay ids for `override_ovl`: Aquaria 10, Sunny Beach 11, Skelos 14, Crystal Glacier 16,
+  Zephyr 18, Scorch 20, Shady Oasis 21, Magma 22, Fracture 23, Mystic Marsh 27, Cloud
+  Temples 28. Id 15 is Autumn Plains (30). A wrong id disables the mod at boot. **Seen**
+- Death states (+0x48): 0xA3 2, 0xAF 7 and 8, 0x26 5 and 6, 0x4F 2, 0xBF 6, 0xC7 3, 0x1DC 6,
+  0x14C 3, 0x13E 2, 0x1FC 2. Zephyr's 0xC0 has 7 states, none of them checked as a death.
+- Shady Oasis 0x14C keeps the rock at AI +0x14. State 0x36 throws it only if the local Spyro is
+  within 0x1C00, in line of sight and with the camera facing it (0x8007B8FC). From the
+  disassembly, and **seen** waiting for 600 ticks with the camera elsewhere.
+  On release the ball goes 0x32, 0x3C, 0x46 in one tick, so 0x3C is never seen from outside.
+  State 0x33 waits for ever if AI +0x14 is 0, which a snapshot can cause. **Seen**
+
+## Portals, dialogs and drawing (December 25, 2026)
+
+Decomp assembly plus paired sandbox runs (NTSC-U). "Pair" means the state was compared on host and guest.
+
+- Portal records: pointer at 0x80066F00, count at 0x80066FA8, 0x44 bytes each. +0x18 centre (x, y, z), +0x40 draw
+  distance of the scenery in 1024 units (0 = no scenery), +0x42 destination level. A portal is this record plus a moby.
+- Return portal 0x1AA: state 0 waits for the talisman flag, 1 rises for 40 ticks, 2 is open. It writes the record's
+  +0x40 = 0x10 itself when the local Spyro is within 0x1C00 and moby +0x49 is 0. Streaming its state left an empty
+  frame. The mod keeps it local. Pair (Aquaria, talisman flag injected on the host): both copies played 0, 1, 2.
+- Homeworld portal 0x40A: AI +0 destination, state 0 open, 1 closed. A linked NPC opens it: AI +0x40 portal moby,
+  +0x4C record, +0x4E distance, +0x3C terrain animation, +4 = 1 once agreed. His script runs on one client or at load
+  (tick 0x80067008 < 8). Ocean Speedway and Metro Speedway keep the flag in payment entries 31 and 32, with price 0.
+  The mod sends the open records (message 'Q'). Pair: Summer Forest NPC 264 and Autumn Plains NPC 1 ran natively from
+  their "after talk" state. Winter Tundra portal 5 was injected open, also with a late join.
+- Yes/No menu: talk state 0x80016328. 0x8006713C = menu shown, 0x80066F08 = No selected, 0x80067134 = phase,
+  0x80066F78 = the NPC's moby. Yes calls 0x8003A568, which takes the gems and sets AI +2, then StartDialog again for
+  the reply. Refusing that call leaves a paid menu open. Reproduced in Glimmer (paid 1, menu 1), fixed in the same run.
+- Mouth: 0x8006A138 object, 0x8006A15C state (1 and 2 bite, 3 carries, 4 spits). While carried, the Glimmer rock
+  (0x23D) stays at its old position with draw distance (moby +0x4C) 0. Flight restores it to 0x50. Pair: the guest drew
+  the flight.
+- Game state 7, portal flight, by substep 0x800698F0: 0 leaves, 1 to 3 load, 4 arrives. Native entry is 0x80019928
+  with a0 = portal index.
+- 0x80067E18 counts idle title ticks. At 900 the demo starts (seen with a build that does not reset it).
+- DrawSpyro skips a Spyro more than 0x4000 away on any axis.

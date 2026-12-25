@@ -26,7 +26,7 @@ typedef struct {
     char       cause[32];
 } req_t;
 
-#define REBIND_QUEUE_CAP 16
+#define REBIND_QUEUE_CAP 128   /* RESET ALL restores every action at once */
 
 static void*         s_mx;                 /* openpete_mutex_once slot */
 static req_t         s_q[REBIND_QUEUE_CAP];

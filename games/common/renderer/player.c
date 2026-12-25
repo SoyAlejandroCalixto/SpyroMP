@@ -30,6 +30,7 @@
 #include "openpete_fiber.h"          /* openpete_frame, openpete_speculative */
 #include "openpete.h"                /* openpete_runahead_get */
 #include "openpete_profile.h"
+#include "openpete_mods.h"           /* openpete_mods_player_draw_far */
 #include "game_layout.h"
 #include "renderer/orchestrator.h"
 #include "renderer/interp_regions_gen.h"
@@ -1267,6 +1268,26 @@ static const hook_bracket_desc k_player_bracket = {
     .st = &s_player_hb,
 };
 
+/** @brief Whether a call the game culled for its distance is drawn by the walk anyway.
+ *
+ * A mod asks for it around its own calls (openpete_mod_api::player_draw_far).
+ * The model must be in front of the camera; the delta is taken at full width,
+ * since the game's own view transform wraps past 0x7FFF units.
+ * @param cpu Reads the pose and the camera.
+ * @return 1 when the call is to be drawn, else 0. */
+static int player_far_call(CPUState* cpu) {
+    if (!openpete_mods_player_draw_far || !player_game.part_record) return 0;
+    const uint32_t rec = PL.base + PL.pos_off, cam = game_layout.cam.base;
+    const double d[3] = {
+        (double)(int32_t)cpu->read_word(cam + 0x2Cu) - (double)(int32_t)cpu->read_word(rec + 4u),
+        (double)(int32_t)cpu->read_word(cam + 0x30u) - (double)(int32_t)cpu->read_word(rec + 8u),
+        (double)(int32_t)cpu->read_word(rec) - (double)(int32_t)cpu->read_word(cam + 0x28u),
+    };
+    double z = 0.0;
+    for (int k = 0; k < 3; k++) z += (double)(int16_t)cpu->read_half(cam + 2u * (uint32_t)(6 + k)) * d[k];
+    return z / 4096.0 > 0x400;
+}
+
 /** @brief The avatar draw hook: runs the game's draw once, records it, feeds the walk.
  *
  * Runs the draw inside the hook bracket, appends the call's model record when
@@ -1290,19 +1311,21 @@ static int on_player_draw(CPUState* cpu, uint32_t addr) {
     /* One record per call: the state bytes and scratch rows this call rendered
      * from. Its index is the tag slot of the triangles the walk emits. */
     int slot = 0;
-    if (endp > startp) slot = player_records_model_append(cpu, startp, endp);
+    const int far_call = feed && endp <= startp && player_far_call(cpu);
+    const int drawn = endp > startp || far_call;
+    if (drawn) slot = player_records_model_append(cpu, startp, endp);
     player_native_set_player_slot(slot);
     player_native_set_flat_key(openpete_frame << 1);
 
     int is_player = player_game.call_is_player ? player_game.call_is_player(cpu) : 1;
     /* The avatar's ordering-table slot and table, for the 2D layer's
      * under-player order. */
-    if (is_player && player_game.ot_slot) ui_sprite_player_link_note(player_game.ot_slot(cpu));
+    if (is_player && !far_call && player_game.ot_slot) ui_sprite_player_link_note(player_game.ot_slot(cpu));
     /* The mirrored copy is a call of its own with its own record and tag slot:
      * latch it for the walk before anything reads the pose. */
     player_native_set_mirror(player_game.call_is_mirror
                              ? player_game.call_is_mirror(cpu) : 0);
-    if (feed && (is_player || s_mirror_pass) && endp > startp && render_path_enabled(RP_SPYRO)) {
+    if (feed && (is_player || s_mirror_pass) && drawn && render_path_enabled(RP_SPYRO)) {
         player_feed_walk(cpu);
         /* Sub-tick spine: snapshot the part-record block and the projected SXY
          * (the cull verdict), both live now, so the intermediates can
@@ -1310,7 +1333,7 @@ static int on_player_draw(CPUState* cpu, uint32_t addr) {
          * gamestate the block is still staged: a provider reads the words
          * around the records out of the same span (a per-part origin the
          * draw's later passes keep). */
-        if (is_player && spyro_native_canon_capture_open()) {
+        if (is_player && !far_call && spyro_native_canon_capture_open()) {
             spyro_native_canon_capture_range(cpu, PL.part_off, PL.part_block_len);
             spyro_native_canon_capture_sxy(cpu);
             spyro_native_canon_capture_camera(cpu, SPYRO_PROD_SPYRO);

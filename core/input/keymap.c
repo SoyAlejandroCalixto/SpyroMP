@@ -400,7 +400,8 @@ static int km_parse_pad(const char* pad_name, int pad_device, km_source_t* src,
  * "none" (any case) binds nothing. "pad:" is player 1 unqualified (device
  * 0); "pad1:".."pad4:" set device to the player number. A pad name is tried
  * as a button, then as an axis; a leading '-' inverts an axis and is an
- * error on a button. "mouse:" sources are refused in the pad domains; a
+ * error on a button. The player-1 pad domain takes "mouse:" buttons on its
+ * buttons only and the other pad domains take no "mouse:" source; a
  * mouse axis binds only an action flagged KM_DELTA and never a mod
  * binding; a wheel pulse binds neither a mod binding nor an axis or
  * KM_LEVEL action. Any other name is a keyboard scancode. Every refusal is
@@ -441,19 +442,18 @@ static int km_parse_token(const char* tok, km_source_t* src, const char* where,
     if (pad_device >= 0)
         return km_parse_pad(pad_name, pad_device, src, where, domain, action);
 
-    /* "mouse:" sources. Accepted in the host and mod.<id> domains only: the
-     * player-1 pad domain is pushed to PsyCross as gamepad codes and the
-     * padN reader has no mouse member, so a mouse source there could never
-     * be read. */
+    /* "mouse:" sources. In the player-1 pad domain only a mouse button on a
+     * PSX button: the host merges it into the decoded pad
+     * (openpete_keymap_mouse_down). The padN reader has no mouse member, so a
+     * mouse source there could never be read. */
     if (strncmp(buf, "mouse:", 6) == 0) {
         const char* name = buf + 6;
         int invert = 0;
         if (*name == '-') { invert = 1; name++; }
-        if (km_streq_ci(domain, "pad")  || km_streq_ci(domain, "pad2") ||
+        if (km_streq_ci(domain, "pad2") ||
             km_streq_ci(domain, "pad3") || km_streq_ci(domain, "pad4")) {
-            KM_PARSE_ERR("%s: %s.%s: mouse sources bind host and mod "
-                        "actions only; the pad domains reach the game as "
-                        "gamepad codes", where, domain, action);
+            KM_PARSE_ERR("%s: %s.%s: mouse sources do not bind players 2 to 4",
+                         where, domain, action);
             return -1;
         }
         const struct { const char* name; unsigned char kind; short code; }* m = NULL;
@@ -473,6 +473,13 @@ static int km_parse_token(const char* tok, km_source_t* src, const char* where,
         const unsigned flags = idx >= 0 ? g_actions[idx].flags : 0u;
         const int akind = idx >= 0 ? (int)g_actions[idx].kind : KM_DIGITAL;
 
+        if (km_streq_ci(domain, "pad") &&
+            (m->kind != KM_SRC_MOUSEBTN || KM_MOUSE_IS_PULSE(m->code) || idx < 0 ||
+             openpete_keymap_pad_shape((openpete_action_t)idx) != KM_PADSHAPE_KEY_AND_PAD)) {
+            KM_PARSE_ERR("%s: %s.%s: only a mouse button binds here, and only "
+                         "to a controller button", where, domain, action);
+            return -1;
+        }
         if (m->kind == KM_SRC_MOUSEAXIS) {
             /* A displacement, not a level: legal only where a consumer reads
              * openpete_key_delta, or it would bind and do nothing. */
@@ -926,7 +933,8 @@ static int km_ctx_overlap(int a, int b) {
 
 /** @brief Test whether two actions sharing an input is a known, deliberate overlap.
  *
- * Three pairs are deliberate: OPK_FREECAM with OPK_PAD_L3 (Spyro 1 never
+ * The online room actions share any input. Four pairs are deliberate:
+ * OPK_MENU with OPK_PAD_START (see the reason below), OPK_FREECAM with OPK_PAD_L3 (Spyro 1 never
  * reads L3), OPK_MENU with OPK_MENU_CLOSE (the host loop ignores the
  * release of a menu_close source held from before the menu opened), and
  * OPK_MENU_RIGHT with OPK_MENU_SELECT (a menu row is either a value row or
@@ -937,12 +945,17 @@ static int km_ctx_overlap(int a, int b) {
  * prints them with the reason.
  * @param a First action index (OPK_*).
  * @param b Second action index, in either order.
+ * @param s The shared input.
  * @param why Receives the reason when the overlap is deliberate.
  * @return 1 when deliberate, 0 otherwise. */
-static int km_overlap_is_intentional(int a, int b, const char** why) {
+static int km_overlap_is_intentional(int a, int b, const km_source_t* s, const char** why) {
     int lo = a < b ? a : b, hi = a < b ? b : a;
-    if (lo == OPK_ROOM_PLAYERS && hi == OPK_PAD_SELECT) {
-        *why = "the multiplayer player list shares Select during room play";
+    if (lo == OPK_ROOM_CHAT || hi == OPK_ROOM_CHAT || lo == OPK_ROOM_PLAYERS || hi == OPK_ROOM_PLAYERS) {
+        *why = "the online room actions may share any input";
+        return 1;
+    }
+    if (lo == OPK_MENU && hi == OPK_PAD_START && s->kind == KM_SRC_KEY) {
+        *why = "with the online mod the menu key only closes the menu";
         return 1;
     }
     if (lo == OPK_FREECAM && hi == OPK_PAD_L3) {
@@ -1115,8 +1128,7 @@ static km_mod_bind_t* km_modbind_add(const char* mod_id, const char* name) {
 }
 
 /* Whether any host or mod binding carries mouse:left. Read on the pump
- * thread by the double-click fullscreen gate, so two presses of a
- * mouse:left-bound action cannot also flip the window. */
+ * thread. */
 static _Atomic int g_left_bound;
 
 /** @brief Rescan the host and enabled mod bindings for mouse:left and publish the result.
@@ -1149,7 +1161,7 @@ int openpete_keymap_mouse_left_bound(void) {
  * @param why receives the reason when deliberate.
  * @return 1 when any source is shared, 0 otherwise. */
 static int km_pair_shares(int i, int j, int* intentional, const char** why) {
-    int shared = 0, held = 0, nav = 0;
+    int shared = 0, held = 0, nav = 0, meant = 0;
     for (int x = 0; x < g_bind[i].n; x++)
         for (int y = 0; y < g_bind[j].n; y++) {
             if (!km_src_same(&g_bind[i].src[x], &g_bind[j].src[y])) continue;
@@ -1157,11 +1169,11 @@ static int km_pair_shares(int i, int j, int* intentional, const char** why) {
             const int h = km_hold_overlap(i, &g_bind[i].src[x], j, &g_bind[j].src[y]);
             held += h != KM_HOLD_NONE;
             nav += h == KM_HOLD_OVERLAY_NAV;
+            if (h == KM_HOLD_NONE) meant += km_overlap_is_intentional(i, j, &g_bind[i].src[x], why);
         }
     if (!shared) return 0;
-    *intentional = km_overlap_is_intentional(i, j, why);
-    if (!*intentional && held == shared) {
-        *intentional = 1;
+    *intentional = held + meant == shared;
+    if (*intentional && held) {
         *why = nav ? KM_HOLD_NAV_WHY : KM_HOLD_OVERLAP_WHY;
     }
     return 1;
@@ -1721,6 +1733,23 @@ int openpete_keymap_source_down(const km_source_t* s) {
     return km_src_down(&KM_RESOLVE_LIVE, s);
 }
 
+int openpete_keymap_mouse_down(openpete_action_t a) {
+    if (openpete_keymap_capture_neutral()) return 0;
+    km_source_t src[KM_MAX_SOURCES];
+    const int n = openpete_keymap_sources(a, src, KM_MAX_SOURCES);
+    for (int i = 0; i < n; i++)
+        if (src[i].kind == KM_SRC_MOUSEBTN && km_src_down(&KM_RESOLVE_LIVE, &src[i])) return 1;
+    return 0;
+}
+
+int openpete_keymap_menu_pad_down(int button) {
+    if (openpete_keymap_capture_neutral()) return 0;
+    km_resolve_t c = KM_RESOLVE_LIVE;
+    c.pad_exempt = 1;
+    const km_source_t s = { .kind = KM_SRC_PADBTN, .code = (short)button };
+    return km_src_down(&c, &s);
+}
+
 int openpete_keymap_key_binds(openpete_action_t a, int scancode) {
     if ((unsigned)a >= OPK_ACTION_COUNT) return 0;
     int hit = 0;
@@ -2217,7 +2246,7 @@ static int km_conflicts_ex(int a, const km_source_t* src, int* out, int* out_slo
     for (int b = 0; b < OPK_PAD2_CROSS; b++) {
         if (b == a || !km_ctx_overlap(g_actions[a].ctx, g_actions[b].ctx)) continue;
         const char* why = NULL;
-        if (km_overlap_is_intentional(a, b, &why)) continue;
+        if (km_overlap_is_intentional(a, b, src, &why)) continue;
         for (int j = 0; j < g_bind[b].n; j++) {
             const km_source_t* bs = &g_bind[b].src[j];
             if (!km_src_same(bs, src)) continue;
@@ -2377,14 +2406,14 @@ static int km_admit_token(int a, const km_source_t* s, char* why, size_t cap) {
 static int km_admit_shape(int a, const km_source_t* src, int n, char* why, size_t cap) {
     int keys = 0, pads = 0;
     for (int i = 0; i < n; i++) {
-        keys += src[i].kind == KM_SRC_KEY;
+        keys += src[i].kind == KM_SRC_KEY || src[i].kind == KM_SRC_MOUSEBTN;
         pads += src[i].kind == KM_SRC_PADBTN || src[i].kind == KM_SRC_PADAXIS;
     }
     const char* id = g_actions[a].id;
     switch (openpete_keymap_pad_shape((openpete_action_t)a)) {
     case KM_PADSHAPE_KEY_AND_PAD:
         if (keys <= 1 && pads <= 1) return 1;
-        snprintf(why, cap, "pad.%s takes one key and one controller input", id);
+        snprintf(why, cap, "pad.%s takes one key or mouse button and one controller input", id);
         return 0;
     case KM_PADSHAPE_KEY_ONLY:
         if (!pads && keys <= 1) return 1;
@@ -2493,6 +2522,8 @@ static int km_refuse(openpete_keymap_edit_t* e, const char* why) {
     return -1;
 }
 
+static _Atomic int        s_cap_any;   /* the capture takes Escape and a click anywhere instead of cancelling on them; 2: it leaves the menu its key */
+
 /** @brief Write a captured source into an action, swapping it away from every action it conflicts with.
  *
  * A replace puts the candidate in the slot (keeping the slot's hold flag)
@@ -2540,6 +2571,7 @@ static int km_commit(int a, int slot, km_source_t cand, openpete_keymap_edit_t* 
     int nd = 1;
     for (int i = 0; i < nb; i++) {
         const int b = bs[i];
+        if (s_cap_any == 2 && b == OPK_MENU) continue;
         const km_source_t* old = &g_bind[b].src[bslot[i]];
         if (g_actions[a].domain == KM_DOM_HOST && !cand.hold &&
             km_src_is_pad_button(&cand) && g_actions[b].domain != KM_DOM_HOST)
@@ -2553,7 +2585,9 @@ static int km_commit(int a, int slot, km_source_t cand, openpete_keymap_edit_t* 
         db->n = g_bind[b].n;
         openpete_keymap_source_token(old, e->changed[nd].old_tok, sizeof e->changed[nd].old_tok);
         int placed = 0;
-        if (have_displaced) {
+        /* The Controls page shows no host action, so none gets a key there
+         * without the player knowing: it only loses the one taken. */
+        if (have_displaced && !(s_cap_any && b != OPK_MENU && g_actions[b].domain == KM_DOM_HOST)) {
             km_draft_t trial = *db;
             trial.src[bslot[i]] = displaced;
             char bwhy[192];
@@ -2719,12 +2753,17 @@ static void km_cap_baseline(void) {
 /** @brief End the capture: latch every held input, go idle, store the result and publish. */
 static void km_cap_end(const openpete_keymap_edit_t* e) {
     km_latch_held();
+    s_cap_any = 0;
     s_cap_state = KM_CAP_IDLE;
     s_cap_tail = 1;
     s_cap_result = *e;
     s_cap_result_ready = 1;
     km_cap_publish();
 }
+
+void openpete_keymap_capture_any(int share_menu) { s_cap_any = share_menu ? 2 : 1; }
+
+int openpete_keymap_capture_is_any(void) { return s_cap_any != 0; }
 
 int openpete_keymap_capture_begin(openpete_action_t a, int slot, int hold,
                                   openpete_keymap_edit_t* refused) {
@@ -2808,7 +2847,7 @@ static void km_cap_commit(void) {
         const int pad = cand.kind == KM_SRC_PADBTN || cand.kind == KM_SRC_PADAXIS;
         for (int i = 0; i < g_bind[s_cap_action].n; i++) {
             const int k = g_bind[s_cap_action].src[i].kind;
-            if (pad ? (k == KM_SRC_PADBTN || k == KM_SRC_PADAXIS) : k == cand.kind) { slot = i; break; }
+            if (pad ? (k == KM_SRC_PADBTN || k == KM_SRC_PADAXIS) : (k == KM_SRC_KEY || k == KM_SRC_MOUSEBTN)) { slot = i; break; }
         }
     }
     (void)km_commit(s_cap_action, slot, cand, &e);
@@ -2829,7 +2868,7 @@ static void km_cap_take(int kind, int code, int invert, int immediate) {
  *
  * @return 1 when a candidate was taken, 0 otherwise. */
 static int km_cap_scan_buttons(void) {
-    const int esc = km_escape_code();
+    const int esc = s_cap_any ? -1 : km_escape_code();
     for (int c = 0; c < KM_SCAN_KEYS; c++)
         if (c != esc && km_raw_held(KM_SRC_KEY, c) && !km_consumed(KM_SRC_KEY, c)) {
             km_cap_take(KM_SRC_KEY, c, 0, 0);
@@ -2864,10 +2903,11 @@ static int km_cap_scan_buttons(void) {
 static int km_cap_scan_mouse(void) {
     for (int c = KM_MOUSE_LEFT; c <= KM_MOUSE_X2; c++) {
         if (!km_raw_held(KM_SRC_MOUSEBTN, c) || km_consumed(KM_SRC_MOUSEBTN, c)) continue;
-        if (km_cap_pointer_inside()) km_cap_take(KM_SRC_MOUSEBTN, c, 0, 0);
+        if (s_cap_any || km_cap_pointer_inside()) km_cap_take(KM_SRC_MOUSEBTN, c, 0, 0);
         else openpete_keymap_capture_cancel("click outside the prompt");
         return 1;
     }
+    if (s_cap_any) return 0;   /* a button needs a level, which the wheel and motion lack */
     const long long wheel = s_in.mouse_wheel_total ? s_in.mouse_wheel_total() : 0;
     const long long notches = km_floordiv_unit(wheel) - km_floordiv_unit(s_cap_wheel0);
     if (notches != 0) {
@@ -2893,7 +2933,7 @@ static void km_cap_watch(void) {
     for (int c = KM_MOUSE_LEFT; c <= KM_MOUSE_X2; c++) {
         if (s_cap_cand.kind == KM_SRC_MOUSEBTN && s_cap_cand.code == c) continue;
         if (km_raw_held(KM_SRC_MOUSEBTN, c) && !km_consumed(KM_SRC_MOUSEBTN, c) &&
-            !km_cap_pointer_inside()) {
+            !s_cap_any && !km_cap_pointer_inside()) {
             openpete_keymap_capture_cancel("click outside the prompt");
             return;
         }
@@ -2904,10 +2944,10 @@ static void km_cap_watch(void) {
 /** @brief Advance the capture by one poll: the Escape latch, the timeout, then the state's own step. */
 static void km_capture_step(void) {
     if (s_cap_state != KM_CAP_IDLE) {
-        /* Escape is never a candidate: the event handler posts the cancel,
+        /* Escape is no candidate unless the capture binds it: the event handler posts the cancel,
          * and the key reads consumed here so a poll that runs before that
          * cancel is drained does not fire Escape's binding. */
-        const int esc = km_escape_code();
+        const int esc = s_cap_any ? -1 : km_escape_code();
         if (esc >= 0 && km_raw_held(KM_SRC_KEY, esc))
             openpete_keymap_consume_input(KM_SRC_KEY, esc);
         const unsigned long long now = s_in.now_ms ? s_in.now_ms() : 0;

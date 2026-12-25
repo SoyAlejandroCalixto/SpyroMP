@@ -129,6 +129,7 @@ static void pause_at_vbl_drive(bool paused, bool step_one)
  * the keymap's press edges do not carry. Reset per run by
  * host_hotkey_latch_init. */
 static struct {
+    bool menu_close_start;  /* Start took part in the current menu_close press: it closes from any page */
     bool prev_menu_close;   /* menu_close was down at the previous poll; the menu closes on RELEASE */
     bool menu_close_stale;  /* menu_close held from before the menu opened */
     int  prev_mouse_owner;  /* the pointer's owner at the previous poll */
@@ -276,7 +277,10 @@ static void menu_toggle_poll(void)
 {
     /* A page a mod asked for (the title screen's Room Setup / Settings). */
     if (openpete_menu_take_page_request()) openpete_devui_close();
-    if (openpete_key_pressed(OPK_MENU)) {
+    /* With the online mod the page is reached from the title screen only
+     * (menu_open): the key still closes it, but no longer opens it. */
+    if (openpete_key_pressed(OPK_MENU) &&
+        (openpete_menu_is_open() || !openpete_mods_is_enabled("spyro-mp"))) {
         openpete_menu_toggle();
         if (openpete_menu_is_open()) openpete_devui_close();
     }
@@ -311,14 +315,20 @@ static void menu_open_input(void)
     const int mouse_owner = openpete_host_mouse_owned();
     const bool owner_changed = mouse_owner != s_hotkey_latch.prev_mouse_owner;
     s_hotkey_latch.prev_mouse_owner = mouse_owner;
+    if (close_k) {
+        if (!s_hotkey_latch.prev_menu_close) s_hotkey_latch.menu_close_start = false;
+        if (openpete_keymap_menu_pad_down(SDL_GAMEPAD_BUTTON_START)) s_hotkey_latch.menu_close_start = true;
+    }
     if (menu_close_released(close_k, s_hotkey_latch.prev_menu_close, owner_changed,
                             &s_hotkey_latch.menu_close_stale)) {
         /* Close on the RELEASE edge of Start/Circle. The game pad
          * is held neutral only while the menu is open, so closing
          * on the press would let the still-held button bleed into
          * the game next frame (Start -> the game's pause menu); by
-         * release it's already up. */
-        openpete_menu_toggle();   /* closes it */
+         * release it's already up. Start closes from any page. Anything
+         * else goes back one page, and closes from a first page. */
+        if (s_hotkey_latch.menu_close_start) openpete_menu_toggle();
+        else openpete_menu_back();
     } else {
         if (openpete_key_pressed(OPK_MENU_UP))    openpete_menu_nav(-1);
         if (openpete_key_pressed(OPK_MENU_DOWN))  openpete_menu_nav(+1);
@@ -416,8 +426,7 @@ void host_hotkeys_toggles(bool split)
                             on ? "EXTENDED" : "ORIGINAL");
     }
 
-    /* Alt+Enter (either Alt), the `fullscreen` binding, or a window
-     * double-click toggles the native window between windowed and
+    /* Alt+Enter (either Alt) or the `fullscreen` binding toggles the native window between windowed and
      * borderless fullscreen. Moved here from PsyCross, which only ever
      * drove its now-hidden GL window; openpete_native_toggle_fullscreen
      * is a no-op in headless / PsyCross-only runs. The PsyCross

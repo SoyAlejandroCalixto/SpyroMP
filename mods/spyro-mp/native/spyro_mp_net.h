@@ -23,6 +23,7 @@ extern "C" {
 #define SPYRO_MP_BLOCK       0x40   /* bytes of Spyro state copied from RAM */
 #define SPYRO_MP_SHADOW      0x14   /* bytes of Spyro's shadow state */
 #define SPYRO_MP_SPARX       0x58   /* Sparx's moby (all zero: no Sparx) */
+#define SPYRO_MP_ITEM        0x4C   /* moby +0x0C..+0x57 of what Spyro carries or has spat */
 #define SPYRO_MP_FLAME       0x44   /* flame state: 0x8006AA1C +0..+0x2F, +0xB0..+0xC3 */
 #define SPYRO_MP_NAME_LEN    16
 #define SPYRO_MP_CHAT_CAP    801
@@ -43,6 +44,9 @@ typedef struct SpyroMpSnapshot {
     uint32_t frame;
     uint32_t attack_id;
     uint8_t attack, in_water, can_hit, interactions, effect, cheats;
+    uint8_t item[SPYRO_MP_ITEM];     /* its type is 0 when there is none */
+    uint16_t item_index;             /* its place in the moby array */
+    uint8_t visible;                 /* Spyro stands in the level: others draw him in any game state. 2: there, but hidden */
 } SpyroMpSnapshot;
 
 typedef struct SpyroMpChatLine {
@@ -79,7 +83,9 @@ int spyro_mp_net_chat_send(const char* line);
 int spyro_mp_take_command(char* out);
 void spyro_mp_feedback(const char* text);
 extern double spyro_mp_speed;
-enum { MP_SPEED = 1, MP_TELEPORT = 2, MP_FLIGHT = 4, MP_COMPLETE = 8, MP_ABILITIES = 16 };
+enum { MP_SPEED = 1, MP_TELEPORT = 2, MP_FLIGHT = 4, MP_COMPLETE = 8, MP_ABILITIES = 16, MP_FREECAM = 32 };
+extern int spyro_mp_freecam;         /* /fc toggle, local player */
+void spyro_mp_freecam_set(int on);
 extern int spyro_mp_free_flight;     /* /ff toggle, local player */
 int spyro_mp_flight_active(void);    /* toggle on, allowed by the host and in gameplay */
 uint32_t spyro_mp_flight_block(void);/* PSX pad bits the flight controls take from the game */
@@ -115,6 +121,10 @@ int spyro_mp_net_my_slot(void);
 double spyro_mp_net_now(void);
 /* One-line status for the debug server / menu. */
 void spyro_mp_net_status(char* out, int cap);
+/* The same for the player, in plain words. */
+void spyro_mp_net_summary(char* out, int cap);
+/* The next message for the on-screen toasts. Returns 0 when there is none. */
+int spyro_mp_net_notice(char* out, int cap);
 
 #ifdef __cplusplus
 }

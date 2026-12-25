@@ -33,6 +33,7 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <ctype.h>
 #include <string.h>
 
 /* --- rows ---------------------------------------------------------------- */
@@ -67,24 +68,24 @@ static const char* const ROW_LABEL[ROW_COUNT] = {
  * surface dump reads it through openpete_menu_surface_row. */
 static const struct { const char* id; const char* knob; const char* hint; int persist; }
 ROW_SURFACE[ROW_FREECAM + 1] = {
-    [ROW_DISPLAY] = { "menu.display",    "fullscreen",       "WINDOW OR FULLSCREEN",                    1 },
-    [ROW_ASPECT]  = { "menu.aspect",     "aspect",           "WIDTH TO HEIGHT OF THE PICTURE",          1 },
-    [ROW_FPS]     = { "menu.fps",        "render_fps",       "PICTURES DRAWN PER SECOND",               1 },
-    [ROW_FOV]     = { "menu.fov",        "fov",              "HOW WIDE THE CAMERA SEES",                1 },
-    [ROW_SHOWFPS] = { "menu.showfps",    "perf_stats",       "FPS READOUT IN THE CORNER",               1 },
-    [ROW_VSYNC]   = { "menu.vsync",      "vsync",            "WAIT FOR THE DISPLAY REFRESH",            1 },
-    [ROW_SSAA]    = { "menu.ssaa",       "ssaa",             "RENDER AT A HIGHER RESOLUTION",           1 },
-    [ROW_WOBBLE]  = { "menu.wobble",     "vertex_precision", "SNAP CORNERS TO THE PSX PIXEL GRID",      1 },
-    [ROW_PIXEL]   = { "menu.pixelation", "raster_quantize",  "DRAW THE SCENE ON THE PSX PIXEL GRID",    1 },
-    [ROW_TEXMAP]  = { "menu.texmap",     "texture_mapping",  "AFFINE TEXTURES AS ON THE PSX",           1 },
-    [ROW_DITHER]  = { "menu.dither",     "dither",           "PSX 15 BIT COLOUR AND DITHER",            1 },
-    [ROW_LOD]     = { "menu.lod",        "lod",              "ORIGINAL OR FULL DETAIL AT ANY DISTANCE", 1 },
-    [ROW_FOG]     = { "menu.fog",        "fog",              "DISTANCE FOG",                            1 },
-    [ROW_VISUAL]  = { "menu.visual",     NULL,               "PICTURE AND PSX LOOK",                    0 },
-    [ROW_PREFS]   = { "menu.prefs",      NULL,               "FPS LIMIT, FPS READOUT, FOV",             0 },
-    [ROW_CONTROLS] = { "menu.controls",  NULL,               "CHANGE KEYS AND BUTTONS",                 0 },
-    [ROW_ADVANCED] = { "menu.advanced",  NULL,               "SAVE STATES, FREE CAMERA",     0 },
-    [ROW_QUIT]    = { "menu.quit",       NULL,               "QUIT THE GAME",                           0 },
+    [ROW_DISPLAY] = { "menu.display",    "fullscreen",       "Play in a window or in fullscreen.",                    1 },
+    [ROW_ASPECT]  = { "menu.aspect",     "aspect",           "The shape of the picture. Auto follows your window or screen.",          1 },
+    [ROW_FPS]     = { "menu.fps",        "render_fps",       "How many pictures are drawn each second. Higher is smoother but asks more of your graphics card.",               1 },
+    [ROW_FOV]     = { "menu.fov",        "fov",              "How wide the camera sees. Default keeps the view of the original game.",                1 },
+    [ROW_SHOWFPS] = { "menu.showfps",    "perf_stats",       "Show the frames per second in a corner of the screen.",               1 },
+    [ROW_VSYNC]   = { "menu.vsync",      "vsync",            "Wait for the screen before showing each picture. Removes tearing and may add a little delay.",            1 },
+    [ROW_SSAA]    = { "menu.ssaa",       "ssaa",             "Draw at a higher resolution and scale it down. Smoother edges, at a high cost for your graphics card.",           1 },
+    [ROW_WOBBLE]  = { "menu.wobble",     "vertex_precision", "Make shapes tremble as they move, like on the original PlayStation.",      1 },
+    [ROW_PIXEL]   = { "menu.pixelation", "raster_quantize",  "Draw the game with big pixels, like on the original PlayStation.",    1 },
+    [ROW_TEXMAP]  = { "menu.texmap",     "texture_mapping",  "Choose between corrected textures and the warped textures of the original PlayStation.",           1 },
+    [ROW_DITHER]  = { "menu.dither",     "dither",           "Use the reduced colours and dot pattern of the original PlayStation.",            1 },
+    [ROW_LOD]     = { "menu.lod",        "lod",              "Keep full detail at any distance, or simplify what is far away like the original game.", 1 },
+    [ROW_FOG]     = { "menu.fog",        "fog",              "Fade distant scenery like the original game.",                            1 },
+    [ROW_VISUAL]  = { "menu.visual",     NULL,               "Screen, picture quality and the original PlayStation look.",                    0 },
+    [ROW_PREFS]   = { "menu.prefs",      NULL,               "Frame rate and camera view.",             0 },
+    [ROW_CONTROLS] = { "menu.controls",  NULL,               "Choose the key and the controller button of each action.",                 0 },
+    [ROW_ADVANCED] = { "menu.advanced",  NULL,               "Extra commands for your room, abilities and testing tools.",     0 },
+    [ROW_QUIT]    = { "menu.quit",       NULL,               "Close the game and go back to your desktop.",                           0 },
     [ROW_COUNT]   = { NULL,              NULL,               NULL,                                      0 },
     [ROW_MODSEL]  = { "menu.modsel",     NULL,               "CHOOSE A MOD",                            0 },
     [ROW_MODEN]   = { "menu.moden",      NULL,               "TURN THE MOD ON OR OFF",                  0 },
@@ -162,14 +163,14 @@ static const int   s_pix_vals[]   = { 0, 1, 2, 4, 8, 16 };
 static const char* s_pix_labels[] = { "OFF", "1X", "2X", "4X", "8X", "16X" };
 #define N_PIX ((int)(sizeof(s_pix_vals) / sizeof(s_pix_vals[0])))
 
-/* FPS ladder, built from the monitor refresh at init. The final entry is an
+/* FPS ladder: fixed entries, whatever the monitor refresh. The final entry is an
  * UNLIMITED sentinel: a render-fps so high the wall-clock pacer never sleeps on
  * the render deadline, so presenting is GPU-bound (uncapped). It's a normal
  * render-fps value to the pacer - the sim still ticks at its fixed ~29.913 Hz;
  * only presentation is uncapped (subject to vsync). Displayed as "UNLIMITED". */
 #define FPS_UNLIMITED 1000000
-static int s_fps_vals[16];
-static int s_fps_count = 0;
+static const int s_fps_vals[] = { 30, 60, 90, 120, 144, 240, FPS_UNLIMITED };
+#define N_FPS ((int)(sizeof(s_fps_vals) / sizeof(s_fps_vals[0])))
 
 /* --- live selection ------------------------------------------------------ */
 static int s_open       = 0;
@@ -240,29 +241,6 @@ static int pixel_idx_from_live(void) {
     return nearest_idx(s_pix_vals, N_PIX, openpete_native_get_raster_quantize());
 }
 
-/** @brief Fill the FPS row's ladder from the monitor refresh rate.
- *
- * The ladder is 30, 60, then every multiple of 60 below the refresh, then the
- * refresh itself when it is above 60 and not already the last entry, then the
- * FPS_UNLIMITED sentinel. A refresh below 60 is treated as 60. Entries stop at
- * the capacity of s_fps_vals, so the sentinel is dropped when the array is
- * full. Sets s_fps_count.
- * @param refresh The monitor refresh in Hz. */
-static void build_fps_list(int refresh) {
-    const int cap = (int)(sizeof(s_fps_vals) / sizeof(s_fps_vals[0]));
-    if (refresh < 60) refresh = 60;   /* sane floor / unknown */
-    int n = 0;
-    s_fps_vals[n++] = 30;
-    s_fps_vals[n++] = 60;
-    for (int m = 120; m < refresh && n < cap; m += 60)
-        s_fps_vals[n++] = m;
-    if (refresh > 60 && n < cap && s_fps_vals[n - 1] != refresh)
-        s_fps_vals[n++] = refresh;
-    if (n < cap)
-        s_fps_vals[n++] = FPS_UNLIMITED;   /* uncapped presenting, after refresh */
-    s_fps_count = n;
-}
-
 /* Mod menu rows: MOD cycles the loaded-mod selection;
  * MOD ENABLED shows + live-toggles the selected mod (applied at the
  * next tick boundary by the loader). Data comes straight from the
@@ -295,7 +273,7 @@ static int fog_idx_from_live(void) {
 static const char* value_str(int row, char* buf, int buflen) {
     switch (row) {
     /* DISPLAY reads the LIVE window state each frame (no shadow index) - like
-     * MOD ENABLED - so Alt+Enter / a double-click can never leave it stale. */
+     * MOD ENABLED - so Alt+Enter can never leave it stale. */
     case ROW_DISPLAY:
         return openpete_native_fullscreen_active() ? "FULLSCREEN" : "WINDOWED";
     case ROW_ASPECT: return s_aspect[s_aspect_idx].label;
@@ -310,7 +288,7 @@ static const char* value_str(int row, char* buf, int buflen) {
         return buf;
     }
     case ROW_FPS: {
-        int v = (s_fps_idx < s_fps_count) ? s_fps_vals[s_fps_idx] : 0;
+        int v = (s_fps_idx < N_FPS) ? s_fps_vals[s_fps_idx] : 0;
         if (v >= FPS_UNLIMITED) return "UNLIMITED";
         /* tiny itoa (no snprintf dependency needed, but it's available) */
         snprintf(buf, (size_t)buflen, "%d", v);
@@ -382,6 +360,8 @@ static int s_page;   /* MENU_PAGE_*; the sub-pages are defined further down */
  * sections, VISUAL and PREFERENCES list the value rows. Each table maps a
  * page's visible index to its ROW_* row; -1 is the page's BACK row. */
 static const int SET_MAIN[] = { ROW_VISUAL, ROW_PREFS, ROW_CONTROLS, ROW_ADVANCED, ROW_QUIT };
+/* With the online mod, CHEATS is a section of Room Setup instead. */
+static const int SET_MAIN_MOD[] = { ROW_VISUAL, ROW_PREFS, ROW_CONTROLS, ROW_QUIT };
 static const int SET_VIS[]  = { ROW_DISPLAY, ROW_ASPECT, ROW_VSYNC, ROW_SSAA, ROW_WOBBLE, ROW_PIXEL,
                                 ROW_TEXMAP, ROW_DITHER, ROW_LOD, ROW_FOG, -1 };
 static const int SET_PREF[] = { ROW_FPS, ROW_SHOWFPS, ROW_FOV, -1 };
@@ -390,7 +370,9 @@ static const int SET_PREF[] = { ROW_FPS, ROW_SHOWFPS, ROW_FOV, -1 };
 /** @brief The settings-family table of the current page, or NULL on another page. */
 static const int* set_table(int* n) {
     switch (s_page) {
-    case MENU_PAGE_SETTINGS: *n = N_OF(SET_MAIN); return SET_MAIN;
+    case MENU_PAGE_SETTINGS:
+        if (openpete_mods_is_enabled("spyro-mp")) { *n = N_OF(SET_MAIN_MOD); return SET_MAIN_MOD; }
+        *n = N_OF(SET_MAIN); return SET_MAIN;
     case MENU_PAGE_VISUAL:   *n = N_OF(SET_VIS);  return SET_VIS;
     case MENU_PAGE_PREFS:    *n = N_OF(SET_PREF); return SET_PREF;
     default:                 *n = 0;              return NULL;
@@ -521,9 +503,7 @@ static void apply_row(int row, int step) {
 }
 
 /* --- public -------------------------------------------------------------- */
-void openpete_menu_init(const openpete_options_t* opts, int refresh_hz) {
-    build_fps_list(refresh_hz);
-
+void openpete_menu_init(const openpete_options_t* opts) {
     if (!opts) return;
 
     /* Aspect: nearest FIXED preset to an explicit launch --aspect (the i=1
@@ -554,7 +534,7 @@ void openpete_menu_init(const openpete_options_t* opts, int refresh_hz) {
      * still hold the -1 sentinel. 0 = legacy match-sim -> the 30 entry. */
     {
         int live_fps = openpete_get_render_fps();
-        s_fps_idx = nearest_idx(s_fps_vals, s_fps_count,
+        s_fps_idx = nearest_idx(s_fps_vals, N_FPS,
                                 live_fps > 0 ? live_fps : 30);
     }
 
@@ -629,19 +609,19 @@ static int64_t wheel_notches(int64_t total) {
  * reloads, which restarts its session. Text rows (name, room key, host
  * address) are typed: Enter or a click starts, Enter keeps, Escape drops.
  * Typed characters come from the event pump (openpete_menu_text_event). */
-enum { RR_MODE, RR_NAME, RR_KEY, RR_MAX, RR_ADDR, RR_INTERACTIONS, RR_APPLY, RR_BACK, RR_COUNT };
+enum { RR_MODE, RR_NAME, RR_KEY, RR_MAX, RR_ADDR, RR_INTERACTIONS, RR_CHEATS, RR_APPLY, RR_BACK, RR_COUNT };
 static const char* const RR_LABEL[RR_COUNT] = {
-    "MODE", "NAME", "ROOM KEY", "MAX PLAYERS", "HOST ADDRESS", "PLAYER HITS", "APPLY", "BACK",
+    "MODE", "NAME", "ROOM KEY", "MAX PLAYERS", "HOST ADDRESS", "PLAYER HITS", "CHEATS", "APPLY", "BACK",
 };
 static const char* const RR_HINT[RR_COUNT] = {
-    "PLAY ALONE, HOST A ROOM OR JOIN ONE", "THE NAME OVER YOUR DRAGON",
-    "PLAYERS WITH THE SAME KEY MEET", "HOW MANY CAN PLAY IN YOUR ROOM",
-    "ONLY FOR A DIRECT CONNECTION", "HOST ALLOWS PLAYER PUSHES",
-    "SAVE AND CONNECT", "BACK TO THE TITLE",
+    "Off plays alone. Host opens a room for your friends. Join enters the room of a friend.", "The name other players see over your Spyro.",
+    "A secret word for your room. Everyone who types the same key plays together.", "How many players fit in your room, counting you. Only matters when you host.",
+    "Only needed to join without a room key. Type the IP address of the host.", "Let players push each other with their attacks. The host decides for the whole room.",
+    "Extra commands for your room, abilities and testing tools.", "Save these settings and use them from now on.", "Return to the title screen. Changes you did not apply are lost.",
 };
 static const char* const RR_KEY_NAME[RR_COUNT] = {
     "session.mode", "session.name", "session.room", "session.max_players", "direct.address",
-    "session.interactions", NULL, NULL,
+    "session.interactions", NULL, NULL, NULL,
 };
 #define ROOM_MOD_ID "spyro-mp"
 #define ROOM_TEXT_CAP 48
@@ -650,6 +630,7 @@ static int  s_room_mode;                  /* 0 off, 1 host, 2 join */
 static int  s_room_max = 8;
 static int  s_room_interactions = 1;
 static char s_room_text[RR_COUNT][ROOM_TEXT_CAP];
+static int  s_room_draft;                 /* CHEATS is open over the page: keep its unsaved rows */
 static int  s_room_found;                 /* the mod is loaded */
 static int  s_edit_row = -1;              /* text row being typed, -1 none */
 static char s_edit_buf[ROOM_TEXT_CAP];
@@ -671,7 +652,7 @@ static int room_mod_index(void) {
 
 static int room_text_row(int row) { return row == RR_NAME || row == RR_KEY || row == RR_ADDR; }
 
-static int room_action_only(int row) { return room_text_row(row) || row == RR_APPLY || row == RR_BACK; }
+static int room_action_only(int row) { return room_text_row(row) || row == RR_CHEATS || row == RR_APPLY || row == RR_BACK; }
 
 /** @brief Read the mod's current config into the page's rows. */
 static void room_load(void) {
@@ -699,7 +680,7 @@ static void room_load(void) {
 static void room_apply(void) {
     const int mi = room_mod_index();
     if (mi < 0) {
-        openpete_osd_notify("host", "menu.room", 0, "ONLINE MOD NOT INSTALLED");
+        openpete_osd_notify("host", "menu.room", 0, "The online mod is not installed");
         return;
     }
     openpete_mods_cfg_edit_t e[6];
@@ -713,8 +694,8 @@ static void room_apply(void) {
     const int rc = openpete_mods_cfg_apply(mi, 6, e);
     OPL_INFO_F("menu", "room setup: apply mode=%s -> %d", ROOM_MODES[s_room_mode], rc);
     openpete_osd_notify("host", "menu.room", 0,
-                        rc != 0 ? "COULD NOT SAVE" : s_room_mode == 0 ? "PLAYING ALONE"
-                                : s_room_mode == 1 ? "HOSTING" : "JOINING");
+                        rc != 0 ? "Couldn't save the room settings" : s_room_mode == 0 ? "Playing alone"
+                                : s_room_mode == 1 ? "Saved. Your room opens when you start playing" : "Looking for the host...");
 }
 
 static void room_edit_begin(int row) {
@@ -798,6 +779,9 @@ static void room_activate(void) {
     if (room_text_row(s_cursor)) {
         if (s_edit_row == s_cursor) room_edit_end(1);
         else room_edit_begin(s_cursor);
+    } else if (s_cursor == RR_CHEATS) {
+        s_room_draft = 1;
+        openpete_menu_open_page(MENU_PAGE_ADVANCED);
     } else if (s_cursor == RR_APPLY) {
         room_apply();
     } else if (s_cursor == RR_BACK) {
@@ -845,6 +829,11 @@ static int ct_same(const km_source_t* a, const km_source_t* b) {
 
 /** @brief Write a source in the menu's glyph set: upper case, the "pad:" prefix dropped. */
 static void ct_source_text(const km_source_t* s, char* out, size_t cap) {
+    static const char* const CLICK[] = { "LCLICK", "MCLICK", "RCLICK", "MOUSE4", "MOUSE5" };
+    if (s->kind == KM_SRC_MOUSEBTN && s->code >= KM_MOUSE_LEFT && s->code <= KM_MOUSE_X2) {
+        snprintf(out, cap, "%s", CLICK[s->code]);
+        return;
+    }
     char t[64];
     openpete_keymap_source_label(s, t, sizeof t);
     const char* p = strncmp(t, "pad:", 4) == 0 ? t + 4 : t;
@@ -880,7 +869,7 @@ static const char* ct_value(int row, char* buf, int buflen) {
     char key[16] = "-", pad[16] = "-";
     int have_key = 0, have_pad = 0;
     for (int i = 0; i < n; i++) {
-        if (src[i].kind == KM_SRC_KEY && !have_key) { ct_source_text(&src[i], key, sizeof key); have_key = 1; }
+        if (!ct_is_pad(&src[i]) && !have_key) { ct_source_text(&src[i], key, sizeof key); have_key = 1; }
         else if (ct_is_pad(&src[i]) && !have_pad) { ct_source_text(&src[i], pad, sizeof pad); have_pad = 1; }
     }
     snprintf(buf, (size_t)buflen, "%s / %s", key, pad);
@@ -890,14 +879,16 @@ static const char* ct_value(int row, char* buf, int buflen) {
 static void ct_activate(void) {
     if (s_cursor == CT_BACK) { openpete_menu_open_page(MENU_PAGE_SETTINGS); s_cursor = set_main_index(ROW_CONTROLS); return; }
     if (s_cursor == CT_RESET) {
-        for (int i = 0; i < CT_BUTTONS; i++) openpete_rebind_request_restore((int)CT_ROW[i].a);   /* host-control: exempt: key bindings */
-        openpete_osd_notify("host", "menu.controls", 0, "CONTROLS RESET");
+        /* The host actions too: a button may have taken their key. */
+        for (int a = 0; a < OPK_PAD2_CROSS; a++) openpete_rebind_request_restore(a);   /* host-control: exempt: key bindings */
+        openpete_osd_notify("host", "menu.controls", 0, "Controls reset");
         return;
     }
     if (s_ct_pending >= 0 || KM_CAPWORD_STATE(openpete_keymap_capture_word()) != KM_CAP_IDLE) return;
     s_ct_before_n = openpete_keymap_sources(CT_ROW[s_cursor].a, s_ct_before, KM_MAX_SOURCES);
     s_ct_pending = s_cursor;
     s_ct_idle_ticks = 0;
+    openpete_keymap_capture_any(openpete_mods_is_enabled(ROOM_MOD_ID));
     openpete_rebind_request_capture((int)CT_ROW[s_cursor].a, -1, 0);   /* host-control: exempt: key bindings */
 }
 
@@ -916,13 +907,13 @@ static void ct_tick(void) {
     if (added >= 0) {
         const int pad = ct_is_pad(&now[added]);
         for (int i = n - 1; i >= 0; i--)
-            if (i != added && (pad ? ct_is_pad(&now[i]) : now[i].kind == KM_SRC_KEY))
+            if (i != added && pad == ct_is_pad(&now[i]))
                 openpete_rebind_request_remove((int)a, i);   /* host-control: exempt: key bindings (highest first: lower slots keep their index) */
         OPL_INFO_F("menu", "controls: %s rebound", CT_ROW[s_ct_pending].label);
         s_ct_pending = -1;
         return;
     }
-    /* Cancelled (Escape, timeout) or the input was already this button's. */
+    /* Cancelled (timeout) or the input was already this button's. */
     if (KM_CAPWORD_STATE(openpete_keymap_capture_word()) == KM_CAP_IDLE && ++s_ct_idle_ticks > 30)
         s_ct_pending = -1;
 }
@@ -931,17 +922,19 @@ static void ct_tick(void) {
  * Development and odd-job rows, kept off the main list: the free camera,
  * the save-state keys (off unless turned on here: with the online mod they
  * also allow rewind, which can desync a session) and the dev overlay. */
-enum { AD_FREECAM, AD_STATES, AD_COMPLETE_GAME, AD_SPEED, AD_TP, AD_FLIGHT, AD_COMPLETE_CMD, AD_ABILITIES, AD_BACK, AD_COUNT };
-static const char* const AD_LABEL[AD_COUNT] = { "FREECAM", "SAVE STATES", "100% SAVE", "/SPEED", "/TP", "FREE FLIGHT", "COMPLETE CMD", "UNLOCK ABILITIES", "BACK" };
+enum { AD_STATES, AD_COMPLETE_GAME, AD_SPEED, AD_TP, AD_COMPLETE_CMD, AD_FLIGHT, AD_FC, AD_ABILITIES, AD_BACK, AD_COUNT };
+static const char* const AD_LABEL[AD_COUNT] = { "SAVE STATES", "100% SAVE", "/SPEED", "/TP", "/COMPLETE", "FREE FLIGHT", "FREECAM", "ALL MOVES", "BACK" };
 static const char* const AD_HINT[AD_COUNT] = {
-    "FLY THE CAMERA FREELY", "KEYS 1 SAVE, 2 LOAD, 3 SLOT. FOR TESTING",
-    "NEW GAMES START COMPLETE IN OFF OR HOST MODE",
-    "HOST ENABLES /SPEED FOR EVERYONE",
-    "HOST ENABLES /TP FOR EVERYONE", "HOST ENABLES /FF FREE FLIGHT FOR EVERYONE",
-    "HOST ENABLES /COMPLETE /ALLGEMS /ALLORBS", "HOST UNLOCKS SWIM, CLIMB AND HEADBASH", "BACK TO SETTINGS",
+    "Testing tool. Saves and loads the exact moment. Can break an online room.",
+    "New games start with everything collected. Works when you play alone or host.",
+    "Let everyone in your room change their speed by typing /speed in the chat.",
+    "Let everyone in your room teleport to another player by typing /tp in the chat.", "Let everyone in your room use /complete, /allgems and /allorbs in the chat.",
+    "Let everyone in your room fly freely by typing /ff in the chat.",
+    "Let everyone in your room fly the camera, while their Spyro stands still, by typing /fc in the chat.", "Swim, climb and headbash from the start without paying Moneybags. The host decides for the whole room.", "Go back to the previous page.",
 };
 static const char* const ad_keys[] = {
-    "developer.complete_new_game", "developer.speed", "developer.teleport", "developer.free_flight", "developer.complete_cmd",
+    "developer.complete_new_game", "developer.speed", "developer.teleport", "developer.complete_cmd", "developer.free_flight",
+    "developer.freecam",
     "developer.abilities"
 };
 static int ad_rows[AD_COUNT], ad_end;
@@ -951,7 +944,7 @@ static void ad_load(void) {
     const int mi = room_mod_index();
     if (mi < 0 || !openpete_mods_is_enabled(ROOM_MOD_ID)) return;
     const int count = openpete_mods_cfg_row_count(mi);
-    room_load();
+    if (!s_room_draft) room_load();
     for (; ad_end < AD_BACK; ++ad_end) {
         if (ad_end == AD_SPEED && s_room_mode == 2) break;
         int i = 0;
@@ -975,30 +968,24 @@ static int ad_enabled(int row) {
 
 static const char* ad_value(int row) {
     switch (ad_row(row)) {
-    case AD_FREECAM: return on_off(s_freecam_idx);
     case AD_STATES:  return on_off(openpete_dev_state_keys_enabled());
-    case AD_COMPLETE_GAME: case AD_SPEED: case AD_TP: case AD_FLIGHT: case AD_COMPLETE_CMD: case AD_ABILITIES: return on_off(ad_enabled(row));
+    case AD_COMPLETE_GAME: case AD_SPEED: case AD_TP: case AD_FLIGHT: case AD_FC: case AD_COMPLETE_CMD: case AD_ABILITIES: return on_off(ad_enabled(row));
     default:         return "";
     }
 }
 
 static void ad_adjust(int step) {
     switch (ad_row(s_cursor)) {
-    case AD_FREECAM:
-        s_freecam_idx = wrap_idx(s_freecam_idx + step, 2);
-        apply_row(ROW_FREECAM, step);
-        notify_row(ROW_FREECAM);
-        break;
     case AD_STATES:
         openpete_dev_state_keys_set(!openpete_dev_state_keys_enabled());   /* host-control: exempt: session dev switch */
-        openpete_osd_notify("host", "menu.states", 0, "SAVE STATES: %s", on_off(openpete_dev_state_keys_enabled()));
+        openpete_osd_notify("host", "menu.states", 0, "Save states: %s", on_off(openpete_dev_state_keys_enabled()));
         break;
-    case AD_COMPLETE_GAME: case AD_SPEED: case AD_TP: case AD_FLIGHT: case AD_COMPLETE_CMD: case AD_ABILITIES: {
+    case AD_COMPLETE_GAME: case AD_SPEED: case AD_TP: case AD_FLIGHT: case AD_FC: case AD_COMPLETE_CMD: case AD_ABILITIES: {
         const openpete_mods_cfg_edit_t edit = {
             .key = ad_keys[s_cursor - AD_COMPLETE_GAME], .type = 'b', .ival = !ad_enabled(s_cursor),
         };
         if (openpete_mods_cfg_apply(room_mod_index(), 1, &edit) != 0)   /* host-control: exempt: mod config */
-            openpete_osd_notify("host", "menu.complete_game", 0, "COULD NOT SAVE SETTING");
+            openpete_osd_notify("host", "menu.complete_game", 0, "Couldn't save the setting");
         break;
     }
     default: break;
@@ -1007,8 +994,14 @@ static void ad_adjust(int step) {
 
 static void ad_activate(void) {
     switch (ad_row(s_cursor)) {
-    case AD_BACK:    openpete_menu_open_page(MENU_PAGE_SETTINGS); s_cursor = set_main_index(ROW_ADVANCED); break;
-    default:         ad_adjust(+1); break;
+    case AD_BACK:
+        if (openpete_mods_is_enabled(ROOM_MOD_ID)) { openpete_menu_open_page(MENU_PAGE_ROOM); s_cursor = RR_CHEATS; }
+        else { openpete_menu_open_page(MENU_PAGE_SETTINGS); s_cursor = set_main_index(ROW_ADVANCED); }
+        break;
+    default:
+        /* Cross is also the menu's Right, which has changed the row already. */
+        if (!openpete_key_pressed(OPK_MENU_RIGHT)) ad_adjust(+1);   /* host-control: exempt: menu navigation */
+        break;
     }
 }
 
@@ -1059,10 +1052,12 @@ static float s_close_rect[4];
 /* The row cap height the text builder last drew at. Zero means no build yet. */
 static float s_row_cap_drawn;
 
-/* Pointer inside the close glyph's ink, as of the last poll. */
-static int s_close_hover;
+/* The cursor (keys, pad or pointer) stands on the close glyph. s_cursor keeps the row they came
+ * from. Pages with a back arrow reach it with Right from the arrow. The others
+ * have it as one more stop between the last row and the first. */
+static int s_close_sel;
 
-int openpete_menu_close_hovered(void) { return s_open && s_close_hover; }
+int openpete_menu_close_hovered(void) { return s_open && s_close_sel; }
 
 void openpete_menu_note_row_cap(float cap_h) {
     s_row_cap_drawn = cap_h > 0.0f ? cap_h : 0.0f;
@@ -1096,8 +1091,8 @@ static int menu_in_close(const openpete_menu_layout_t* L, float x, float y) {
 
 void openpete_menu_mouse_poll(void) {
     if (!s_open) return;
-    if (openpete_host_mouse_owned() == OPENPETE_MOUSE_OWNED_DEVUI) {
-        s_close_hover = 0;
+    /* While Controls waits for an input, a click is that input. */
+    if (openpete_host_mouse_owned() == OPENPETE_MOUSE_OWNED_DEVUI || s_ct_pending >= 0) {
         menu_mouse_snap();
         return;
     }
@@ -1114,7 +1109,7 @@ void openpete_menu_mouse_poll(void) {
     memcpy(s_m_press, press, sizeof press);
     s_m_wheel = wheel;
 
-    if (st.win_h <= 0.0f) { s_close_hover = 0; return; }
+    if (st.win_h <= 0.0f) return;
     /* Overlay space: units of window height, origin top-left. The divisor is
      * the point height, so a display scale cancels. */
     const float x = st.px / st.win_h, y = st.py / st.win_h;
@@ -1129,19 +1124,19 @@ void openpete_menu_mouse_poll(void) {
             if (fabsf(y - L.row_y[i]) <= L.row_h * 0.5f) { hit = i; break; }
     if (L.header_back_row >= 0) {
         if (hit == L.header_back_row) hit = -1;
-        if (x >= L.header_back_x && x <= L.header_back_x + L.close_cap_h &&
+        if (x >= L.header_back_x && x <= L.header_back_x + L.header_back_w &&
             y >= L.close_y && y <= L.close_y + L.close_cap_h)
             hit = L.header_back_row;
     }
     const int in_close = menu_in_close(&L, x, y);
-    s_close_hover = in_close;
 
     /* Hover: only a pointer move can take the cursor, and only to a row that
      * differs, so a resting pointer never overrides keyboard nav and a move
      * within the row never disarms EXIT. */
     if (st.px != s_m_px || st.py != s_m_py) {
         s_m_px = st.px; s_m_py = st.py;
-        if (hit >= 0 && hit != s_cursor) {
+        if (in_close && !s_close_sel) { s_close_sel = 1; s_quit_armed = 0; }
+        if (hit >= 0 && !in_close && (hit != s_cursor || s_close_sel)) {
             openpete_menu_set_cursor(hit);
             openpete_host_mouse_probe_log("menu", "hover row=%d (%g,%g)", hit, x, y);
         }
@@ -1193,6 +1188,7 @@ void openpete_menu_mouse_poll(void) {
 
 int openpete_menu_toggle(void) {
     s_open = !s_open;
+    s_close_sel = 0;
     if (s_open) {
         /* Re-sync the rows a hotkey can change while the menu is closed, so the
          * menu never shows a stale value: SHOW FPS (--perf-stats / the M
@@ -1207,12 +1203,19 @@ int openpete_menu_toggle(void) {
         s_texmap_idx  = openpete_native_get_texture_mapping();   /* M-overlay row moves it */
         s_dither_idx  = openpete_native_get_dither();            /* M-overlay row moves it */
         s_quit_armed  = 0;   /* never re-open onto a primed EXIT */
-        if (s_page == MENU_PAGE_ROOM) room_load();
+        if (s_page == MENU_PAGE_ROOM) {
+            if (!s_room_draft) room_load();
+            s_room_draft = 0;
+        }
         menu_mouse_snap();   /* a press before this open is not a click */
         log_state("opened");
     } else {
         OPL_INFO_F("menu", "%s", "closed");
+        /* The press that closes the menu is not one for the game or a hotkey. */
+        openpete_host_input_withhold();
+        for (int b = KM_MOUSE_LEFT; b <= KM_MOUSE_X2; b++) openpete_keymap_consume_input(KM_SRC_MOUSEBTN, b);
         room_edit_end(0);
+        s_room_draft = 0;
         if (s_ct_pending >= 0) { openpete_rebind_request_cancel("menu"); s_ct_pending = -1; }   /* host-control: exempt: key bindings */
         if (s_page != MENU_PAGE_SETTINGS) { s_page = MENU_PAGE_SETTINGS; s_cursor = 0; }
         openpete_settings_save_flush("menu-close");
@@ -1222,7 +1225,7 @@ int openpete_menu_toggle(void) {
 
 int openpete_menu_is_open(void) { return s_open; }
 
-int openpete_menu_cursor(void) { return s_cursor; }
+int openpete_menu_cursor(void) { return s_close_sel ? -1 : s_cursor; }
 
 void openpete_menu_get_layout(openpete_menu_layout_t* out) {
     if (!out) return;
@@ -1240,8 +1243,10 @@ void openpete_menu_get_layout(openpete_menu_layout_t* out) {
     out->row_count = N;
     /* Styled after the game's pause menu: a compact block (title + rows) with
      * tight line spacing, TOP-ALIGNED in the panel (a small margin from the top).
-     * The title is a bold header, noticeably larger than the rows. */
-    const float title_cap = 0.080f, row_cap = N > 16 ? 0.0270f : 0.0296f;
+     * The title shares one line with the corner glyphs, and is small enough
+     * for the longest one to end before them. */
+    const float header_y = 0.062f;
+    const float title_cap = 0.054f, row_cap = N > 16 ? 0.0270f : 0.0296f;
     /* row_cap is the ceiling the glyph builder shrinks from, to fit the widest
      * value ("FULLSCREEN") in the value column. It sits below the width the
      * column can take, so the clamp is a safety net for a future wider value
@@ -1250,13 +1255,13 @@ void openpete_menu_get_layout(openpete_menu_layout_t* out) {
      * pause-menu-tuned pitch was, so the list shortens with the glyphs instead
      * of thinning them. */
     const float spacing   = N > 16 ? 0.0395f : 0.0442f;
-    const float top_pad   = 0.055f;   /* panel top -> title top, panel bottom -> EXIT bottom */
-    const float title_gap = 0.070f;   /* title top -> first row (larger header needs more) */
+    const float top_pad   = 0.055f;   /* panel bottom -> EXIT bottom */
+    const float title_gap = 0.062f;   /* title bottom -> first row top */
     out->title_cap_h = title_cap;
-    out->title_y     = out->panel_y0 + top_pad + title_cap * 0.5f;
+    out->title_y     = out->panel_y0 + header_y;
     out->row_cap_h   = row_cap;
     out->row_h       = spacing;        /* (selection bar removed; kept ≈ line pitch) */
-    const float first = out->panel_y0 + top_pad + title_cap + title_gap + row_cap * 0.5f;
+    const float first = out->panel_y0 + header_y + title_cap * 0.5f + title_gap + row_cap * 0.5f;
     for (int i = 0; i < N; i++)
         out->row_y[i] = first + spacing * (float)i;
     /* EXIT acts, it doesn't set: it leaves the settings block and anchors to
@@ -1283,17 +1288,17 @@ void openpete_menu_get_layout(openpete_menu_layout_t* out) {
      * value ("EXTENDED") room before the right border. */
     out->label_x = 0.300f;   /* label RIGHT-edge column */
     out->value_x = 0.335f;   /* value LEFT column        */
-    /* Close glyph: a square in the panel's top-right corner, above the
-     * title's line and clear of its right end, so it reads as a corner
-     * button rather than a superscript on the title. */
-    const float close_pad = 0.020f, close_cap = 0.050f;
+    /* Close glyph: a square in the panel's top-right corner, on the title's
+     * line and clear of its right end. The back arrow sits beside it. */
+    const float close_cap = 0.046f, close_pad = header_y - close_cap * 0.5f;
     out->close_cap_h = close_cap;
     out->close_x     = out->panel_x1 - close_pad - close_cap;
     out->close_y     = out->panel_y0 + close_pad;
     const int subpage = s_page == MENU_PAGE_CONTROLS || s_page == MENU_PAGE_ADVANCED ||
                         s_page == MENU_PAGE_VISUAL || s_page == MENU_PAGE_PREFS;
     out->header_back_row = subpage ? quit : -1;
-    out->header_back_x = out->close_x - close_cap - 0.015f;
+    out->header_back_w = close_cap * OPENPETE_MENU_BACK_ASPECT;
+    out->header_back_x = out->close_x - out->header_back_w - 0.014f;
     if (subpage) out->row_y[quit] = out->close_y + close_cap * 0.5f;
 }
 
@@ -1320,7 +1325,9 @@ int openpete_menu_take_page_request(void) {
 }
 
 void openpete_menu_open_page(int page) {
+    const int draft = s_room_draft;
     if (s_open) openpete_menu_toggle();
+    s_room_draft = draft;
     s_page = (page == MENU_PAGE_ROOM || page == MENU_PAGE_CONTROLS || page == MENU_PAGE_ADVANCED ||
               page == MENU_PAGE_VISUAL || page == MENU_PAGE_PREFS)
                  ? page : MENU_PAGE_SETTINGS;
@@ -1347,26 +1354,86 @@ const char* openpete_menu_row_label(int row) {
 }
 
 const char* openpete_menu_row_hint(int row) {
+    if (s_close_sel && row < 0) return "Close the menu.";
     if (s_page == MENU_PAGE_CONTROLS) return "";
     if (s_page == MENU_PAGE_ROOM) {
-        if (s_edit_row >= 0) return "TYPE, THEN ENTER";
+        if (s_edit_row >= 0) return "Type the new text and press Enter to keep it, or Escape to cancel.";
         return (row >= 0 && row < RR_COUNT) ? RR_HINT[row] : "";
     }
     if (s_page == MENU_PAGE_CONTROLS) {
         if (s_ct_pending >= 0) return "PRESS A KEY OR BUTTON. ESC CANCELS";
         if (row == CT_RESET) return "BACK TO THE DEFAULT KEYS";
-        if (row == CT_BACK) return "BACK TO SETTINGS";
+        if (row == CT_BACK) return "Return to the settings.";
         return "KEYBOARD / PAD. ENTER TO CHANGE";
+    }
+    if (s_page == MENU_PAGE_ADVANCED && row >= 0 && row < ad_back_row() && ad_row(row) == AD_STATES) {
+        /* Name the keys in use: a config may have moved them. */
+        static const openpete_action_t A[3] = { OPK_STATE_SAVE, OPK_STATE_LOAD, OPK_STATE_CYCLE };   // host-control: exempt: names the keys in the hint, reads no input
+        static char hint[160];
+        char key[3][16];
+        for (int i = 0; i < 3; i++) {
+            km_source_t src[KM_MAX_SOURCES];
+            if (openpete_keymap_sources(A[i], src, KM_MAX_SOURCES) > 0) ct_source_text(&src[0], key[i], sizeof key[i]);
+            else snprintf(key[i], sizeof key[i], "No key");
+        }
+        snprintf(hint, sizeof hint, "Testing tool. %s saves the exact moment, %s loads it and %s changes the slot. "
+                 "Can break an online room.", key[0], key[1], key[2]);
+        return hint;
     }
     if (s_page == MENU_PAGE_ADVANCED) return (row >= 0 && row <= ad_back_row()) ? AD_HINT[ad_row(row)] : "";
     row = set_row(row);
-    if (row == -1) return "BACK TO SETTINGS";
+    if (row == -1) return "Return to the settings.";
     if (row < 0 || row >= ROW_COUNT || !ROW_SURFACE[row].hint) return "";
     return ROW_SURFACE[row].hint;
 }
 
+/** @brief Copy a menu string in mixed case: "ROOM KEY" reads "Room Key"; abbreviations, button names and chat commands keep their form. */
+static void menu_mixed_case(const char* in, char* out, size_t cap) {
+    static const char* const KEEP[] = { "FPS", "FOV", "SSAA", "LOD", "L1", "L2", "R1", "R2", "TP" };
+    size_t n = 0;
+    while (*in && n + 1 < cap) {
+        if (*in == ' ') { out[n++] = *in++; continue; }
+        const size_t len = strcspn(in, " ");
+        int keep = 0;
+        for (size_t k = 0; k < sizeof KEEP / sizeof KEEP[0]; k++)
+            keep |= strlen(KEEP[k]) == len && strncmp(KEEP[k], in, len) == 0;
+        for (size_t i = 0; i < len && n + 1 < cap; i++, in++)
+            out[n++] = (i && !keep) || in[-(ptrdiff_t)i] == '/' ? (char)tolower((unsigned char)*in) : *in;
+    }
+    out[n] = 0;
+}
+
+void openpete_menu_text(openpete_menu_text_t* out) {
+    memset(out, 0, sizeof *out);
+    if (!s_open) return;
+    openpete_menu_layout_t L;
+    openpete_menu_get_layout(&L);
+    const int cap = (int)(sizeof out->row_y / sizeof out->row_y[0]);
+    out->n = L.row_count < cap ? L.row_count : cap;
+    out->header_back_row = L.header_back_row;
+    out->cursor = openpete_menu_cursor();
+    out->row_h = L.row_h;
+    out->label_x = L.label_x; out->value_x = L.value_x;
+    out->panel_x0 = L.panel_x0; out->panel_x1 = L.panel_x1;
+    const int last = page_back_row();
+    out->hint_y0 = (last > 0 && last < out->n ? L.row_y[last - 1] : L.panel_y0) + L.row_h * 0.75f;
+    out->hint_y1 = L.header_back_row >= 0 || last >= out->n ? L.panel_y1 - 0.030f : L.row_y[last] - L.row_h * 0.9f;
+    for (int i = 0; i < out->n; i++) {
+        char buf[48];
+        out->row_y[i] = L.row_y[i];
+        out->centered[i] = (unsigned char)openpete_menu_row_centered(i);
+        menu_mixed_case(openpete_menu_row_label(i), out->label[i], sizeof out->label[i]);
+        const char* value = openpete_menu_row_value(i, buf, (int)sizeof buf);
+        /* What the player types or presses is shown as it is. */
+        if ((s_page == MENU_PAGE_ROOM && (i == RR_NAME || i == RR_ADDR || i == s_edit_row)) || s_page == MENU_PAGE_CONTROLS)
+            snprintf(out->value[i], sizeof out->value[i], "%s", value);
+        else menu_mixed_case(value, out->value[i], sizeof out->value[i]);
+    }
+    snprintf(out->hint, sizeof out->hint, "%s", openpete_menu_row_hint(openpete_menu_cursor()));
+}
+
 int openpete_menu_row_centered(int row) {
-    if (s_page == MENU_PAGE_ROOM) return row == RR_APPLY || row == RR_BACK;
+    if (s_page == MENU_PAGE_ROOM) return row == RR_CHEATS || row == RR_APPLY || row == RR_BACK;
     if (s_page == MENU_PAGE_CONTROLS) return row == CT_RESET || row == CT_BACK;
     if (s_page == MENU_PAGE_ADVANCED) return row == ad_back_row();
     row = set_row(row);
@@ -1388,13 +1455,22 @@ unsigned openpete_menu_wobble_phase(void) { return s_tick; }
 void openpete_menu_nav(int dy) {
     if (!s_open) return;
     if (s_edit_row >= 0 || s_ct_pending >= 0) return;
-    s_cursor = wrap_idx(s_cursor + (dy > 0 ? 1 : -1), page_rows());
+    const int rows = page_rows(), root = s_page == MENU_PAGE_SETTINGS || s_page == MENU_PAGE_ROOM;
+    if (root && !s_close_sel && s_cursor == (dy > 0 ? rows - 1 : 0)) {
+        s_close_sel = 1;
+    } else {
+        if (root && s_close_sel) s_cursor = dy > 0 ? 0 : rows - 1;
+        else s_cursor = wrap_idx(s_cursor + (dy > 0 ? 1 : -1), rows);
+        s_close_sel = 0;
+    }
     s_quit_armed = 0;   /* leaving the row (or arriving) always re-arms safe */
     log_state("cursor");
 }
 
 void openpete_menu_set_cursor(int row) {
-    if (!s_open || row < 0 || row >= page_rows() || row == s_cursor || s_ct_pending >= 0) return;
+    if (!s_open || row < 0 || row >= page_rows() || s_ct_pending >= 0) return;
+    s_close_sel = 0;
+    if (row == s_cursor) return;
     if (s_edit_row >= 0) room_edit_end(1);
     s_cursor = row;
     s_quit_armed = 0;
@@ -1404,6 +1480,15 @@ void openpete_menu_set_cursor(int row) {
 void openpete_menu_adjust(int dx) {
     if (!s_open) return;
     const int step = (dx > 0 ? 1 : -1);
+    const int root = s_page == MENU_PAGE_SETTINGS || s_page == MENU_PAGE_ROOM;
+    if (s_close_sel) {   /* Left returns to the arrow */
+        if (!root && step < 0) { s_close_sel = 0; log_state("cursor"); }
+        return;
+    }
+    if (!root && s_cursor == page_back_row()) {
+        if (step > 0 && s_ct_pending < 0) { s_close_sel = 1; log_state("cursor"); }
+        return;
+    }
     if (s_page == MENU_PAGE_ROOM) { if (s_edit_row < 0) room_adjust(step); return; }
     if (s_page == MENU_PAGE_CONTROLS) return;
     if (s_page == MENU_PAGE_ADVANCED) { ad_adjust(step); log_state("set"); return; }
@@ -1421,7 +1506,7 @@ void openpete_menu_adjust(int dx) {
         break;
     case ROW_ASPECT:   s_aspect_idx = wrap_idx(s_aspect_idx + step, N_ASPECT);   break;
     case ROW_FOV:      s_fov_idx    = wrap_idx(s_fov_idx    + step, N_FOV);       break;
-    case ROW_FPS:      s_fps_idx    = wrap_idx(s_fps_idx    + step, s_fps_count); break;
+    case ROW_FPS:      s_fps_idx    = wrap_idx(s_fps_idx    + step, N_FPS); break;
     case ROW_SHOWFPS:  s_showfps_idx = wrap_idx(s_showfps_idx + step, 2);         break;
     case ROW_VSYNC:    s_vsync_idx  = wrap_idx(s_vsync_idx  + step, 2);           break;
     case ROW_SSAA:     s_ssaa_idx   = wrap_idx(s_ssaa_idx   + step, N_SSAA);      break;
@@ -1468,6 +1553,7 @@ void openpete_menu_adjust(int dx) {
 
 void openpete_menu_activate(void) {
     if (!s_open) return;
+    if (s_close_sel) { openpete_menu_toggle(); return; }
     if (s_page == MENU_PAGE_ROOM) { room_activate(); log_state("activate"); return; }
     if (s_page == MENU_PAGE_CONTROLS) { log_state("activate"); ct_activate(); return; }
     if (s_page == MENU_PAGE_ADVANCED) { log_state("activate"); ad_activate(); return; }
@@ -1485,6 +1571,17 @@ void openpete_menu_activate(void) {
     log_state("activate");
     /* EXIT raises no toast: arming already changes the row's own label to
      * REALLY EXIT?. */
+}
+
+void openpete_menu_back(void) {
+    if (!s_open) return;
+    if (s_page == MENU_PAGE_SETTINGS || s_page == MENU_PAGE_ROOM || s_ct_pending >= 0) {
+        openpete_menu_toggle();
+        return;
+    }
+    s_close_sel = 0;
+    s_cursor = page_back_row();
+    openpete_menu_activate();
 }
 
 void openpete_menu_tick(void) {

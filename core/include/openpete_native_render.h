@@ -561,7 +561,7 @@ int openpete_native_render_device_report(char* buf, size_t cap);
  * debounce adopts the resulting size change on first sight, since it lands
  * in one step; the present path re-reads the window size and the RHI
  * recreates the swapchain on resize. Posts a DISPLAY toast naming the new
- * state. Alt+Enter, the `fullscreen` binding and a window double-click reach
+ * state. Alt+Enter and the `fullscreen` binding reach
  * it from the host loop in run.c; the O-menu and M-overlay rows reach it
  * through openpete_native_request_fullscreen_toggle. Call only on the thread
  * that owns the window. No-op until the native window is up, so it is inert
@@ -589,7 +589,7 @@ void openpete_native_publish_fullscreen(void);
  * published (openpete_native_publish_fullscreen, and the toggle's requested
  * state), never a read of the SDL window flags, which that thread's event
  * pump writes. The O-menu DISPLAY row and the fullscreen knob row read it,
- * so they stay in sync with the Alt+Enter and double-click toggles.
+ * so they stay in sync with the Alt+Enter toggle.
  * @return 1 when fullscreen, 0 when windowed or when there is no native
  *         window (headless, native path disabled). */
 int openpete_native_fullscreen_active(void);

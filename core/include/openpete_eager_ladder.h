@@ -202,6 +202,28 @@ static inline int64_t op_eager_ladder_fill(int64_t len, int afford, int64_t floo
     return period;
 }
 
+/** @brief Return a filled free span's period under the render rate cap: the cap's own period when the cap set the count, else the fill's.
+ *
+ * op_eager_ladder_fill stretches a whole number of instants over the span,
+ * so a cap that is no multiple of the tick rate loses its fraction every
+ * tick: 144 per second is 4.8 per tick and would show 4. At the cap's own
+ * period the time left after the last instant is under one period, and the
+ * next span, chained on that instant, carries it: 4 and 5 instants alternate
+ * and the rate averages the cap. A span the budget limits keeps the fill's
+ * even spacing.
+ * @param len The span's length in nanoseconds, as given to op_eager_ladder_fill.
+ * @param n The count op_eager_ladder_fill returned.
+ * @param period The period op_eager_ladder_fill returned.
+ * @param floor_ns The floor given to op_eager_ladder_fill.
+ * @param cap_ns The render rate cap's period in nanoseconds.
+ * @param after Nonzero when the anchor is the previous span's last instant.
+ * @return The period in nanoseconds. */
+static inline int64_t op_eager_cap_period(int64_t len, int n, int64_t period, int64_t floor_ns, int64_t cap_ns, int after)
+{
+    if (cap_ns <= 0 || floor_ns != cap_ns) return period;
+    return len / cap_ns + (after ? 0 : 1) <= n ? cap_ns : period;
+}
+
 /** @brief Return a span's first instant when it continues the previous span's grid, and the instant that grid placed before it.
  *
  * The continuation is the previous span's last instant plus one period.

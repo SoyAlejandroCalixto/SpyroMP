@@ -678,7 +678,7 @@ typedef struct openpete_options {
     const char* gpu;
 
     /* --fullscreen 0|1: launch the native window in borderless-desktop
-     * fullscreen (same mode Alt+Enter / double-click / the O-menu DISPLAY row
+     * fullscreen (same mode Alt+Enter / the O-menu DISPLAY row
      * toggle live). Default 0 = windowed. Display-only; ignored under
      * --headless / psycross (warned). */
     int fullscreen;

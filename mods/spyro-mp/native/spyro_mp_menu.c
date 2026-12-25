@@ -411,13 +411,24 @@ static void draw_effects(float width, float height) {
 }
 
 void spyro_mp_room_input(openpete_mod_t* self, uint32_t* block) {
-    static int chat_was_down;
+    static int chat_was_down, was_open, settle;
+    static uint32_t held;
     const int chat_down = g_mp_api->binding_down(self, "chat");
+    const uint32_t raw = ~g_mp_api->pad_unfiltered(self) & 0xFFFFu;
     const int active = in_gameplay() && spyro_mp_net_my_slot() >= 0;
     if (!active) atomic_store(&s_chat_open, 0);
     if (active && s_view == V_CLOSED && chat_down && !chat_was_down)
         atomic_store(&s_chat_open, 1);
-    chat_was_down = chat_down;
+    /* The key that sent or closed the chat may be the one that opens it, or a
+     * game button. The keyboard reads as released while the chat has it, so
+     * wait a few ticks before trusting it, then ignore what is still held. */
+    const int open = atomic_load(&s_chat_open);
+    if (was_open && !open) settle = 6;
+    was_open = open;
+    chat_was_down = chat_down || settle;
+    if (settle) { settle--; held = P_ALL; }
+    held &= settle ? P_ALL : raw;
+    *block |= held;
     atomic_store(&s_roster_open, active && s_view == V_CLOSED &&
                  !atomic_load(&s_chat_open) && g_mp_api->binding_down(self, "players"));
     if (atomic_load(&s_chat_open)) *block |= P_ALL;
@@ -521,19 +532,35 @@ static void draw_roster(float width, float height, float unit) {
     ImGui_PopStyleColorEx(2);
 }
 
+/* The messages this player sent, oldest first. `back` counts how far the
+ * arrows have gone into the past; at 0 the box holds the text being written,
+ * which `unsent` keeps meanwhile. */
+#define SENT_MAX 20
+static struct {
+    char text[SENT_MAX][SPYRO_MP_CHAT_CAP], unsent[SPYRO_MP_CHAT_CAP];
+    int  count, back;
+} s_sent;
+
+static void remember_message(const char* text) {
+    if (s_sent.count && strcmp(s_sent.text[s_sent.count - 1], text) == 0) return;
+    if (s_sent.count == SENT_MAX)
+        memmove(s_sent.text[0], s_sent.text[1], sizeof s_sent.text[0] * (size_t)--s_sent.count);
+    snprintf(s_sent.text[s_sent.count++], sizeof s_sent.text[0], "%s", text);
+}
+
 static int recall_message(ImGuiInputTextCallbackData* data) {
-    const char* last = data->UserData;
-    if (data->EventKey == ImGuiKey_UpArrow && *last) {
-        ImGuiInputTextCallbackData_DeleteChars(data, 0, data->BufTextLen);
-        ImGuiInputTextCallbackData_InsertChars(data, 0, last, NULL);
-    }
+    const int back = s_sent.back + (data->EventKey == ImGuiKey_UpArrow ? 1 : -1);
+    if (back < 0 || back > s_sent.count) return 0;
+    if (!s_sent.back) snprintf(s_sent.unsent, sizeof s_sent.unsent, "%s", data->Buf);
+    s_sent.back = back;
+    ImGuiInputTextCallbackData_DeleteChars(data, 0, data->BufTextLen);
+    ImGuiInputTextCallbackData_InsertChars(data, 0, back ? s_sent.text[s_sent.count - back] : s_sent.unsent, NULL);
     return 0;
 }
 
 static void draw_chat(const openpete_mod_ui_t* ui, float width, float height, float unit) {
-    static char last[SPYRO_MP_CHAT_CAP];
     static char draft[SPYRO_MP_CHAT_CAP];
-    static int focused, send_failed;
+    static int focused, send_failed, enter_up;
     int editing = atomic_load(&s_chat_open);
     if (editing && (ui->overlay_open() || !ui->keyboard_focus)) {
         atomic_store(&s_chat_open, 0);
@@ -541,7 +568,7 @@ static void draw_chat(const openpete_mod_ui_t* ui, float width, float height, fl
     }
     if (!editing) {
         draft[0] = 0;
-        focused = send_failed = 0;
+        focused = send_failed = enter_up = s_sent.back = 0;
     }
     const int has_input = editing && ui->keyboard_focus();
     static SpyroMpChatLine lines[SPYRO_MP_CHAT_LINES];
@@ -592,13 +619,15 @@ static void draw_chat(const openpete_mod_ui_t* ui, float width, float height, fl
             }
             ImGui_SetNextItemWidth(-1);
             const int sent = ImGui_InputTextWithHintEx("##message", "Room chat", draft, sizeof draft,
-                ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackHistory, recall_message, last);
+                ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackHistory, recall_message, NULL);
+            /* The Enter that opened the chat still repeats while held. */
+            if (!ImGui_IsKeyDown(ImGuiKey_Enter) && !ImGui_IsKeyDown(ImGuiKey_KeypadEnter)) enter_up = 1;
             const int accepted = sent && draft[0] && spyro_mp_net_chat_send(draft);
-            if (accepted) snprintf(last, sizeof last, "%s", draft);
-            if ((has_input && ImGui_IsKeyPressed(ImGuiKey_Escape)) || accepted || (sent && !draft[0]))
+            if (accepted) remember_message(draft);
+            if ((has_input && ImGui_IsKeyPressed(ImGuiKey_Escape)) || accepted || (sent && !draft[0] && enter_up))
                 atomic_store(&s_chat_open, 0);
             else if (sent) {
-                send_failed = 1;
+                send_failed = draft[0] != 0;
                 focused = 0;
             }
             if (send_failed) ImGui_TextUnformatted("Check the 200-character limit or wait before sending again.");
@@ -813,6 +842,33 @@ static void draw_title_buttons(const ImGuiIO* io) {
     }
 }
 
+extern int spyro_mp_title_options(void);
+
+static void draw_title_options(const ImGuiIO* io) {
+    static const char* const kLabel[2] = { "Room Setup", "Settings" };
+    const int lit = spyro_mp_title_options() - 1;
+    if (lit < 0) return;
+    /* Two buttons side by side under Spyro, in the colours of the menus. */
+    const float h = io->DisplaySize.y, shadow = fmaxf(1.f, roundf(h / 360.f)), size = h * .086f;
+    const float w = h * .450f, tall = h * .088f, gap = h * .022f, y = h * .928f;
+    ImDrawList* dl = ImGui_GetBackgroundDrawList();
+    ImGui_PushFontFloat(body_font(), size);
+    for (int i = 0; i < 2; ++i) {
+        const int on = i == lit;
+        const float x = io->DisplaySize.x * .5f + (i ? gap * .5f : -gap * .5f - w);
+        const ImVec2 p0 = { roundf(x), roundf(y - tall * .5f) }, p1 = { roundf(x + w), roundf(y + tall * .5f) };
+        const ImVec2 text = ImGui_CalcTextSize(kLabel[i]);
+        /* The font's capitals sit below the middle of its line. */
+        const ImVec2 pos = { roundf(x + (w - text.x) * .5f), roundf(y - text.y * .5f - size * .13f) };
+        ImDrawList_AddRectFilledEx(dl, p0, p1, on ? IM_COL32(104, 58, 146, 235) : IM_COL32(24, 12, 40, 190), h * .014f, 0);
+        ImDrawList_AddRectEx(dl, p0, p1, on ? IM_COL32(255, 222, 96, 255) : IM_COL32(200, 160, 60, 170),
+                             h * .014f, fmaxf(1.f, h * (on ? .0040f : .0025f)), 0);
+        ImDrawList_AddText(dl, (ImVec2){pos.x + shadow, pos.y + shadow}, IM_COL32(20, 10, 32, 230), kLabel[i]);
+        ImDrawList_AddText(dl, pos, on ? IM_COL32(255, 255, 255, 255) : IM_COL32(232, 220, 200, 255), kLabel[i]);
+    }
+    ImGui_PopFont();
+}
+
 extern int spyro_mp_retry_hint(unsigned* grey);
 
 static void draw_retry_hint(const ImGuiIO* io) {
@@ -839,6 +895,7 @@ static void ui_draw(const openpete_mod_ui_t* ui) {
     ImGuiIO* io = ImGui_GetIO();
     const float unit = io->DisplaySize.y / 18.0f;   /* one text line */
     draw_title_buttons(io);
+    draw_title_options(io);
     draw_retry_hint(io);
     draw_effects(io->DisplaySize.x, io->DisplaySize.y);
     draw_roster(io->DisplaySize.x, io->DisplaySize.y, unit);

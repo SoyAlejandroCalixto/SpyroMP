@@ -89,6 +89,10 @@ void openpete_host_input_pad_arrived(unsigned int joystick_id);
  *        input-lock path ignore it. */
 void openpete_host_input_sample(bool alt_held);
 
+/* Keeps the buttons held at the next sample from the game until each is
+ * released. Any thread. */
+void openpete_host_input_withhold(void);
+
 /** @brief Publish a neutral pad sample so the consumer has a valid slot 0 to stamp before the producer's first real sample.
  *
  * Required before starting a consumer on another thread: without it the

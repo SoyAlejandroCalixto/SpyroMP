@@ -19,11 +19,11 @@ config section set it.
 | Left stick | {{ key("key:pad.stick_up") }} <!-- id: key:pad.stick_up home --> {{ key("key:pad.stick_left") }} <!-- id: key:pad.stick_left --> {{ key("key:pad.stick_down") }} <!-- id: key:pad.stick_down --> {{ key("key:pad.stick_right") }} <!-- id: key:pad.stick_right --> | Left stick |
 | Start | {{ key("key:pad.start") }} <!-- id: key:pad.start home --> | Start |
 | Select | {{ key("key:pad.select") }} <!-- id: key:pad.select home --> | Back |
-| L1 | ++shift++ (left) <!-- id: key:pad.l1 home --> | Left shoulder |
-| L2 | ++ctrl++ (left) <!-- id: key:pad.l2 home --> | Left trigger |
+| L1 | {{ key("key:pad.l1") }} <!-- id: key:pad.l1 home --> | Left shoulder |
+| L2 | {{ key("key:pad.l2") }} <!-- id: key:pad.l2 home --> | Left trigger |
 | L3 | {{ key("key:pad.l3") }} <!-- id: key:pad.l3 home --> | Left stick click |
-| R1 | ++shift++ (right) <!-- id: key:pad.r1 home --> | Right shoulder |
-| R2 | ++ctrl++ (right) <!-- id: key:pad.r2 home --> | Right trigger |
+| R1 | {{ key("key:pad.r1") }} <!-- id: key:pad.r1 home --> | Right shoulder |
+| R2 | {{ key("key:pad.r2") }} <!-- id: key:pad.r2 home --> | Right trigger |
 | R3 | {{ key("key:pad.r3") }} <!-- id: key:pad.r3 home --> | Right stick click |
 
 Keyboard keys are positional: on a non-US layout the binding is the key in

@@ -38,7 +38,7 @@ Fullscreen is borderless, at the desktop's resolution.
 
 | | |
 | --- | --- |
-| Toggle | ++alt+enter++, a double-click in the window, the settings menu's **DISPLAY** row, the dev overlay's **Fullscreen** row |
+| Toggle | ++alt+enter++, the settings menu's **DISPLAY** row, the dev overlay's **Fullscreen** row |
 | Start fullscreen | `--fullscreen 1` <!-- id: knob:fullscreen home --> |
 | Default | windowed <!-- id: knob:fullscreen -->; the `openpete.toml` every package ships sets `fullscreen = true` <!-- id: knob:fullscreen @spyro-1 home -->, so each game starts fullscreen ([Config file](../customizing/config-file.md#the-shipped-file)) |
 

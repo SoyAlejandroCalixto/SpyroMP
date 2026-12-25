@@ -77,7 +77,8 @@ the axes and the mouse wheel do not take it.
 
 ### Mouse
 
-`mouse:` sources bind in `[keys.host]` and `[keys.mod.<id>]` only:
+`mouse:` sources bind in `[keys.host]` and `[keys.mod.<id>]`. In `[keys.pad]`
+only the mouse buttons bind, and only to controller buttons:
 
 | Source | Binds to |
 | --- | --- |
@@ -159,6 +160,9 @@ own file to use it.
 | `fillpick` (++p++), `fillpick_preview` (++h++), `fillpick_fill` (++y++), `fillpick_nofill` (++n++), `fillpick_none` (++b++), `fillpick_undo` (++u++) | the fill-tag inspector, a renderer development tool |
 
 ## Shared keys
+
+Two PlayStation buttons never share a key: binding one takes it from the other.
+The online actions `room_chat` and `room_players` may share any key or button.
 
 Two actions may share a key when they are never live at the same moment:
 the arrow keys drive both the d-pad and the settings menu, and ++w++ ++a++

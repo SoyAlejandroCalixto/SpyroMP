@@ -145,7 +145,7 @@ static void gulp_spawn(CPUState* cpu) {
  * there any more would keep it walking forever. */
 static void gulp_despawn(CPUState* cpu) {
     const uint32_t m = cpu->a0;
-    if (gulp_active()) {
+    if (gulp_active() || ripto_active()) {
         if (!in_ram(m) || gone_byte(m)) return;
         const int16_t bucket = (int16_t)(psx_mod_read_word(m + 0x34) & 0xFFFF);
         if (bucket >= 0) {

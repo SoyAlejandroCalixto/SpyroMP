@@ -640,8 +640,12 @@ removed during setup, so despawn alone does not establish a hit.
   Paired injection verified distant hits, bonuses, four scores of 8 and
   phase 3 on both clients. Forced challenge mode and ring states verified
   separation and late catch-up. The owner completed both the Ocean race
-  and orb challenge in game without issues. Challenge failure was not
-  separately reported.
+  and orb challenge in game without issues.
+- The challenge rings were shared until 2026-12-26. They are personal now,
+  as in the other courses. Paired runs with forced entry and ring states:
+  3 and 1 rings stayed separate (the previous build merged them into 4),
+  each player failed alone, one player's win left the partner's ride
+  running, both won at once with one orb each, and race hits still synced.
 
 ## Metro, Icy and Canyon Speedway races (35, 45, 55)
 
@@ -719,6 +723,66 @@ decision: loot reaches the water before a partner could get there.
   The orb is sent during the award dialogue and the results menu. Before
   that, the peer waited until the winner left the menu. A guest without the race win received
   its 400 gems. Its access to the offer follows from the code, not tested.
+
+### Icy Speedway orb challenge (level 45, index 19), audit 2026-12-26
+
+Source: NTSC-U level_45/moby_update and paired isolated runs. Types in hex.
+
+- Actor 84 (28A) is the ice block. Breaking it frees Hunter, actor 16
+  (28B), state 3 to 0. Fixed actors 18 to 67 (290) are the 50 targets,
+  20 active at a time. AI +0x10 is the path node where each one expires.
+- Accepting sets 0x8006ABF8 at 0x80078278. Hunter follows a path of 102
+  nodes and tows the local Spyro (action 0x3C) through actor 28C, stored
+  in g_Spyro +0x218. Target state 2 adds one to 0x80066FEC at 0x80079134.
+  The controller needs 50 at 0x800786F0. One missed target sets
+  0x8006ABF9 at 0x80079114.
+- The race sampler is off while 0x8006ABF8 is set, so targets, count and
+  failure stay local. Injected target state 2, native tow, expiry and
+  award: guest alone, both at once, a failure at 5 followed by a retry to
+  50, and a partner hitting race targets meanwhile. Every finisher got
+  dialogue 6 and one orb, total 1.
+- During the ride a dynamic 28C in state 0 is the glider over Spyro. Actor
+  16 is the vehicle, and three 29B at its position are Hunter (states 0 to 3,
+  animated) and two wakes (4 and 5). The mod draws all of them for the
+  partner: glider in the item field, actor 16 in the Sparx field with the
+  animation words of 29B in its first eight bytes. A second 28C (state 1,
+  behind Hunter) is not sent. No rope shows in the rider's own view either.
+- Not tested: real steering, a player leaving mid-ride, repeat after the
+  orb, three players.
+
+### Canyon Speedway orb challenge (level 55, index 24), audit 2026-12-26
+
+Sources: NTSC-U level_55/moby_update and moby_spawn assembly and isolated
+host and guest runs in .ignore/canyon. Types in hex. Rail shooter: Spyro
+rides a flyer along a fixed path and must shoot 25 targets.
+
+- Actor 33 (2C5) gives the challenge. AI +2 is the dialogue: 1 offer, 2
+  accepted, 4 failure, 5 repeat win, 6 first win, 7 retry accepted. AI +4 is
+  the answer (2 or 7 starts). The offer needs the all-in-one race word.
+- 0x8006ABF8 = running, ABF9 = failed, ABFA = won. All are stored in the
+  checkpoint and followed by a personal reload, as in Metro.
+- Actor 34 (2C6) is the flyer. AI +0 is the path (node count at +0, current
+  node at +2). AI +0x18 and +0x1C are the aim, +0x38 the locked target. It
+  writes the local Spyro and camera every tick, so it must stay local.
+  Circle spawns a dynamic 2CA, which homes on the lock (0x80078BE4).
+- Actors 35 to 59 (2C7) are the targets. AI +0 is the flyer's index, +4 the
+  node where it appears, +8 its last node, +0xC how it moves. They stay
+  hidden while ABF8 is 0. A hit enters state 2 and adds 1 to 0x80066FEC
+  (0x800793CC). A single target left behind sets ABF9 (0x80078EC4).
+- 25 hits set ABFA (0x800781D8) and start dialogue 6 or 5 (0x80061970 +
+  0x108), as in the other speedways.
+- **Seen**: solo, guest alone, host alone, both at once, a second win after
+  the partner's, failure with 5 hits and restart from 0, and a partner racing.
+  Attempts stay separate. Each client ends with orb 1 and total 1. The orb
+  reaches the partner during the award dialogue. A later win shows dialogue 5.
+  Race hits did not reach the challenge.
+- During the ride 0x8006A250 is set, so the partner gets visible = 2 and
+  hides his model. The 2C6 model includes Spyro, so the mod sends it in the
+  item field and the partner sees the flyer with its rider (screenshots).
+  Shots and targets stay private. The partner's own actor 34 stays idle.
+- Injected: the race win, the position beside the NPC and the lock on each
+  target. Talk, shots, hits, failure, award and results ran natively. Not
+  tested: manual aiming, the guest leaving mid-ride, re-entry, three players.
 
 ### Speedway victory before confirmation
 
@@ -2439,3 +2503,93 @@ closes and is not moved. The ox keeps its HP when the starter dies, and the othe
   no longer damage anything in any level. **Seen** with launched shots, both roles.
 - The Inventor clears the wave of a Spyro outside the arena (distance call returning at 0x8007CBA0),
   so a last shot from there gave nobody the orb for 30 s. The finisher now passes that check. **Seen**
+
+## Ripto's Arena (level 66, overlay 33): audit and fixes, 2026-12-26
+
+Sources: NTSC-U overlay read from a RAM dump, solo runs and isolated host and guest pairs. Since the audit the
+fight runs in `spyro_mp_ripto.h`: one client leads it, as in Gulp's Overlook. See "Fixes" below.
+
+Native facts:
+
+- Eight fixed mobys. 0 is Gulp (0x2B0, update 0x80077478), 1 the flying mount (0x2AD, 0x800759C8), 2 is Ripto
+  (0x2AF, 0x8007EF20), 3 drops the orbs (0x2AC, 0x80075520), 5 is Elora (0x288). The spawn function is
+  0x800881B0. State 0x63 hides an actor that is waiting for its phase.
+- Ripto AI: +4 HP (s8, 60 at the start), +5 HP left before the next step, +6 phase, +8 set up, +0x2C to +0x38
+  four links to local 0x262 actors that he shows before a shot, +0x44, +0x48 and +0x4C links to mobys 0, 1 and 3,
+  +0x5C hits taken in a row, +0x6C sound handle.
+- Phases: 0 to 2 on foot, 3 on Gulp (HP back to 80), 4 in the air (HP back to 80), 5 beaten. State 0x62 to 0x64
+  is the change. State 0x64 adds one to the phase at 0x8007F338 and sets up the next one on each client.
+- On foot and on Gulp only 0x140000 in moby +0x18 lowers HP (0x80080DAC, 0x800775F0). That is a power shot
+  (0x100000) and the supercharge (0x40000). A normal flame or charge only knocks Ripto back. **Seen** with injected flags.
+- Phase 4 gives the local Spyro flight (0x8006A1B8 = 1) and superflame (0x8006A1C8). Each hit takes 10.
+- Orbs are 0x2B9, dynamic, and fall with a local random heading. AI +0x14 is the power. Three orbs give it.
+  0x80067084 is the count of the local Spyro and 0x80067088 Ripto's. Spyro takes one within 0x3E8.
+- Spyro's power also lives in Ripto's AI: +0x80 type, +0x8C orbs spent (3), +0x62 its timer. Ripto's own is
+  +0x84, +0x88, +0x94 and +0x98. When +0x62 ends, 0x8007F7DC takes +0x8C from the local count. The timers of the
+  powers are 0x8006A1C8 (type 0, shot 0x1E3), 0x8006A1D4 (type 1, shot 0x2C2) and 0x8006A1D8 (type 2, supercharge
+  through 0x8006A1BC). Real hits set 0x100000 with either shot and 0x60000 with the supercharge. **Seen**
+- Ripto stays idle until the local Spyro acts or hits him (AI +9). A test with still players never starts.
+- The victory (0x8007F71C) sets the level flag and 0x800646AE = 1 and calls 0x80019230(15), which loads level 80.
+
+More native facts, read from the overlay (static unless marked):
+
+- Between phases 0, 1 and 2 only AI +6 changes (0x80080EA0). States 0x62, 0x63 and 0x64 are for 2 to 3, 3 to 4 and
+  4 to 5. State 0x63 waits for Ripto's moby +0x49 = 1, which the scene director sets (type 0x424, update 0x80087764).
+  Writing phase, state 0x63 and +0x49 = 1 skips the scene and the native code sets up the next part. **Seen**
+- Ripto AI fields that only make sense on their own client: +0x18 to +0x3B, +0x44 to +0x4F, +0x5C, +0x62 (Spyro's
+  power timer), +0x6A (trail ring index), +0x6C (sound), +0x80 and +0x8C (Spyro's power). All HP is in +4, also
+  for hits on Gulp (0x80077854) and on the bird, whose hit counts at the end of its state 2.
+- Gulp AI: +0x34 and +0x64 fixed pointers, +0x4C and +0x50 the two 0x2EA on his back, +0x54 sound, +0x88 the orb he
+  is after, +0xA0 and +0xA4 texture handles (freed with 0x80050640).
+- Bird AI: +4 and +0x38 point to its routes. The cursors live in the routes, not in the AI: s16 +2 in both and the
+  direction in s16 +0xA of the first.
+- Orb 0x2B9 AI: +0 velocity, +0xC ticks at rest, +0x10 pointer to Ripto, +0x14 power. State 3 rests. Moby +0x49 not 0
+  means Ripto takes it. The dropper copes with a spawn that returns 0 and allows three at once.
+- Shots 0x2B7 and 0x2EB (update 0x8007A634): s16 velocity x, y, z, and a sound handle in the high half of word 1.
+  Spawns return at 0x80080888, 0x80082DD0 and 0x8007FD34. 0x2EB homes on the local Spyro.
+- Gulp's rockets 0x2DA (0x8007DC1C, spawn returns at 0x800790A4) hang from him in states 0 and 1, fly in 2 and
+  explode in 3. His wave 0x2E6 (0x8007E2C0, returns at 0x80079614) leaves 0x2E8 trails on its own.
+- Spyro's shot 0x2C2 (0x8007B7D8): three words of velocity and a timer. State 0 flies, 1 and 2 explode.
+- The spawner of ring 0x2C3 does not cope with a spawn that returns 0 (0x80080B40).
+
+Fixes, all in `spyro_mp_ripto.h` unless noted (**Seen** in isolated pairs, both roles where it matters):
+
+- Every actor of the level is local. The leader streams the four bodies and their AI without the fields above.
+  The lead follows the player nearest to Ripto, goes to whoever lands a hit, and passes on after 45 frames of silence.
+- A room of an earlier part of the fight is never followed, and a client that is behind skips to the current part.
+  A late join in parts 2 and 3, and a partner who died in the air, catch up. The victory is kept.
+- Each client plays the scenes between parts by itself, started by the leader's state 0x62.
+- Orbs carry an id. Whoever takes one tells the others. Spyro's power and orb count are personal, Ripto's are shared.
+- Shots 0x2B7, 0x2EB, 0x2DA and 0x2E6 are rows of `spyro_mp_shots.h`, thrown only by the leader.
+- Shot 0x2C2 is shown to the others as a harmless copy, next to 0x1E3 in `spyro_mp_world.c`.
+- The Despawn guard of Gulp's Overlook covers this level too.
+- Verified: supercharge and 0x2C2 hits with the partner closer (HP equal down to the next part), twelve changes to the
+  air without a freeze, five on foot, hits by both at once, the leader dying, leaving and losing the connection,
+  three players, the ending with a partner dead shortly before, and a join after the victory.
+- Not verified: real aim and harm in the air, visuals, high latency, Elora's entrance with two players.
+- The run logs show "reached no device" while level 80 loads. The build without these fixes shows it too.
+
+Failures of the generic stream before the fixes (**Seen**):
+
+- Freeze, on foot. AI +0x2C to +0x38 are streamed, but the 0x262 actors only exist on the sender. Ripto despawns
+  them and Despawn loops at 0x8004134C with RA = 0x80082E28. Three runs: host once, guest twice, one of them
+  seconds after the start.
+- Freeze, from Gulp to the air. The partner gets there a few ticks earlier and its despawn of Gulp (moby 0) is
+  replicated. The local 0x8007F5E0 despawns him again and loops with RA = 0x8007F5E8. One of seven transitions.
+- Reset. A client that loads the level brings a fresh Ripto, and the copy of the closest player wins. A late join
+  in phase 3 took the host back to phase 0. A partner who died in phase 4 undid the victory of the other (state
+  0x63, HP -6, back to phase 0 before the ending), who then fell and died. Both roles.
+- Lost hits. With the partner closer, hits by the supercharge and by shot 0x2C2 are undone (60, 50, 60). A player
+  can finish the phase alone, and the partner's copy then resets it. Shot 0x1E3 works in both roles, since
+  `shot_damage` holds what it hits.
+- Orbs are personal. One taken by a player stays for the other, and Ripto's count differs between clients.
+- Spyro's power is streamed inside Ripto's AI. When one player's power ends, a partner with two orbs loses them.
+- Shots 0x2B7 are personal. Two players 14000 units apart each saw them fly at themselves.
+
+Working (**Seen**): the three phase changes, flight for both, and the ending with both alive (flag 0x800646AE = 1
+and level 80 on both clients).
+
+Injected: positions, HP before the last hit of each phase, most phase hits, power timers and falls. Real shots and
+charges were only used on foot.
+Eight test clients left the level (seven to level 50, one to the title) with no call from the script. It did not
+happen again in the last fifteen pairs. Cause unknown.

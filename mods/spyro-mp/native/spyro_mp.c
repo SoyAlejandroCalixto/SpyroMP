@@ -237,9 +237,46 @@ static void on_present(const openpete_present_ctx_t* ctx) {
 }
 
 /* The array the moby pass walks, with the remote Sparx and carried objects:
- * (2 * MAX + 1) mobys of 0x58 bytes, from guest_alloc at entry (the engine refuses mod data in the
+ * (5 * MAX + 1) mobys of 0x58 bytes, from guest_alloc at entry (the engine refuses mod data in the
  * kernel area below 0x10000, where the recomp port kept it). */
 static uint32_t s_sparx_array;
+
+/* What a speedway's orb ride puts around Spyro. The targets stay private; the
+ * others only see the ride. Canyon: the flyer, whose model includes him. Icy:
+ * his glider as the item, and Hunter, who tows it, in the place of Sparx.
+ * Speedways have neither Sparx nor objects to carry. */
+#define LEVEL_ICY      45u
+#define LEVEL_CANYON   55u
+#define CHALLENGE_ON   0x8006ABF8u
+#define RIDE_DISTANCE  96u /* draw distance of the ride's targets, up from 32 */
+enum { ICY_HUNTER = 16, CANYON_FLYER = 34, TYPE_HUNTER = 0x28B, TYPE_GLIDER = 0x28C,
+       TYPE_HUNTER_PART = 0x29B, TYPE_FLYER = 0x2C6 };
+
+static uint32_t moby_kind(uint32_t m) { return psx_mod_read_word(m + 0x34) >> 16; }
+
+/* 28B is only one part of Hunter. Three 29B follow it: one animated, whose
+ * animation words travel in the first eight bytes, and two wakes (4 and 5). */
+static uint32_t draw_hunter_parts(uint32_t at, const uint8_t* hunter) {
+    static const uint8_t states[] = {0, 4, 5};
+    if (!(rd32(hunter, 0) | rd32(hunter, 4))) return at;
+    for (int i = 0; i < 3; ++i) {
+        uint8_t part[SPYRO_MP_SPARX];
+        const int state = states[i];
+        memcpy(part, hunter, sizeof part);
+        memset(part, 0, 0x0C);
+        wr32(part, 0x34, (int32_t)(TYPE_HUNTER_PART << 16 | 0xFFFF));
+        wr32(part, 0x38, 0x00100000);
+        wr32(part, 0x3C, state ? 0x01000000 | state << 8 | state : rd32(hunter, 0));
+        wr32(part, 0x40, state ? (int32_t)0xFF000190 : rd32(hunter, 4));
+        part[0x45] = 0xFD;
+        wr32(part, 0x48, 0x01FF0000 | state);
+        wr32(part, 0x4C, (int32_t)(0x00400200 | RIDE_DISTANCE));
+        wr32(part, 0x50, 0x00FF0000);
+        write_ram(at, part, sizeof part);
+        at += SPYRO_MP_SPARX;
+    }
+    return at;
+}
 
 static void draw_sparx(CPUState* cpu) {
     if (!s_sparx_array) return;
@@ -248,6 +285,11 @@ static void draw_sparx(CPUState* cpu) {
         if (s_draw[i].has_sparx) {
             write_ram(at, s_draw[i].sparx, SPYRO_MP_SPARX);
             at += SPYRO_MP_SPARX;
+            if (rd32(s_draw[i].sparx, 0x34) >> 16 == TYPE_HUNTER) {
+                psx_mod_write_word(at - SPYRO_MP_SPARX, 0);
+                psx_mod_write_word(at - SPYRO_MP_SPARX + 4, 0);
+                at = draw_hunter_parts(at, s_draw[i].sparx);
+            }
         }
         if (s_draw[i].has_item) {
             write_ram(at, s_draw[i].item, SPYRO_MP_SPARX);
@@ -711,12 +753,40 @@ enum { ITEM_TICKS = 300, ITEM_STILL = 20 };
 
 static uint32_t moby_index(uint32_t m) { return (m - psx_mod_read_word(SPYRO_MP_MOBYS_PTR)) / SPYRO_MP_SPARX; }
 
+static void publish_ride(SpyroMpSnapshot* me) {
+    const uint32_t array = psx_mod_read_word(SPYRO_MP_MOBYS_PTR);
+    if (!me->visible || array < 0x80000000u || !psx_mod_read_byte(CHALLENGE_ON)) return;
+    uint32_t ride = 0;
+    if (me->level == LEVEL_CANYON) {
+        const uint32_t m = array + CANYON_FLYER * SPYRO_MP_SPARX;
+        if (moby_kind(m) == TYPE_FLYER && psx_mod_read_byte(m + 0x48) == 1) ride = m;
+    } else {
+        const uint32_t hunter = array + ICY_HUNTER * SPYRO_MP_SPARX;
+        if (moby_kind(hunter) != TYPE_HUNTER || psx_mod_read_byte(hunter + 0x48) != 2) return;
+        read_ram(hunter + 0x0C, me->sparx + 0x0C, SPYRO_MP_ITEM);
+        me->sparx[0x4C] = RIDE_DISTANCE;
+        uint32_t m = psx_mod_read_word(MOBYS_SPAWNED);
+        if (m < array) return;
+        for (int i = 0; i < 0x100 && psx_mod_read_byte(m + 0x48) != 0xFF; ++i, m += SPYRO_MP_SPARX) {
+            const uint32_t part = psx_mod_read_byte(m + 0x48);
+            /* Another 28C, in state 1, belongs to Hunter. */
+            if (moby_kind(m) == TYPE_GLIDER && !part) ride = m;
+            if (moby_kind(m) == TYPE_HUNTER_PART && part < 4) read_ram(m + 0x3C, me->sparx, 8);
+        }
+    }
+    if (!ride || !psx_mod_read_byte(ride + 0x4C)) return;
+    read_ram(ride + 0x0C, me->item, SPYRO_MP_ITEM);
+    me->item[0x4C - 0x0C] = RIDE_DISTANCE;
+    me->item_index = (uint16_t)moby_index(ride);
+}
+
 /* Follow the object from the mouth until it lands, breaks or stops. */
 static void publish_item(SpyroMpSnapshot* me) {
     static uint32_t item, type, pos[3];
     static int ticks, still;
     const uint32_t array = psx_mod_read_word(SPYRO_MP_MOBYS_PTR), mouth = psx_mod_read_word(MOUTH_STATE);
     const uint32_t held = psx_mod_read_word(MOUTH_MOBY);
+    if (me->level == LEVEL_ICY || me->level == LEVEL_CANYON) { item = 0; publish_ride(me); return; }
     if (!me->visible || !me->level || spyro_mp_world_shares_items(me->level)) { item = 0; return; }
     if ((mouth == 3 || mouth == 4) && array >= 0x80000000u && held >= array &&
         held < array + 0x400u * SPYRO_MP_SPARX && (held - array) % SPYRO_MP_SPARX == 0) {
@@ -790,7 +860,8 @@ static void collect_ghosts(const SpyroMpSnapshot* me, uint32_t state, uint32_t l
             memcpy(g->item + 0x0C, p->cur.item, SPYRO_MP_ITEM);
         }
         g->effect = now - p->cur_time < 0.18 ? p->cur.effect : 0;
-        g->has_sparx = (p->cur.sparx[0x37] << 8 | p->cur.sparx[0x36]) == 0x78;
+        const uint32_t companion = (uint32_t)rd32(p->cur.sparx, 0x34) >> 16;
+        g->has_sparx = companion == 0x78 || (level == LEVEL_ICY && companion == TYPE_HUNTER);
         memcpy(g->name, p->name, SPYRO_MP_NAME_LEN);
         g->name[SPYRO_MP_NAME_LEN - 1] = 0;
         /* Smooth the position between the last two snapshots. */
@@ -1031,7 +1102,7 @@ int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
     api->register_shutdown_hook(self, on_shutdown);
     api->register_present_hook(self, on_present);
     void* view = NULL;
-    s_sparx_array = api->guest_alloc(self, (2u * SPYRO_MP_MAX_PLAYERS + 1u) * SPYRO_MP_SPARX, 8u, 0u, &view);
+    s_sparx_array = api->guest_alloc(self, (5u * SPYRO_MP_MAX_PLAYERS + 1u) * SPYRO_MP_SPARX, 8u, 0u, &view);
     if (!s_sparx_array) api->log(self, OP_MOD_LOG_WARN, "no guest memory for the remote Sparx; they are not drawn");
     s_prims = api->guest_alloc(self, 2u * PRIM_HALF, 8u, 0u, &view);
     if (!s_prims) api->log(self, OP_MOD_LOG_WARN, "no guest memory to draw the others apart; a crowded scene may overflow");

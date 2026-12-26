@@ -212,6 +212,8 @@ static int speedway_level(unsigned level) {
 #define W_SHOT_LEN    32
 #define W_BUBBLE_TYPE 0x1F8u
 #define W_BUBBLE_LEN  44
+#define W_FIREBALL_TYPE 0x2C2u     /* what Spyro spits with a power of the last fight */
+#define W_FIREBALL_LEN  40
 #define W_SPYRO_GROUND 0x8006A134u /* g_Spyro + 0x144: moby the local Spyro stands on */
 #define W_SPYRO_ADDR  0x80069FF0u  /* Spyro x,y,z (s32) */
 #define W_MOBYS_PTR   0x80066F14u  /* pointer to the level's moby array */
@@ -235,6 +237,7 @@ static int speedway_level(unsigned level) {
 #define W_DRAGON_SHORES 65
 #define W_GULP 46
 #define W_GULP_SPAWN 0x8007A9A0u
+#define W_RIPTO 66
 #define W_MAGMA 43
 #define W_FRACTURE 44
 static int skelos_local(int i, uint32_t type);
@@ -254,6 +257,9 @@ static int magma_local(int i, uint32_t type);
 static int gulp_local(int i, uint32_t type);
 static void gulp_spawn(CPUState* cpu);
 static void gulp_despawn(CPUState* cpu);
+static int ripto_active(void);
+static int ripto_local(int i, uint32_t type);
+static void ripto_spawn(CPUState* cpu);
 static int shady_local(int i, uint32_t type);
 static int cloud_active(void);
 static int cloud_local(int i, uint32_t type);
@@ -423,6 +429,7 @@ int spyro_mp_world_init(openpete_mod_t* self) {
     if (shots_init(self) != 0) return -1;
     if (g_mp_api->override_ovl(self, 25u, W_GULP_SPAWN, gulp_spawn) != 0 ||
         g_mp_api->override_addr(self, 0x8004132Cu, gulp_despawn) != 0) return -1;
+    if (g_mp_api->override_ovl(self, 33u, 0x800881B0u, ripto_spawn) != 0) return -1;
     if (g_mp_api->override_addr(self, 0x8004D984u, speedway_result_label) != 0) return -1;
     if (g_mp_api->override_ovl(self, 9u, 0x8006F7A8u, h_update_actors) != 0) return -1;
     if (g_mp_api->override_addr(self, 0x8003873Cu, yeti_room_check) != 0) return -1;
@@ -688,6 +695,7 @@ static int local_script_actor(int i, uint32_t type) {
     if (s_level == W_FRACTURE && fracture_local(i, type)) return 1;
     if (s_level == W_MAGMA && magma_local(i, type)) return 1;
     if (s_level == W_GULP && gulp_local(i, type)) return 1;
+    if (s_level == W_RIPTO && ripto_local(i, type)) return 1;
     if (s_level == W_SHADY && shady_local(i, type)) return 1;
     if (s_level == W_CLOUD_TEMPLES && cloud_local(i, type)) return 1;
     if (s_level == W_MARSH && marsh_local(i, type)) return 1;
@@ -1668,6 +1676,8 @@ static void run_anim(const uint8_t* msg) {
 #include "spyro_mp_robotica.h"
 #include "spyro_mp_metropolis.h"
 #include "spyro_mp_balls.h"
+static void shots_spawn(CPUState* cpu);
+#include "spyro_mp_ripto.h"
 #include "spyro_mp_shots.h"
 #include "spyro_mp_plant.h"
 #include "spyro_mp_jar.h"
@@ -3957,7 +3967,8 @@ static void shot_damage(CPUState* cpu) {
     const uint32_t shot = in_ram(cpu->sp + 0x17) ? psx_mod_read_word(cpu->sp + 0x14) : 0;
     const uint32_t slot = s_base && shot >= s_base ? (shot - s_base) / W_MOBY : W_MAX_MOBYS;
     if (slot >= W_MAX_MOBYS || !in_ram(shot + W_MOBY - 1) || (shot - s_base) % W_MOBY ||
-        (moby_type(shot) != W_SHOT_TYPE && !(s_level == W_AQUARIA && moby_type(shot) == W_BUBBLE_TYPE))) {
+        (moby_type(shot) != W_SHOT_TYPE && !(s_level == W_AQUARIA && moby_type(shot) == W_BUBBLE_TYPE) &&
+         !(s_level == W_RIPTO && moby_type(shot) == W_FIREBALL_TYPE))) {
         g_mp_api->base(cpu);
         return;
     }
@@ -4028,7 +4039,8 @@ static void shot_tick(int n_others) {
         const uint32_t m = s_base + (uint32_t)i * W_MOBY;
         if (!in_ram(m + 0x57) || psx_mod_read_byte(m + 0x48) == 0xFF) break;
         const uint32_t ai = psx_mod_read_word(m);
-        const int bubble = s_level == W_AQUARIA && moby_type(m) == W_BUBBLE_TYPE;
+        const int fireball = s_level == W_RIPTO && moby_type(m) == W_FIREBALL_TYPE;
+        const int bubble = fireball || (s_level == W_AQUARIA && moby_type(m) == W_BUBBLE_TYPE);
         if ((!bubble && moby_type(m) != W_SHOT_TYPE) || psx_mod_read_byte(m + 0x48) >= 0x80 ||
             psx_mod_read_byte(m + 0x3A) != 0xFF || !in_ram(ai) ||
             (bubble ? (!in_ram(ai + 19) || psx_mod_read_byte(m + 0x48) != 0)
@@ -4049,7 +4061,7 @@ static void shot_tick(int n_others) {
         put32(msg, &len, psx_mod_read_word(m + 0x44));
         /* Aquaria uses three words of velocity, a lifetime and spiral
          * phase, then the rotation used to rebuild velocity each frame. */
-        for (int off = 0; off < (bubble ? 20 : 8); off += 4)
+        for (int off = 0; off < (fireball ? 16 : bubble ? 20 : 8); off += 4)
             put32(msg, &len, psx_mod_read_word(ai + off));
         if (spyro_mp_net_send_msg(msg, len)) ++s_shot_sent;
     }
@@ -4061,7 +4073,8 @@ static void shot_tick(int n_others) {
  * update's trail setup here and mark it done (+0x49). The trail record and
  * sound handle stay local. */
 static void shot_receive(const uint8_t* msg, int bubble) {
-    const unsigned type = bubble ? W_BUBBLE_TYPE : W_SHOT_TYPE;
+    const int fireball = s_level == W_RIPTO;    /* like a bubble, with one word less */
+    const unsigned type = !bubble ? W_SHOT_TYPE : fireball ? W_FIREBALL_TYPE : W_BUBBLE_TYPE;
     const uint32_t fn = psx_mod_read_word(W_SPAWN_FN_PTR);
     const uint32_t slot = psx_mod_read_word(W_SPAWN_NEXT), limit = psx_mod_read_word(W_SPAWN_LIMIT);
     if (!s_cpu || !in_ram(fn) || !in_ram(slot) || !in_ram(limit) ||
@@ -4081,7 +4094,7 @@ static void shot_receive(const uint8_t* msg, int bubble) {
     uint32_t w;
     for (int k = 0; k < 3; ++k) { memcpy(&w, msg + 8 + 4 * k, 4); psx_mod_write_word(m + 0x0C + 4u * (uint32_t)k, w); }
     memcpy(&w, msg + 20, 4); psx_mod_write_word(m + 0x44, w);
-    for (int off = 0; off < (bubble ? 20 : 8); off += 4) {
+    for (int off = 0; off < (bubble ? (fireball ? 16 : 20) : 8); off += 4) {
         memcpy(&w, msg + 24 + off, 4);
         psx_mod_write_word(ai + off, w);
     }
@@ -4611,6 +4624,10 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         if (gulp_active()) gulp_receive(msg, len, from);
         return;
     }
+    if (msg[0] == 'V' && len >= 4 && msg[1] == W_RIPTO) {
+        if (ripto_active()) ripto_receive(msg, len, from);
+        return;
+    }
     if (len == sizeof(MagmaRoom) && msg[0] == 'V' && msg[1] == W_MAGMA) {
         if (magma_active()) magma_receive(msg, from);
         return;
@@ -4678,7 +4695,7 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         sunny_receive(msg, len, from);
         return;
     }
-    const int bubble = len == W_BUBBLE_LEN && s_level == W_AQUARIA;
+    const int bubble = (len == W_BUBBLE_LEN && s_level == W_AQUARIA) || (len == W_FIREBALL_LEN && s_level == W_RIPTO);
     if ((len == 8 && msg[0] == 'X') || ((len == W_SHOT_LEN || bubble) && msg[0] == 'F')) {
         uint16_t level;
         uint32_t base;
@@ -4988,6 +5005,7 @@ void spyro_mp_world_reset(void) {
     memset(&fracture, 0, sizeof fracture);
     memset(&magma, 0, sizeof magma);
     memset(&gulp, 0, sizeof gulp);
+    memset(&ripto, 0, sizeof ripto);
     memset(&jars, 0, sizeof jars);
     s_plate_latched = 0;
     s_water_finished = 0;
@@ -5194,6 +5212,8 @@ static void world_vblank(CPUState* cpu) {
     if (level == W_MAGMA && state == 3) magma_reload();
     gulp_always(level, demo ? -1 : my_slot);
     if (level == W_GULP && state == 3) gulp_reload();
+    ripto_always(level, demo ? -1 : my_slot);
+    if (level == W_RIPTO && state == 3) ripto_reload();
     if (level == W_SHADY && state == 3) shady_reload();
     if (level == W_CLOUD_TEMPLES && state == 3) cloud_reload();
     if (my_slot < 0 || demo || state == 3 || level != s_level || base != s_base) shots_clear();
@@ -5220,10 +5240,10 @@ static void world_vblank(CPUState* cpu) {
         /* A racer at a pause or conversation is still in the attempt.
          * Keep the last snapshot alive without running any actors here. */
         if (same && (state == 4 || state == 1) && speedway_level(level) && course.attempt &&
-            !course.out && !course.orb && !psx_mod_read_byte(0x8006ABF8u) && s_frame % 15 == 0)
+            !course.out && !psx_mod_read_byte(0x8006ABF8u) && s_frame % 15 == 0)
             spyro_mp_net_send_msg(&course, sizeof course);
         if (same && state == 2 && speedway_level(level) && course.attempt &&
-            !course.orb && course.hits != UINT32_MAX && !psx_mod_read_byte(0x8006ABF8u)) {
+            course.hits != UINT32_MAX && !psx_mod_read_byte(0x8006ABF8u)) {
             speedway_tick(my_slot, 1, 1);
             return;
         }
@@ -5357,6 +5377,7 @@ static void world_vblank(CPUState* cpu) {
     if (fracture_active()) fracture_tick(&me, peers, n);
     if (magma_active()) magma_tick(&me, peers, n);
     if (gulp_active()) gulp_tick(&me, others, n_others);
+    if (ripto_active()) ripto_tick(&me, others, n_others);
     if (shady_active()) shady_tick(&me, peers, n);
     if (cloud_active()) cloud_tick(&me, others, n_others, peers, n);
     if (marsh_active()) marsh_tick(&me, peers, n);

@@ -39,7 +39,7 @@ typedef struct SpyroMpSnapshot {
     uint16_t game_state;             /* game state word (0 = gameplay) */
     uint8_t  block[SPYRO_MP_BLOCK];  /* raw Spyro state */
     uint8_t  shadow[SPYRO_MP_SHADOW];/* raw shadow state (ground point under Spyro) */
-    uint8_t  sparx[SPYRO_MP_SPARX];  /* raw Sparx moby */
+    uint8_t  sparx[SPYRO_MP_SPARX];  /* raw Sparx moby, or Hunter in Icy's orb ride */
     uint8_t  flame[SPYRO_MP_FLAME];  /* raw flame breath state */
     uint32_t frame;
     uint32_t attack_id;

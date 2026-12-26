@@ -12,7 +12,7 @@
 #define SF_WORDS 6
 enum { SF_NONE, SF_OURS, SF_COPY, SF_HELD, SF_DONE };  /* SF_HELD: a rock still in the hand */
 enum { SM_FLIES = 1, SM_ENDS, SM_HIT };
-enum { SH_STREAM = 1, SH_FACE = 2, SH_HAND = 4, SH_LAUGHS = 8 };
+enum { SH_STREAM = 1, SH_FACE = 2, SH_HAND = 4, SH_LAUGHS = 8, SH_SOUND = 16 };  /* SH_SOUND: a sound handle in the high half of its word 1 */
 
 typedef struct {
     uint16_t level, shooter, shot;
@@ -57,6 +57,12 @@ static const ShotKind shot_kind[] = {
      * their trail and tells everyone which saucers fell. */
     {W_METROPOLIS, 0x291, 0x29E, 0x80081548u, {0x800805E4u}, 0x32, {3, 5, 0x32, 0x33}, {8, 8}, 0x47, 0x5A, 0x30, SH_FACE},
     {W_METROPOLIS, 0x252, 0x1BE, 0x80081548u, {0}, 0x32, {0x32, 0x33, 0x34, NO}, {NO, NO}, 0x47, 0x5A, 0x03, SH_FACE | SH_HAND},
+    /* Ripto's Arena: his shots on foot and on Gulp, in the air, and Gulp's rockets and
+     * waves. spyro_mp_ripto.h decides who throws. */
+    {W_RIPTO, 0x2AF, 0x2B7, 0x800881B0u, {0x80080888u, 0x80082DD0u}, 1, {NO, NO, NO, NO}, {NO, NO}, 1, 2, 0x27, SH_STREAM | SH_SOUND},
+    {W_RIPTO, 0x2AF, 0x2EB, 0x800881B0u, {0x8007FD34u}, 1, {NO, NO, NO, NO}, {NO, NO}, 1, 2, 0x27, SH_STREAM | SH_SOUND},
+    {W_RIPTO, 0x2B0, 0x2DA, 0x800881B0u, {0x800790A4u}, 0x42, {NO, NO, NO, NO}, {NO, NO}, 3, 3, 0x0F, SH_STREAM},
+    {W_RIPTO, 0x2B0, 0x2E6, 0x800881B0u, {0x80079614u}, 0x44, {NO, NO, NO, NO}, {NO, NO}, 1, 1, 0x16, SH_STREAM},
 };
 #undef NO
 #define SF_KINDS ((int)(sizeof shot_kind / sizeof *shot_kind))
@@ -124,6 +130,7 @@ static int shot_find(uint32_t shooter, uint32_t shot) {
 
 static int shot_aims(int i) {
     const uint32_t m = shot_enemy(i);
+    if (s_level == W_RIPTO) return !s_shot_n || ripto.lead;
     return !s_shot_n || we_own_moby(m, &s_shot_me, s_shot_players, s_shot_n);
 }
 
@@ -205,7 +212,8 @@ static void shot_put(uint32_t m, const ShotMsg* f, int all) {
     for (uint32_t b = 0; b < 20; ++b)
         if ((all && b != 0x11) || (b >= 8 && b <= 10) || b == 12) psx_mod_write_byte(m + 0x3C + b, f->body[b]);
     for (uint32_t w = 0; w < SF_WORDS; ++w)
-        if ((shot_kind[f->kind].words >> w & 1) && f->ai[w] >> 24 != 0x80) psx_mod_write_word(ai + 4 * w, f->ai[w]);
+        if (w == 1 && shot_kind[f->kind].flags & SH_SOUND) wr16(ai + 4, (uint16_t)f->ai[1]);
+        else if ((shot_kind[f->kind].words >> w & 1) && f->ai[w] >> 24 != 0x80) psx_mod_write_word(ai + 4 * w, f->ai[w]);
 }
 
 /* Where an enemy keeps the pointer to the shot in its hands. */

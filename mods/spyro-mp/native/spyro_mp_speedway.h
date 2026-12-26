@@ -1,7 +1,8 @@
-/* Each bit names a fixed objective, never a spawned effect. Keep the two
- * courses separate even though both use ring class 0x142. */
+/* Each bit names a fixed objective of the race, never a spawned effect.
+ * The orb challenges are not shared: each player runs a personal one. Older
+ * clients set mode to 1 there, so only 0 is accepted. */
 typedef struct {
-    uint8_t tag, level, orb, version;
+    uint8_t tag, level, mode, version;
     uint32_t attempt, hits, seen[SPYRO_MP_MAX_PLAYERS];
     uint32_t elapsed, out;
 } SpeedwayMessage;
@@ -51,7 +52,7 @@ static void speedway_result_label(CPUState* cpu) {
 /* A win precedes the native award. Leave the winners' own flags alone
  * until confirmation so the results screen can still pay them. */
 static int speedway_won(void) {
-    return course.attempt && !course.orb && course.hits == UINT32_MAX;
+    return course.attempt && course.hits == UINT32_MAX;
 }
 
 static unsigned speedway_victories(void) {
@@ -136,52 +137,40 @@ static unsigned speedway_category(unsigned k) {
     return s_level == W_OCEAN ? ocean_category[k] : k;
 }
 
-static int speedway_sample(unsigned orb, uint32_t targets[32], uint32_t *result) {
+static int speedway_sample(uint32_t targets[32], uint32_t *result) {
     const unsigned index = (s_level - W_OCEAN) / 10;
     const SpeedwayLayout *layout = &speedways[index];
     if (s_count != layout->fixed || moby_type(s_base + layout->timer * W_MOBY) != 0x402 ||
         psx_mod_read_word(0x80066F1Cu) != layout->scorer ||
         psx_mod_read_word(0x80069894u) != index) return 0;
     uint32_t done = 0;
-    if (orb) {
-        /* Only Ocean's orb uses the ring protocol. Other challenges
-         * retain their own actors, timers and camera. */
-        if (s_level != W_OCEAN || psx_mod_read_byte(0x8006ABF9u)) return 0;
-        for (unsigned j = 0; j < 20; ++j) {
-            const uint32_t m = targets[j] = s_base + (47 + j) * W_MOBY;
-            if (moby_type(m) != 0x142) return 0;
-            if (despawned(m)) done |= 1u << j;
-        }
-        if (psx_mod_read_word(0x80066FECu) != (unsigned)popcount8(done)) return 0;
-    } else {
-        unsigned count[4] = {0};
-        for (int i = 0; i < s_count; ++i) {
-            const uint32_t m = s_base + i * W_MOBY;
-            const unsigned type = moby_type(m);
-            /* Ocean removes the twenty unused challenge rings at setup. */
-            if (s_level == W_OCEAN && i >= 47) break;
-            for (unsigned k = 0; k < 4; ++k) {
-                if (type != layout->types[k]) continue;
-                if (count[k] >= 8) return 0;
-                const unsigned j = k * 8 + count[k]++;
-                targets[j] = m;
-                if (speedway_scored(m, type)) done |= 1u << j;
-                break;
-            }
-        }
-        /* The native controller also removes unused rings on mode changes.
-         * Only accept a set of removals confirmed by its score. */
+    unsigned count[4] = {0};
+    for (int i = 0; i < s_count; ++i) {
+        const uint32_t m = s_base + i * W_MOBY;
+        const unsigned type = moby_type(m);
+        /* Ocean removes the twenty unused challenge rings at setup. */
+        if (s_level == W_OCEAN && i >= 47) break;
         for (unsigned k = 0; k < 4; ++k) {
-            const unsigned category = speedway_category(k);
-            if (count[k] != 8 || psx_mod_read_word(0x80069898u + 4 * category) !=
-                (unsigned)popcount8((done >> (8 * k)) & 255)) return 0;
+            if (type != layout->types[k]) continue;
+            if (count[k] >= 8) return 0;
+            const unsigned j = k * 8 + count[k]++;
+            targets[j] = m;
+            if (speedway_scored(m, type)) done |= 1u << j;
+            break;
         }
+    }
+    /* The native controller also removes unused rings on mode changes.
+     * Only accept a set of removals confirmed by its score. */
+    for (unsigned k = 0; k < 4; ++k) {
+        const unsigned category = speedway_category(k);
+        if (count[k] != 8 || psx_mod_read_word(0x80069898u + 4 * category) !=
+            (unsigned)popcount8((done >> (8 * k)) & 255)) return 0;
     }
     *result = done;
     return 1;
 }
 
-static void speedway_hit(uint32_t m, unsigned orb) {
+static void speedway_hit(uint32_t m) {
     const unsigned type = moby_type(m);
     const unsigned state = psx_mod_read_byte(m + 0x48);
     /* Update even outside the local activation radius. These actors
@@ -189,7 +178,7 @@ static void speedway_hit(uint32_t m, unsigned orb) {
     psx_mod_write_byte(m + 0x4A, 0xFF);
     switch (type) {
     case 0x142: case 0x2C8:
-        if (state == 1 || (orb && state == 2))
+        if (state == 1)
             psx_mod_write_byte(m + 0x48, type == 0x142 ? 3 : 2);
         return;
     case 0x143: case 0x208: case 0x28D:
@@ -238,16 +227,14 @@ static void speedway_clock(uint32_t done, int results) {
 static void speedway_tick(int slot, int peers, int results) {
     const unsigned orb = psx_mod_read_byte(0x8006ABF8u) != 0;
     const uint32_t tick = psx_mod_read_word(W_LEVEL_TICK);
-    const unsigned goals = orb ? 20 : 32;
-    const uint32_t valid = orb ? 0xFFFFFu : UINT32_MAX;
     uint32_t targets[32], done = 0;
     if (results) {
         done = course_done;
-    } else if (!speedway_sample(orb, targets, &done)) {
+    } else if (orb || !speedway_sample(targets, &done)) {
         course.attempt = 0;
-    } else if (!course.attempt || course.out || course.orb != orb || tick < course_tick ||
+    } else if (!course.attempt || course.out || tick < course_tick ||
                (course_done & ~done)) {
-        course = (SpeedwayMessage){'R', s_level, orb, 2, s_frame | 0x80000000u};
+        course = (SpeedwayMessage){'R', s_level, 0, 2, s_frame | 0x80000000u};
         memset(course_live, 0, sizeof course_live);
         memset(course_out, 0, sizeof course_out);
         course_sent = 0;
@@ -257,7 +244,7 @@ static void speedway_tick(int slot, int peers, int results) {
     course_tick = tick;
     const int was_won = speedway_won();
     course.hits |= done;
-    if (!orb && (!results || just_out)) course.elapsed = psx_mod_read_word(W_RACE_ELAPSED);
+    if (!results || just_out) course.elapsed = psx_mod_read_word(W_RACE_ELAPSED);
     int synchronized = 0;
     unsigned victories = 0;
     uint8_t buf[SPYRO_MP_MSG_MAX];
@@ -272,12 +259,12 @@ static void speedway_tick(int slot, int peers, int results) {
         SpeedwayMessage msg;
         memcpy(&msg, buf, sizeof msg);
         if (msg.tag != course.tag || msg.version != course.version || msg.level != s_level ||
-            msg.orb != orb || !msg.attempt || (msg.hits & ~valid)) continue;
+            msg.mode || !msg.attempt) continue;
         /* Require an echo of this visit before accepting queued summaries.
          * A late join can still pick up the ongoing run. */
         if (msg.elapsed > 35999 || msg.out > 1 || course_out[from] == msg.attempt) continue;
         if (results && course.seen[from] != msg.attempt) continue;
-        if (!results && course.hits != valid && !msg.out && course.seen[from] != msg.attempt) {
+        if (!results && course.hits != UINT32_MAX && !msg.out && course.seen[from] != msg.attempt) {
             course.seen[from] = msg.attempt;
         }
         if (msg.seen[slot] != course.attempt) continue;
@@ -289,7 +276,7 @@ static void speedway_tick(int slot, int peers, int results) {
             course_live[from] = s_frame + 60;
         }
         course.hits |= msg.hits;
-        if (!orb && msg.elapsed > course.elapsed) course.elapsed = msg.elapsed;
+        if (msg.elapsed > course.elapsed) course.elapsed = msg.elapsed;
         synchronized = 1;
     }
     /* Process race echoes first so a winner isn't treated as a late join. */
@@ -299,15 +286,15 @@ static void speedway_tick(int slot, int peers, int results) {
     for (unsigned i = 0; i < SPYRO_MP_MAX_PLAYERS; ++i)
         if (course_live[i] > s_frame) ++live;
     const int finished = course.hits == UINT32_MAX;
-    if (!orb && (results || synchronized || live || victories)) speedway_clock(results ? course.hits : done, results);
+    if (results || synchronized || live || victories) speedway_clock(results ? course.hits : done, results);
     speedway_wait(results && live && !finished && psx_mod_read_word(W_RACE_CLOCK));
     if (test_mode_log() && (just_out || (results && !live) || course_done != done ||
         (peers && course_sent != course.hits) || s_frame % 60 == 0)) {
-        fprintf(s_test_log, "speedway level=%u tick=%u orb=%u local=%08x shared=%08x time=%u elapsed=%u out=%d live=%d\n",
-                s_level, tick, orb, done, course.hits, psx_mod_read_word(W_RACE_CLOCK), course.elapsed, results, live);
+        fprintf(s_test_log, "speedway level=%u tick=%u local=%08x shared=%08x time=%u elapsed=%u out=%d live=%d\n",
+                s_level, tick, done, course.hits, psx_mod_read_word(W_RACE_CLOCK), course.elapsed, results, live);
     }
     course_done = done;
-    if (peers && (just_out || course_sent != course.hits || s_frame % (orb ? 15 : 4) == 0) &&
+    if (peers && (just_out || course_sent != course.hits || s_frame % 4 == 0) &&
         spyro_mp_net_send_msg(&course, sizeof course)) course_sent = course.hits;
     if (finished && !was_won) send_progress();
     if (results) {
@@ -317,8 +304,8 @@ static void speedway_tick(int slot, int peers, int results) {
 
     /* Enter the native hit branch. It owns score, time bonuses, linked
      * effects, removal, the last-target transition and the reward. */
-    for (unsigned j = 0; j < goals; ++j) {
+    for (unsigned j = 0; j < 32; ++j) {
         if (!(course.hits & ~done & (1u << j))) continue;
-        speedway_hit(targets[j], orb);
+        speedway_hit(targets[j]);
     }
 }

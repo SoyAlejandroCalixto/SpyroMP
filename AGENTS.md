@@ -44,6 +44,11 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   all clients and let only the leading client drop them. Send links as ids. Let
   whoever launched the item count its hit and take the lead with it. Test a hit
   with the partner closer, a late join, and one player dead at the victory.
+- For fights in several parts, let each client play the scenes between them and never follow a
+  client that is in an earlier part. Send the phase with the leader's pose and let whoever is
+  behind skip ahead. Check the last hit of a part landing just as the lead changes hands.
+- When a message carries a list, check its size with the list full. An oversized one is dropped
+  without a warning, and the test with one item passes. Add a `_Static_assert` on the maximum.
 
 - For shared water changes, probe nearby dry platforms and pools after
   the last fill. Test entry both on foot and already diving with no

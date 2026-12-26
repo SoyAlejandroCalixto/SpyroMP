@@ -463,6 +463,32 @@ NTSC-U level_13 moby_update and hud_update, checked against isolated two-client 
   near the professor. Host entered state 20 with ghost phase 0x80. Guest
   stayed near spawn with professor state 0, phase 1 and HUD mode 3.
 
+### Glimmer: the mole that kept throwing rocks
+
+- The rock's state 0 update (0x80077AE8) deletes it when Spyro is over 20000 away and it is not
+  drawn (+0x4D = 0). The mod announced that as a bite, so the mole threw another one, and so on.
+  **Seen** in isolated pairs. `balls_far` now keeps quiet beyond 16000 and brings the ball back
+  on return.
+- Mole AI +0x34 (0x80078E54): a dead rock, or one over 10000 from the mole, makes it throw again
+  after about 31 ticks. 0 means it waits to be talked to. Each client's mole must point at the
+  shared rock, or two moles replace each other's. **Seen** in isolated pairs.
+
+- One rock at a time, as in the original (**Seen** in a solo run: none while carried, another one
+  about a second after it bursts). While a partner has it, the other moles point at a hidden rock
+  in state 0x70, which the native update ignores. It goes when the taker's next rock arrives, or
+  when the taker leaves, or 150 ticks after the rock is used up.
+- After a lizard the mole talks (3), then walks (2). An idle partner's snapshot with the same
+  waypoint cancelled that walk. Only the client that leads a copied walk can close it now.
+  **Seen** in isolated pairs up to the second stop.
+
+### Hurricos storm balls in a mouth
+
+Balls 0x34 (178, 179, 182 to 186, 191). State 1 is carried and 2 leaves the mouth. In both, the
+position stays where the ball was taken and draw distance +0x4C is 0. The replica (state 10)
+forced it to 40, so a partner saw and bumped into a ball that could not be taken. **Seen** in the
+owner's live RAM. `HBall.mouth` now hides the replica and moves its body down. **Seen** in
+isolated pairs with both roles, two bites in a row and the carrier leaving.
+
 ### Hurricos diode inventory and gates
 
 NTSC-U level 21, overlay moby update at 0x8007BCC4–0x8007C7FC and paired
@@ -2109,6 +2135,87 @@ Fixed in `spyro_mp_cloud.h`, 2026-12-23, same method:
   gone mid-scene, late join mid-scene, last two bells at once, ringer leaving.
 - Not checked on screen: the wizard copy, the bell swing on the partner, the ice.
 
+## Robotica Farms (level 61, index 25) audit, 2026-12-25
+
+NTSC-U, 248 fixed mobys at 0x80183224 (270 after setup). Update 0x800700B0, spawn 0x8007DC98.
+Addresses come from the disassembly. **Seen** marks what also ran in isolated pairs, with
+positions, damage and Triangle injected. The fixes are in `spyro_mp_robotica.h`.
+
+- Orbs 0x80069FE9 (mask 7), 400 gems, no talisman. Flags 0x80067148 use the same bits: bit 0
+  bug light, bit 1 tractor path, bit 2 crow bugs. **Seen**
+- Farmers are type 0x10D (0x80079FB0), kind at AI +0: 47 greeting (1), 48 Applebee (2), 49
+  Barleycorn (3), 50 John (4).
+- Crow bugs 4 to 7 (0x17A, 0x8007B908): 5 hit, 0x61 leaves, 0x63 dead. The hit adds 1 to
+  0x80066FEC. In 0x63 the timer at AI +0x34 (0x708, 2 per tick) brings the bug back after about
+  900 ticks and takes 1 off. All four have to be down within that time. **Seen** Applebee sets flag bit 2 and zaps the local Spyro when all four are in 0x63 at once
+  (0x8007A038). The counter does not decide. **Seen**
+- Tractor path: eight obstacles, 52 and 59 (0x282, damage 0x400000), 61 and 210 to 214 (0x281,
+  damage 0x40000). Each adds 1 to the word at 0x8018C57C, which is AI +4 of obstacle 52.
+  Barleycorn needs exactly 8 there (0x8007A228), then writes 9 and zaps. **Seen**
+- Talking to Barleycorn turns on whirlwinds 36 and 37 (0x400, state 0 to 1). **Seen**
+- John sets flag bit 0, runs a camera scene and starts terrain animations 2, 10 and 11. None of
+  the three is in collision list 6. **Seen**
+- Bomb dispensers 9, 12, 15, 16, 21, 25 (0x25A, 0x8007CCAC): AI +0 points to the bomb they
+  spawned (0x256). Their robots (0x174) write state 2 through that pointer (0x8007A7D8). Seed
+  dispensers 0x279 keep the same kind of pointer at AI +4 to a 0x27A.
+- Dragonflies 10, 13, 18, 19, 24, 40, 41, 44, 51 (0x175, 0x8007A8DC) spawn a shot of their own
+  type, state 8, at 0x8007B38C, aimed at the local Spyro.
+- 202 is the jumping jar (0xCE), 201 a rocket (0xCC) for chest 193 (0xCB), 32 to 35 tilting
+  platforms (0x25D), 28 to 31 windmills (0x269).
+- 243 and 244 (0x283) share the AI block of seed dispenser 245. Effect not tested.
+
+Failures before the fixes, each **Seen**:
+- Tractor path split between two players: all eight are gone on both clients and nobody gets the
+  scene or the orb. Ended 4 and 4, 7 and 5. Same if the starter dies after four (finisher at 4)
+  and with a late joiner (4 and 4). A removal by network only counts when the snapshot happens to
+  carry the damage word, so in one run it did reach 8. Leaving the level puts the obstacles back.
+- Crow bugs split two and two: each client keeps the partner's two alive. No reward until one
+  player kills all four. Same if the starter dies after two, and with three and one.
+- Finisher's scene: with a partner closer to the farmer, the finisher is zapped but the dialogue
+  does not open and there is no orb. Talking with Triangle afterwards gives it. Both farmers.
+- Whirlwind 37 was on for whoever talked and off for a partner out of sending range (16000). When
+  that partner came closer, their copy turned it off for the first player too.
+- Dragonflies: each client throws its own shot at its own Spyro.
+- Jar 202: a partner at the entrance is locked for about 86 ticks on each of the four hits.
+- Bombs: with two players near dispenser 9, one client spawned the bomb and the other only got
+  the pointer, to a slot where it has no such bomb. The cycle stalled on both in one of two runs.
+- Platform 32: with a partner standing at its centre, the other player's copy snaps back about
+  every 6 seconds (Spyro's height 8135 to 8452). Steady alone and with the partner far away.
+- Late join after the bug light: the orb arrives, animations 2, 10 and 11 stay stopped.
+
+Worked already: one player finishing any of the three with the partner at the entrance (that partner gets
+the orb and is not moved), John's scene, the rocket and its gems on both clients.
+
+Fixed on 2026-12-25, each rerun in isolated pairs:
+- 0x8003A0D8 gives the orb line when a flag bit is set in 0x80067148 and clear in 0x80066FF0.
+  Setting the flag with farmer AI +5 = 0 leaves the orb for whoever talks to him. After the
+  thanks AI +2 is 2 for Applebee and Barleycorn, and AI +5 is 0xFF for all three. **Seen**
+- Obstacles and crow bugs are shared as sets. The barley counter is written from the set on every
+  tick, and stays at 7 for whoever did not end it. Applebee's list (AI +0x30) points at himself
+  meanwhile. Checked: 2+2, 3+1, 4+4, 7+1, partner closer, starter dead, starter gone, both dead,
+  late join, partner disconnected, last two hits at once, finisher dead before the thanks. **Seen**
+- Crow bugs return at the same time on both clients, as late as in single player. **Seen**
+- Whirlwinds on for both from the first conversation. Jar 202 no longer locks the partner. Bees
+  0x175 throw one shared shot (spawn call at 0x8007B340, overlay id 30). **Seen**
+- Each client runs its own dispensers, bombs and seeds. A robot's fall is shared. The dispenser
+  keeps its cycle of 81 ticks on both clients, but the bombs of each one are out of phase. **Seen**
+- Seesaws 32 to 35 (0x25D, update 0x8007CF1C): AI +0 is the turning speed and AI +4 the angle, 24
+  bits, from -0xC0000 to 0xC0000. Each tick adds ((platform - Spyro) . facing) >> 12 to the speed
+  while g_Spyro +0x144 is that moby, or 0x40 while he is not on it. Every client now runs its own
+  and adds the weight of the other riders. The first slot on it corrects the angle of the rest.
+  Checked with opposite ends, unequal distances, same side, an onlooker and one getting off:
+  same angle on both clients once it settles. **Seen**
+- Bombs 0x256 (0x8007C3C0): state 0 or 1 waits on the dispenser, 2 and 3 roll, 4 was charged, 0x62
+  explodes. Damage 0x20000 charges it: speed at AI +0 and +4 from Spyro's yaw, AI +0x10 = 0xB4.
+  AI +0x14 is its dispenser, whose AI +0 points back until the bomb rolls or explodes. The mod
+  announces 0xB4 with place and speed, and the others launch theirs. The bomb left by a fallen
+  robot is shared: if one client has it, all get it, until someone uses it. Checked with each
+  client charging, both at once, a rolling bomb, robot alive, and only one client with a bomb
+  left. The damage was injected. **Seen**
+- Late join after the bug light: animations 2, 10 and 11 run. **Seen**
+
+Not tested: real supercharge, seeds in use and headbash, windmills, the look of any scene.
+
 ## Enemies that shoot, 2026-12-24
 
 NTSC-U. Each address is the call through the spawn pointer 0x800670B4 in the level's moby
@@ -2152,7 +2259,7 @@ client spawned its own copy. Results per enemy are in `mods/spyro-mp/ENEMY_PROJE
   safely. **Seen**: the freeze, in Zephyr.
 - Overlay ids for `override_ovl`: Aquaria 10, Sunny Beach 11, Skelos 14, Crystal Glacier 16,
   Zephyr 18, Scorch 20, Shady Oasis 21, Magma 22, Fracture 23, Mystic Marsh 27, Cloud
-  Temples 28. Id 15 is Autumn Plains (30). A wrong id disables the mod at boot. **Seen**
+  Temples 28, Robotica Farms 30. Id 15 is Autumn Plains (30). A wrong id disables the mod at boot. **Seen**
 - Death states (+0x48): 0xA3 2, 0xAF 7 and 8, 0x26 5 and 6, 0x4F 2, 0xBF 6, 0xC7 3, 0x1DC 6,
   0x14C 3, 0x13E 2, 0x1FC 2. Zephyr's 0xC0 has 7 states, none of them checked as a death.
 - Shady Oasis 0x14C keeps the rock at AI +0x14. State 0x36 throws it only if the local Spyro is
@@ -2185,3 +2292,36 @@ Decomp assembly plus paired sandbox runs (NTSC-U). "Pair" means the state was co
   with a0 = portal index.
 - 0x80067E18 counts idle title ticks. At 900 the demo starts (seen with a build that does not reset it).
 - DrawSpyro skips a Spyro more than 0x4000 away on any axis.
+
+## Objects Spyro bites and spits, by level (2026-12-25)
+
+A grabbable moby writes event 0x10000001 to 0x8006A1FC and its own address to 0x8006A208.
+0x8006A138 is the held moby and 0x8006A15C the mouth state (1, 2 bite; 3 carries; 4 spits).
+Event 0x10001000 is the powerup gate, not a bite. The levels were scanned statically for bite
+requests (speedways excluded). "Seen" comes from isolated pairs, the biter against an onlooker.
+
+| Level | Object | Between clients |
+|---|---|---|
+| Colossus, Hurricos, Zephyr, Mystic Marsh, Gulp | 0x153, 0x34, 0x12B, 0x15, 0x198 | Shared by their own modules. Not retested here. |
+| Glimmer | 0x23D rock, spawned by the mole | One per client. Seen: the onlooker had no rock. Progress is shared. |
+| Skelos Badlands | 0x3F (231 to 237, 246) | Seen: the initial ones are shared, the respawned ones are not. |
+| Shady Oasis | 0x249 (208) | Seen: the initial one is shared, the respawned ones are not. |
+| Cloud Temples | 0xAB dropped by a dead beast 0x1EB | Seen: not shared, and it lands in a different place. |
+| Dragon Shores | 0x299, spawned by 0x29F | Seen: not shared. |
+| Robotica Farms | 0x27A, spawned by dispensers 0x279 | Seen: not shared. |
+| Magma Cone | 0x91 | Bitten and swallowed, never spat. Each client has its own. |
+
+The scan found no bite request in the other levels. The effect of the hits was not tested.
+
+**Fix (`spyro_mp_balls.h`).** The table above is the state before it. The six levels with per-client
+balls (Glimmer, Skelos, Shady, Cloud Temples, Robotica, Dragon Shores) share one module with one row
+per level. Dropper and ball: 0x242/0x23D, 0x45/0x3F, 0x40E/0x249, 0x1EB/0xAB, 0x279/0x27A, 0x29F/0x299.
+
+- Ball states: 0 lies, 1 carried, 2 and 3 spat, 4 bursts, 5 shard, 6 falls. In 0x299, 4 is in the
+  thrower's hand and 5 falls. Moby +0x3A is the dropper's index. AI +0, +4, +8 is the speed
+  (0xAB: halfwords, 16 bytes describe the fall).
+- Dispensers (0x45, 0x40E, 0x279): AI +0 list of places, +4 their ball, +8 wait for the next one.
+  Robotica takes the places in turn. Skelos and Shady take the farthest from the local Spyro.
+  Streaming their AI copied the pointer and made them drop extra balls.
+- 0x29F in Dragon Shores: AI +0x44 its ball, +0 byte what it does. It throws after its dialogue
+  (state 3 talks, 4 throws), so a streamed state cut the partner's dialogue and no ball came out.

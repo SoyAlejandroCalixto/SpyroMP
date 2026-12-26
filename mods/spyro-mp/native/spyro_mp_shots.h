@@ -50,16 +50,20 @@ static const ShotKind shot_kind[] = {
     {W_FRACTURE, 0x11, 0x8, 0x80080480u, {0x80072350u, 0x80072488u}, 2, {NO, NO, NO, NO}, {NO, NO}, 0x40, 0, 0x0E, SH_STREAM},
     /* Mystic Marsh */
     {W_MARSH, 0x1FC, 0x26F, 0x80081CA8u, {0x8007F118u, 0x8007F158u}, 4, {4, NO, NO, NO}, {2, 2}, 1, 0x63, 0x0F, SH_FACE},
+    /* Robotica Farms: robot bees, whose shot is of their own type */
+    {W_ROBOTICA, 0x175, 0x175, 0x8007DC98u, {0x8007B348u}, 3, {1, 2, 3, NO}, {6, 7}, 9, 0, 0x0F, SH_FACE},
 };
 #undef NO
 #define SF_KINDS ((int)(sizeof shot_kind / sizeof *shot_kind))
 #define SF_COCONUT 0x1A8u
 #define SF_PIPES   0x8u
+#define SF_STING   0x175u
 
 /* Overlay id of each level with a row above. */
 static const struct { uint32_t overlay, spawn; } shot_level[] = {
     {10, 0x80080468u}, {11, 0x8007FFE0u}, {14, 0x80082CC0u}, {16, 0x800805A0u}, {18, 0x80080B20u},
-    {20, 0x8007E998u}, {21, 0x80082EB0u}, {22, 0x8007FEE0u}, {23, 0x80080480u}, {27, 0x80081CA8u}};
+    {20, 0x8007E998u}, {21, 0x80082EB0u}, {22, 0x8007FEE0u}, {23, 0x80080480u}, {27, 0x80081CA8u},
+    {30, 0x8007DC98u}};
 
 typedef struct {
     uint8_t tag, level, what, kind;
@@ -258,7 +262,8 @@ static void shot_end(int k) {
         psx_mod_write_word(ai, (psx_mod_read_word(ai) + 0x80) & 0xFF);
         psx_mod_write_word(ai + 8, (uint32_t)(-(rd(ai + 8) / 2)));
         psx_mod_write_byte(m + 0x49, 0x0A);
-    } else if (t->shot != SF_PIPES) psx_mod_write_word(ai, 1);     /* its last tick */
+    } else if (t->shot == SF_STING) psx_mod_write_word(ai + 0x0C, 1);     /* its time in the air (0x8007A9AC) */
+    else if (t->shot != SF_PIPES) psx_mod_write_word(ai, 1);     /* its last tick */
 }
 
 /* A copy reached its player: the enemy reacts as if ours had. */
@@ -505,6 +510,12 @@ static int shots_stale(int i, uint32_t type, const uint8_t* src) {
     else {
         if (!s_shot_down[i].hit) s_shot_down[i].hit = s_frame ? s_frame : 1;
         if (s_frame - s_shot_down[i].hit < 10) return 1;
+    }
+    /* It started to die on this very tick: shots_down has not seen it yet. */
+    const uint8_t state = psx_mod_read_byte(shot_enemy(i) + 0x48);
+    if (!s_shot_down[i].known && (state == shot_kind[t].dying[0] || state == shot_kind[t].dying[1])) {
+        s_shot_down[i].known = 1;
+        s_shot_down[i].at = s_frame;                    /* shots_down announces it */
     }
     if (!s_shot_down[i].known || s_frame - s_shot_down[i].at > 40) return 0;
     return src[0x48] != shot_kind[t].dying[0] && src[0x48] != shot_kind[t].dying[1];

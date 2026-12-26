@@ -228,7 +228,9 @@ static int speedway_level(unsigned level) {
 #define W_SCORCH 41
 #define W_SHADY 42
 #define W_MARSH 51
+#define W_ROBOTICA 61
 #define W_CLOUD_TEMPLES 52
+#define W_DRAGON_SHORES 65
 #define W_GULP 46
 #define W_GULP_SPAWN 0x8007A9A0u
 #define W_MAGMA 43
@@ -257,6 +259,9 @@ static int cloud_held(int i);
 static int marsh_active(void);
 static int marsh_local(int i, uint32_t type);
 static int marsh_held(int i);
+static int robo_local(int i, uint32_t type);
+static int robo_held(int i);
+static int balls_local(uint32_t type);
 static int magma_camera(const CPUState* cpu);
 #define W_AI_MAX      256          /* bytes of AI block sent at most */
 #define W_SYNC_DIST   16000        /* we send only objects this close to us */
@@ -359,6 +364,7 @@ static struct {
     int32_t  last_x, last_y, last_z;
     uint16_t last_wp;
     uint16_t still_frames;
+    int walker;                 /* slot + 1 of whoever leads the walk that we copy */
 } s_glimmer;
 static uint32_t s_water_level_tick;
 static uint32_t s_water_surface_ai[2];
@@ -538,6 +544,8 @@ static void scan(uint32_t base, uint16_t level) {
          * Cloud Temples 28 and 65 alias trolls 29 and 66, and their link to the ice. */
         if ((level == W_AQUARIA || level == W_CLOUD_TEMPLES) && i + 1 < s_count && p == psx_mod_read_word(m + W_MOBY))
             len = 0;
+        /* Vases whose pointer is the AI block of seed dispenser 245. */
+        if (level == W_ROBOTICA && (i == 243 || i == 244)) len = 0;
         s_ai_len[i] = (uint16_t)(len & ~3u);
         s_ai_ptr[i] = p;
         const uint32_t type = moby_type(m);
@@ -668,7 +676,10 @@ static int local_script_actor(int i, uint32_t type) {
     if (s_level == W_SHADY && shady_local(i, type)) return 1;
     if (s_level == W_CLOUD_TEMPLES && cloud_local(i, type)) return 1;
     if (s_level == W_MARSH && marsh_local(i, type)) return 1;
-    if (type == 0xCE && (s_level == W_SKELOS || s_level == W_ZEPHYR || s_level == W_SHADY)) return 1; /* spyro_mp_jar.h */
+    if (s_level == W_ROBOTICA && robo_local(i, type)) return 1;
+    if (balls_local(type)) return 1;
+    if (type == 0xCE && (s_level == W_SKELOS || s_level == W_ZEPHYR || s_level == W_SHADY ||
+                         s_level == W_ROBOTICA)) return 1; /* spyro_mp_jar.h */
     /* Initial ice shells are setup mobys, but a refreeze reuses arbitrary
      * slots. Never apply a peer's shell update or despawn by slot. */
     if (s_level == W_GLACIER && i >= s_count && (type == 0x4B || type == 0xA2)) return 1;
@@ -1637,6 +1648,8 @@ static void run_anim(const uint8_t* msg) {
 #include "spyro_mp_shady.h"
 #include "spyro_mp_cloud.h"
 #include "spyro_mp_marsh.h"
+#include "spyro_mp_robotica.h"
+#include "spyro_mp_balls.h"
 #include "spyro_mp_shots.h"
 #include "spyro_mp_plant.h"
 #include "spyro_mp_jar.h"
@@ -2360,7 +2373,7 @@ static void send_owned(const Player* me, const Player* others, int n_others) {
         const uint32_t m = s_base + (uint32_t)i * W_MOBY;
         const uint32_t type = moby_type(m);
         if (type == 1 || type == 200 || type == 0x78 || local_script_actor(i, type) ||
-            gone_byte(m) || !tracked(i) || skelos_stale(i) || skelos_asleep(i) || cloud_held(i) || marsh_held(i)) continue;
+            gone_byte(m) || !tracked(i) || skelos_stale(i) || skelos_asleep(i) || cloud_held(i) || marsh_held(i) || robo_held(i)) continue;
         if (skelos_lizard(i) && !skelos_started(m)) continue; /* asleep, nothing to tell */
         if (breeze_mine(i) >= 0 && psx_mod_read_byte(m + 0x48) == 0x63) continue; /* exploding: goes in the message */
         const int share = skelos_share(i) || zephyr_falling(i);
@@ -2534,6 +2547,7 @@ static void tick_glimmer(const Player* me, const Player* others, int n_others) {
         s_glimmer.winner = 1;
         if (test_mode_log()) test_log_line("glimmer won");
     }
+    if (state != 2 && state != 21) s_glimmer.walker = 0;
     s_glimmer.last_step = step;
     glimmer_send_finished();
     if (test_mode_log() && s_frame % 60 == 0) {
@@ -2548,7 +2562,7 @@ static void tick_glimmer(const Player* me, const Player* others, int n_others) {
     /* The walk (and the wait at an intermediate stop) is copied like an enemy:
      * the closest player owns the mole and the others overwrite theirs. */
     if (!s_glimmer.finished && step >= 1 && step <= 5 && (state == 2 || state == 21) &&
-        we_own(me, others, n_others, x, y, z)) {
+        (!s_glimmer.walker || we_own(me, others, n_others, x, y, z))) {   /* or it walks here after our own talk */
         if (s_frame % W_EVERY) return;
         uint8_t wmsg[12 + W_MOBY + W_GLIMMER_AI_BYTES];
         const int wn = glimmer_build(wmsg, 3, mole, ai);
@@ -2654,13 +2668,15 @@ static void glimmer_apply(const uint8_t* msg, int len, int from, const Player* m
             return;
         }
         if (lstate == 7 || lstate == 10 || lstate == 11) { glimmer_reject(from, "state", step, wp, ai, lstate); return; }
-        if (we_own(me, others, n_others, rd(mole + 0x0C), rd(mole + 0x10), rd(mole + 0x14))) {
+        if ((lstate == 2 || lstate == 21) && we_own(me, others, n_others, rd(mole + 0x0C), rd(mole + 0x10), rd(mole + 0x14))) {
             if (s_frame % 60 == 0) glimmer_reject(from, "owner", step, wp, ai, lstate);
             return;
         }
         keep = step == (local >> 16);
     } else {
-        if (remote == local && (lstate == 2 || lstate == 21) && mb[0x48] == 0) keep = 1;   /* closes the walk at the lizard stop */
+        /* Closes the walk at the lizard stop. A partner who has not seen it start
+         * is also idle on the same waypoint, and must not cancel ours. */
+        if (remote == local && (lstate == 2 || lstate == 21) && mb[0x48] == 0 && s_glimmer.walker == from + 1) keep = 1;
         else if (remote <= local) {
             if (s_frame % 60 == 0) glimmer_reject(from, "progress", step, wp, ai, lstate);
             return;
@@ -2701,6 +2717,7 @@ static void glimmer_apply(const uint8_t* msg, int len, int from, const Player* m
         psx_mod_write_word(W_GLIMMER_HUD, step);
     }
     s_glimmer.still_frames = 0;
+    if (kind == 3) s_glimmer.walker = from + 1;
     s_glimmer.last_step = (uint8_t)step;
     if (kind == 3) glimmer_note(GN_APPLY, "glimmer: walk applied from=%d step=%u wp=%u", from, step, wp);
     else glimmer_note(GN_APPLY, "glimmer: snapshot applied from=%d step=%u wp=%u", from, step, wp);
@@ -4531,6 +4548,11 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         if (marsh_active()) marsh_receive(msg, from);
         return;
     }
+    if (len == sizeof(RoboRoom) && msg[0] == 'V' && msg[1] == W_ROBOTICA) {
+        if (robo_active()) robo_receive(msg, from);
+        return;
+    }
+    if (len == sizeof(BallDrop) && msg[0] == W_BALLS_MSG) { balls_receive(msg, from); return; }
     if (len == sizeof(JarRoom) && msg[0] == W_JARS_MSG) { jar_receive(msg); return; }
     if (len == sizeof(ZephyrSeeds) && msg[0] == 'V' && msg[1] == W_ZEPHYR) {
         if (zephyr_active()) zephyr_seeds_receive(msg);
@@ -4713,7 +4735,7 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         if (idx >= s_setup || !tracked(idx)) continue;
         const uint32_t m = s_base + (uint32_t)idx * W_MOBY;
         const uint32_t type = moby_type(m);
-        if (local_script_actor(idx, type) || cloud_held(idx) || marsh_held(idx)) continue;
+        if (local_script_actor(idx, type) || cloud_held(idx) || marsh_held(idx) || robo_held(idx)) continue;
         if (level == W_AQUARIA && type == W_AQUARIA_SEAHORSE) continue;
         const int lizard = level == W_SKELOS && type == 0x49;
         const int mine = breeze_mine(idx) >= 0;
@@ -5047,11 +5069,14 @@ static void world_vblank(CPUState* cpu) {
     if (my_slot < 0 || demo || (level && level != W_SHADY)) shady_leave();
     if (my_slot < 0 || demo || (level && level != W_CLOUD_TEMPLES)) cloud_leave();
     if (my_slot < 0 || demo || (level && level != W_MARSH)) marsh_leave();
+    if (my_slot < 0 || demo || (level && level != W_ROBOTICA)) robo_leave();
     if (my_slot < 0 || demo || (level && level != jars.room.level)) {
         memset(&jars, 0, sizeof jars);
         jars.room.level = (uint8_t)level;
     }
     if (state == 3) jars.base = 0;
+    if (my_slot < 0 || demo || (level && level != balls.level)) balls_clear();
+    if (state == 3) balls.base = 0;
     if (level == W_ZEPHYR && state == 3) zephyr_reload();
     if (level == W_SCORCH && state == 3) scorch_reload();
     if (level == W_FRACTURE && state == 3) {
@@ -5065,6 +5090,7 @@ static void world_vblank(CPUState* cpu) {
     if (level == W_CLOUD_TEMPLES && state == 3) cloud_reload();
     if (my_slot < 0 || demo || state == 3 || level != s_level || base != s_base) shots_clear();
     if (level == W_MARSH && state == 3) marsh_reload();
+    if (level == W_ROBOTICA && state == 3) robo_reload();
     if (level == W_COLOSSUS && state == 3) hockey_reload();
     if (!speedway_level(level) || level != s_level || my_slot < 0 || demo || state == 3 || base != s_base) {
         course.attempt = 0;
@@ -5129,6 +5155,7 @@ static void world_vblank(CPUState* cpu) {
             if (level == W_SHADY && (state == 1 || state == 4)) shady_idle_send();
             if (level == W_CLOUD_TEMPLES && (state == 1 || state == 4)) cloud_idle_send();
             if (level == W_MARSH && (state == 1 || state == 4)) marsh_idle_send();
+            if (level == W_ROBOTICA && (state == 1 || state == 4)) robo_idle_send();
             /* The coach can offer the next match before dialogue ends. */
             if (state == 1 && s_frame % 15 == 0 &&
                 ((level == W_GLACIER && psx_mod_read_byte(W_LEVEL_ORBS + 11)) ||
@@ -5141,6 +5168,7 @@ static void world_vblank(CPUState* cpu) {
                  (level == W_SHADY && (psx_mod_read_byte(W_SHADY_ORBS) || psx_mod_read_byte(W_TALISMANS + 16))) ||
                  (level == W_CLOUD_TEMPLES && (psx_mod_read_byte(W_CLOUD_ORBS) || psx_mod_read_byte(W_TALISMANS + 23))) ||
                  (level == W_MARSH && (psx_mod_read_byte(W_MARSH_ORBS) || psx_mod_read_byte(W_TALISMANS + 22))) ||
+                 (level == W_ROBOTICA && psx_mod_read_byte(W_ROBO_ORBS)) ||
                  (level == W_HURRICOS && h_awarded()) ||
                  (level == W_AQUARIA && (psx_mod_read_byte(W_LEVEL_ORBS + 5) & 7)) ||
                  (level == W_COLOSSUS && (psx_mod_read_byte(W_LEVEL_ORBS + 3) & 7)) ||
@@ -5221,7 +5249,9 @@ static void world_vblank(CPUState* cpu) {
     if (shady_active()) shady_tick(&me, peers, n);
     if (cloud_active()) cloud_tick(&me, others, n_others, peers, n);
     if (marsh_active()) marsh_tick(&me, peers, n);
+    if (robo_active()) robo_tick(&me, peers, n);
     if (shots_active()) shots_tick(&me, others, n_others);
+    balls_tick(peers, n);
     plants_tick(&me, others, n_others);
     jar_tick(peers, n);
     plate_tick(n_others);

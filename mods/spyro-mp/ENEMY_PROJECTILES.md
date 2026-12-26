@@ -113,6 +113,7 @@ flying 0xC0, and any kill of Scorch's monkeys, whose code never reads damage.
 | Magma Cone (43) | 0x13E with 0x13F | Checked with few shots (1, 2, 3), with a kill |
 | Fracture Hills (44) | 0x11 with 0x8 | Bees from a tree. Fixed on 2026-12-25: the copies steered at the local Spyro and also hit the player further away. The copy now follows the streamed velocity. Checked (22): only the closest is hit, or whoever is in the way. It does not attack beyond 0xC00, which is native. |
 | Mystic Marsh (51) | 0x1FC with 0x26F, which splits into more 0x26F | Checked with the attack forced (9), with a player stepping in and a kill. The shrapnel is harmless and local. |
+| Robotica Farms (61) | 0x175, whose shot is of its own type | Checked in pairs: same target on both clients, and ten kills with the partner closer. Those kills showed that a snapshot arriving on the tick the enemy starts to die revived it. `shots_stale` now covers that tick in every level (only rerun here). |
 
 Out of scope: Crush, Gulp and Scorch's three flagkeepers on carpets (0x1A6), which the owner
 confirmed are fine. Cannons 0x10E and the Breeze Harbor gun 0x173 belong to the players.

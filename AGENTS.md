@@ -268,10 +268,28 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   beside it from the start hide a copy left in its old collision bucket.
 - When a test holds a player in place, compare the position each client publishes with
   the one it holds. The game can push the player back and fake a desync.
+- For balls that Spyro bites and spits, add a row to `spyro_mp_balls.h`. Each client runs whatever drops
+  them, and all share a drop number, who took it and how it fell. Test the second ball too, since the
+  first can look synced by luck. Then test two bites at once, a death with it in the mouth, a late join
+  and a hit with the partner closer to the target. While a ball is in a mouth, check on the partner's
+  screen that it is neither drawn nor solid. Its position can stay where it was taken.
+  Repeat with the partner at the level entrance. The game deletes distant objects by itself, and
+  announcing that as a pickup makes the dropper refill for ever.
+  Compare with a solo run how many balls can exist at once. If the original gives one at a time,
+  the other clients' droppers must wait too while somebody carries it.
+- For platforms that several players can weigh down, streaming one rider's copy ignores the others.
+  Run the physics on every client, add each remote rider's weight and let one rider correct the
+  angle. Test opposite ends and one player getting off.
+- Local objects that a player can hit or launch still need that hit shared. When a spawner stops,
+  check that both clients are left with the same objects. Apply an event before the summary in the
+  same message that marks the object as used, and test both players hitting it on the same tick.
 - When every client evaluates the same group count or item counter, hold
   back the final value until one finisher is chosen. Filtering the zap
   afterwards still leaves the queued dialogue and camera behind. Leave the
   native reward conversation queued for the others to start on approach.
+- When a replayed hit runs the native update, that update adds to the counter again. Subtract the
+  replays still pending, or the total can reach the goal for one tick. If killed targets come back
+  on a timer, share a count of falls and returns instead of a set that only grows.
 - When a counter is held back this way, check every reader, including the level's
   HUD update. Compare the number on screen on both clients after each step and
   after the award.

@@ -117,6 +117,10 @@ The save-state keys act only while their cheat is on. OpenPete had them on `1`, 
 
 ## Engine and mod facts that cost time to find
 
+- If a test window takes 30 to 50 seconds to appear, SDL is waiting on its
+  gamepad backends. Export `SDL_JOYSTICK_GAMEINPUT=0 SDL_JOYSTICK_WGI=0
+  SDL_JOYSTICK_DIRECTINPUT=0` before launching. The virtual pad still works.
+  Measured on 2026-12-25: 30 seconds down to 0.2.
 - Mod settings: the in-game Apply writes `openpete.toml`, but a prebuilt mod
   (DLL, no `src/`) is never hot-reloaded; only its config is re-parsed. The
   mod polls its settings every 30 ticks (`poll_settings` in `spyro_mp.c`)

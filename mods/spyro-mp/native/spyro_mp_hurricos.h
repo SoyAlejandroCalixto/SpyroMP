@@ -3,7 +3,7 @@
  * socket pointer, native talk queue or a player's held-object pointer. */
 typedef struct {
     uint32_t stamp, pos[3], sequence;
-    uint8_t post, moving, pad[2]; /* post 1..8, zero for loose or carried */
+    uint8_t post, moving, mouth, pad; /* post 1..8, zero for loose or carried; mouth: Spyro has it inside */
 } HBall;
 
 typedef struct {
@@ -215,6 +215,9 @@ static void h_sample(const Player* me, const Player* peers, int n) {
         if (b->moving && ((leader == slot && storm.missing[j] > 120) || (owner == slot && (storm.reload ||
             (state == 10 && !stolen))))) {
             psx_mod_write_byte(m + 0x48, 3);
+            psx_mod_write_byte(m + 0x4C, 40);
+            psx_mod_write_byte(m + 0x4D, 1);
+            state = 3;
             for (int k = 0; k < 3; ++k) {
                 psx_mod_write_word(m + 12 + k*4, b->pos[k]);
                 psx_mod_write_word(p + 12 + k*4, 0);
@@ -241,6 +244,7 @@ static void h_sample(const Player* me, const Player* peers, int n) {
         if (15 - (b->stamp & 15) == slot) {
             for (int k = 0; k < 3; ++k) b->pos[k] = psx_mod_read_word(m + 12 + k*4);
             if (moving || stolen) ++b->sequence;
+            b->mouth = state == 1 || state == 2;   /* 2: leaving it, still at the old place */
         }
     }
     storm.reload = 0;
@@ -339,8 +343,11 @@ static void h_project(unsigned slot, int peers) {
         }
         psx_mod_write_byte(m + 0x48, b->moving ? 10 : 0);
         psx_mod_write_byte(m + 0x4A, 0x20);
-        psx_mod_write_byte(m + 0x4C, 40);
-        psx_mod_write_byte(m + 0x4D, 1);
+        /* Nobody sees or bumps into a ball inside a mouth: its body waits far below. */
+        const int inside = b->moving && b->mouth;
+        psx_mod_write_byte(m + 0x4C, inside ? 0 : 40);
+        psx_mod_write_byte(m + 0x4D, !inside);
+        if (inside) psx_mod_write_word(m + 20, b->pos[2] - 0x2000u);
     }
     for (unsigned j = 0; j < 10; ++j) {
         unsigned id = h_thieves[j], state = h_state(id);

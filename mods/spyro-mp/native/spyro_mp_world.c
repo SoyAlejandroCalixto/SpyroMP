@@ -78,6 +78,8 @@
  * once and replicated through the level's spawn function (shot_receive):
  *   u8 'F', u8 0, u16 level, u32 moby array address, 3 x s32 position,
  *   moby +0x44 word (angles), AI words +0 and +4 (velocity, lifetime)
+ * The copies do no damage. Whoever fired says what the shot hit ('h', see
+ * hit_tick) and owns those objects for W_HIT_HOLD frames.
  *
  * Debug server: {"cmd":"mod_cmd","name":"world","args":"status"}
  * Tests with a second instance (no debug server): SPYRO_MP_WORLD_LOG=<file>
@@ -117,7 +119,6 @@
 #define W_GLIMMER_ROCK 0x23Du
 #define W_GLIMMER_LIZARD_MARKER 0x23Eu
 #define W_GLIMMER_MOLE 0x242u
-#define W_GLIMMER_LIZARD_TRIGGER 0x244u
 #define W_GLIMMER_MOLE_INDEX 37u
 #define W_GLIMMER_STEPS      6u
 #define W_GLIMMER_MSG        'Q'
@@ -229,6 +230,7 @@ static int speedway_level(unsigned level) {
 #define W_SHADY 42
 #define W_MARSH 51
 #define W_ROBOTICA 61
+#define W_METROPOLIS 62
 #define W_CLOUD_TEMPLES 52
 #define W_DRAGON_SHORES 65
 #define W_GULP 46
@@ -261,10 +263,16 @@ static int marsh_local(int i, uint32_t type);
 static int marsh_held(int i);
 static int robo_local(int i, uint32_t type);
 static int robo_held(int i);
+static int metro_local(int i, uint32_t type);
+static int metro_held(int i);
+static void metro_distance(CPUState* cpu);
+static int metro_counts(int i);
+static int metro_ai_len(uint32_t type, int len);
 static int balls_local(uint32_t type);
 static int magma_camera(const CPUState* cpu);
 #define W_AI_MAX      256          /* bytes of AI block sent at most */
 #define W_SYNC_DIST   16000        /* we send only objects this close to us */
+#define W_HIT_HOLD    120          /* frames an object follows whoever shot it */
 #define W_EVERY       6            /* frames between sends (60 Hz / 6 = 10 Hz) */
 #define W_RESEND      30           /* resend an unchanged object after this many sends */
 #define W_SUMMARY     120          /* frames between level summaries (2 s) */
@@ -308,7 +316,7 @@ static void on_talk_check(CPUState* cpu);
 static void sunny_count(CPUState* cpu);
 static int sunny_yield(int dying);
 static void sunny_repeat(void);
-static void sunny_damage(CPUState* cpu);
+static void shot_damage(CPUState* cpu);
 static const uint8_t sunny_boxes[] = {9,12,13,14,34,37,38};
 static struct {
     unsigned mask, rank, winner, complete;
@@ -340,7 +348,11 @@ static uint32_t s_plate_anims;             /* terrain animation ids driven by pl
 static uint8_t s_plate_sent;
 static uint8_t s_plate_from[SPYRO_MP_MAX_PLAYERS];
 static unsigned s_plate_until[SPYRO_MP_MAX_PLAYERS];
-static uint8_t s_shot_seen[W_MAX_MOBYS];  /* dynamic superflame shot already announced or replicated */
+static uint8_t s_shot_seen[W_MAX_MOBYS];  /* superflame shot: 1 ours and announced, 2 the copy of another player's */
+static struct {
+    unsigned until, sent;       /* frame it ends, and the one we last told the others */
+    uint8_t slot, turn, news;   /* who holds it; the higher turn hit it later */
+} s_hit[W_MAX_MOBYS];           /* objects held by whoever hit them with a superflame shot */
 static unsigned s_shot_sent, s_shot_recv;
 static uint32_t s_volume_offset;           /* guest Vec3 passed to the volume mover */
 static uint8_t s_water_finished, s_water_applied;
@@ -416,8 +428,9 @@ int spyro_mp_world_init(openpete_mod_t* self) {
     if (g_mp_api->override_addr(self, 0x8003873Cu, yeti_room_check) != 0) return -1;
     if (g_mp_api->override_addr(self, 0x8003A98Cu, on_talk_check) != 0) return -1;
     if (g_mp_api->override_addr(self, 0x80039218u, sunny_count) != 0 ||
-        g_mp_api->override_addr(self, 0x8004055Cu, sunny_damage) != 0 ||
-        g_mp_api->override_addr(self, 0x8003DC64u, sunny_damage) != 0) return -1;
+        g_mp_api->override_addr(self, 0x8004055Cu, shot_damage) != 0 ||
+        g_mp_api->override_addr(self, 0x8003DC64u, shot_damage) != 0) return -1;
+    if (g_mp_api->override_addr(self, 0x8001BA20u, metro_distance) != 0) return -1;
     if (g_mp_api->override_addr(self, 0x8001BF6Cu, idol_controller) != 0 ||
         g_mp_api->override_addr(self, 0x8001F4A4u, idol_camera) != 0) return -1;
     if (g_mp_api->override_addr(self, 0x80050648u, idol_action) != 0 ||
@@ -487,6 +500,7 @@ static void scan(uint32_t base, uint16_t level) {
     s_plate_sent = 0;
     memset(s_plate_from, 0, sizeof s_plate_from);
     memset(s_shot_seen, 0, sizeof s_shot_seen);
+    memset(s_hit, 0, sizeof s_hit);
     /* Only the fixed array: the mobys spawned after it (gems out of a
      * basket, ...) are not at the same index on every instance, and a count
      * that took some of them in differed between players, so every level
@@ -546,6 +560,7 @@ static void scan(uint32_t base, uint16_t level) {
             len = 0;
         /* Vases whose pointer is the AI block of seed dispenser 245. */
         if (level == W_ROBOTICA && (i == 243 || i == 244)) len = 0;
+        if (level == W_METROPOLIS) len = metro_ai_len(moby_type(m), len);
         s_ai_len[i] = (uint16_t)(len & ~3u);
         s_ai_ptr[i] = p;
         const uint32_t type = moby_type(m);
@@ -677,6 +692,7 @@ static int local_script_actor(int i, uint32_t type) {
     if (s_level == W_CLOUD_TEMPLES && cloud_local(i, type)) return 1;
     if (s_level == W_MARSH && marsh_local(i, type)) return 1;
     if (s_level == W_ROBOTICA && robo_local(i, type)) return 1;
+    if (s_level == W_METROPOLIS && metro_local(i, type)) return 1;
     if (balls_local(type)) return 1;
     if (type == 0xCE && (s_level == W_SKELOS || s_level == W_ZEPHYR || s_level == W_SHADY ||
                          s_level == W_ROBOTICA)) return 1; /* spyro_mp_jar.h */
@@ -725,7 +741,6 @@ static int local_script_actor(int i, uint32_t type) {
         case W_GLIMMER_ROCK:
         case W_GLIMMER_LIZARD_MARKER:
         case W_GLIMMER_MOLE:
-        case W_GLIMMER_LIZARD_TRIGGER:
             return 1;
         default:
             return 0;
@@ -754,6 +769,8 @@ static int64_t dist2(const Player* p, int32_t x, int32_t y, int32_t z) {
     const int64_t dx = p->x - x, dy = p->y - y, dz = p->z - z;
     return dx * dx + dy * dy + dz * dz;
 }
+
+static int we_own_moby(uint32_t m, const Player* me, const Player* others, int n_others);
 
 static int we_own(const Player* me, const Player* others, int n, int32_t x, int32_t y, int32_t z) {
     const int64_t mine = dist2(me, x, y, z);
@@ -962,7 +979,7 @@ static void remove_rock_orb(void) {
 
 static void despawn_local(int i) {
     const uint32_t m = s_base + (uint32_t)i * W_MOBY;
-    if (local_script_actor(i, moby_type(m))) return;
+    if (local_script_actor(i, moby_type(m)) || metro_counts(i)) return;
     if (i >= s_count) {
         if (!tracked(i) || gone_byte(m) || !s_cpu) return;
         despawn_spawned(m);
@@ -1649,6 +1666,7 @@ static void run_anim(const uint8_t* msg) {
 #include "spyro_mp_cloud.h"
 #include "spyro_mp_marsh.h"
 #include "spyro_mp_robotica.h"
+#include "spyro_mp_metropolis.h"
 #include "spyro_mp_balls.h"
 #include "spyro_mp_shots.h"
 #include "spyro_mp_plant.h"
@@ -2366,6 +2384,21 @@ static int idol_accept_fish(unsigned idx, uint32_t m, unsigned incoming, int fro
     return 1;
 }
 
+/* Who holds this object after hitting it from a distance, or -1. */
+static int hit_holder(int i, const Player* me, const Player* others, int n_others) {
+    if (i < 0 || i >= W_MAX_MOBYS || !s_hit[i].until || (int)(s_hit[i].until - s_frame) <= 0) return -1;
+    if (s_hit[i].slot == me->slot) return me->slot;
+    for (int k = 0; k < n_others; ++k) if (others[k].slot == s_hit[i].slot) return s_hit[i].slot;
+    return -1;
+}
+
+/* The closest player owns an object, except while someone else holds it. */
+static int we_own_moby(uint32_t m, const Player* me, const Player* others, int n_others) {
+    const int holder = hit_holder((int)((m - s_base) / W_MOBY), me, others, n_others);
+    if (holder >= 0) return holder == me->slot;
+    return we_own(me, others, n_others, rd(m + 0x0C), rd(m + 0x10), rd(m + 0x14));
+}
+
 static void send_owned(const Player* me, const Player* others, int n_others) {
     static uint8_t msg[SPYRO_MP_MSG_MAX];
     int len = 0, count = 0;
@@ -2373,7 +2406,7 @@ static void send_owned(const Player* me, const Player* others, int n_others) {
         const uint32_t m = s_base + (uint32_t)i * W_MOBY;
         const uint32_t type = moby_type(m);
         if (type == 1 || type == 200 || type == 0x78 || local_script_actor(i, type) ||
-            gone_byte(m) || !tracked(i) || skelos_stale(i) || skelos_asleep(i) || cloud_held(i) || marsh_held(i) || robo_held(i)) continue;
+            gone_byte(m) || !tracked(i) || skelos_stale(i) || skelos_asleep(i) || cloud_held(i) || marsh_held(i) || robo_held(i) || metro_held(i)) continue;
         if (skelos_lizard(i) && !skelos_started(m)) continue; /* asleep, nothing to tell */
         if (breeze_mine(i) >= 0 && psx_mod_read_byte(m + 0x48) == 0x63) continue; /* exploding: goes in the message */
         const int share = skelos_share(i) || zephyr_falling(i);
@@ -2384,19 +2417,25 @@ static void send_owned(const Player* me, const Player* others, int n_others) {
         /* A respawned player can own the old spawn while the survivor has
          * the only advanced path. Publish that path even outside our cell. */
         const int glacier_summary = glacier_shared(i, type) && type != 0x5A && s_frame % W_SUMMARY == 0;
-        if (!boss && !share && !glacier_shared(i, type) && dist2(me, x, y, z) > (int64_t)W_SYNC_DIST * W_SYNC_DIST) continue;
+        const int hit = hit_holder(i, me, others, n_others) == me->slot;
+        /* The damage travels in the object. Let our own update read it, or whoever gets it
+         * would count the hit too. If it never does, the object ignores damage or is out of
+         * our update's reach. It goes once more with the damage, back to whoever is closest. */
+        const int unread = hit && psx_mod_read_word(m + 0x18);
+        if (unread && s_hit[i].until - s_frame > W_HIT_HOLD - 30) continue;
+        if (!boss && !share && !hit && !glacier_shared(i, type) && dist2(me, x, y, z) > (int64_t)W_SYNC_DIST * W_SYNC_DIST) continue;
         if (s_level == 12 && type == W_IDOL_FISH) {
             if (!idol_send_fish(i, psx_mod_read_byte(m + 0x48), me->slot)) continue;
         } else if (!boss && !share && !glacier_summary) {
             const int ours = plant_ours(i, type);
-            if (ours < 0 ? !we_own(me, others, n_others, x, y, z) : !ours) continue;
+            if (ours < 0 ? !we_own_moby(m, me, others, n_others) : !ours) continue;
         }
         /* Share rescues via despawns only. Intermediate phases start a
          * camera, queue King Flippy and release the local controls. */
         if (s_level == W_AQUARIA && type == W_AQUARIA_SEAHORSE) continue;
         const int ai = gone ? 0 : s_ai_len[i];
         const uint32_t h = hash_object(m, ai);
-        if (!glacier_summary && !share && h == s_sent_hash[i] && (moby_type(m) == 1 || ++s_sent_age[i] < W_RESEND)) continue;
+        if (!glacier_summary && !share && !unread && h == s_sent_hash[i] && (moby_type(m) == 1 || ++s_sent_age[i] < W_RESEND)) continue;
         const int need = 4 + W_MOBY + ai;
         if (len && len + need > SPYRO_MP_MSG_MAX) {
             msg[1] = (uint8_t)count;
@@ -2421,6 +2460,7 @@ static void send_owned(const Player* me, const Player* others, int n_others) {
             put32(msg, &len, word);
         }
         ++count;
+        if (unread) s_hit[i].until = 0;
         s_gone_sent += gone;
         ++s_sent_n[i];
         s_sent_hash[i] = h;
@@ -3909,6 +3949,76 @@ static void plate_tick(int n_others) {
     }
 }
 
+/* Both damage functions, 0x8004055C and 0x8003DC64, get the object that does the damage at
+ * sp+0x14 and OR it into +0x18 of what they hit. The copy of someone else's superflame shot
+ * is only for show: what it touches here may be somewhere else on the shooter's screen.
+ * Whoever fired holds what the shot hit, and the others follow it as if they stood closest. */
+static void shot_damage(CPUState* cpu) {
+    const uint32_t shot = in_ram(cpu->sp + 0x17) ? psx_mod_read_word(cpu->sp + 0x14) : 0;
+    const uint32_t slot = s_base && shot >= s_base ? (shot - s_base) / W_MOBY : W_MAX_MOBYS;
+    if (slot >= W_MAX_MOBYS || !in_ram(shot + W_MOBY - 1) || (shot - s_base) % W_MOBY ||
+        (moby_type(shot) != W_SHOT_TYPE && !(s_level == W_AQUARIA && moby_type(shot) == W_BUBBLE_TYPE))) {
+        g_mp_api->base(cpu);
+        return;
+    }
+    uint32_t damage[W_MAX_MOBYS];
+    int n = 0;
+    for (; n < W_MAX_MOBYS; ++n) {
+        const uint32_t m = s_base + (uint32_t)n * W_MOBY;
+        if (!in_ram(m + W_MOBY - 1) || (n >= s_count && psx_mod_read_byte(m + 0x48) == 0xFF)) break;
+        damage[n] = psx_mod_read_word(m + 0x18);
+    }
+    g_mp_api->base(cpu);
+    for (int i = 0; i < n; ++i) {
+        const uint32_t m = s_base + (uint32_t)i * W_MOBY, now = psx_mod_read_word(m + 0x18);
+        if (s_shot_seen[slot] == 2) { if (now != damage[i]) psx_mod_write_word(m + 0x18, damage[i]); }
+        else if ((now & ~damage[i]) && i < s_setup) s_hit[i].news = 1;
+    }
+}
+
+/* Tells the others what our shots hit:
+ *   u8 'h', u8 n, u16 level, u32 moby array address, n x (u16 index, u8 turn) */
+static void hit_tick(int slot, int n_others) {
+    uint8_t msg[8 + 3 * 32] = { 'h' };
+    int len = 2, count = 0;
+    put16(msg, &len, s_level);
+    put32(msg, &len, s_base);
+    for (int i = 0; i < s_setup && count < 32; ++i) {
+        if (!s_hit[i].news) continue;
+        s_hit[i].news = 0;
+        const int held = s_hit[i].until && (int)(s_hit[i].until - s_frame) > 0 && s_hit[i].slot == slot;
+        s_hit[i].until = s_frame + W_HIT_HOLD;
+        if (held && s_frame - s_hit[i].sent < 20) continue;
+        if (!held) ++s_hit[i].turn;
+        s_hit[i].slot = (uint8_t)slot;
+        s_hit[i].sent = s_frame;
+        put16(msg, &len, (uint16_t)i);
+        msg[len++] = s_hit[i].turn;
+        ++count;
+    }
+    msg[1] = (uint8_t)count;
+    if (count && n_others) spyro_mp_net_send_msg(msg, len);
+}
+
+static void hit_receive(const uint8_t* msg, int len, int from) {
+    uint16_t level, i;
+    uint32_t base;
+    memcpy(&level, msg + 2, 2);
+    memcpy(&base, msg + 4, 4);
+    if (level != s_level || base != s_base || len != 8 + 3 * msg[1] || from < 0 || from >= SPYRO_MP_MAX_PLAYERS) return;
+    for (int k = 0; k < msg[1]; ++k) {
+        memcpy(&i, msg + 8 + 3 * k, 2);
+        if (i >= s_setup) continue;
+        const uint8_t turn = msg[10 + 3 * k];
+        const int later = (int8_t)(turn - s_hit[i].turn);
+        /* Two hits that crossed on the way: the lowest slot keeps it, on every client. */
+        if (s_hit[i].until && (int)(s_hit[i].until - s_frame) > 0 && (later < 0 || (!later && from > s_hit[i].slot))) continue;
+        s_hit[i].slot = (uint8_t)from;
+        s_hit[i].turn = turn;
+        s_hit[i].until = s_frame + W_HIT_HOLD;
+    }
+}
+
 /* Superflame shots are dynamic mobys, so moby streaming never carries them.
  * Announce each new local shot once with its position, angles and the first
  * eight AI bytes (s16 velocity x/y/z, lifetime at +7). Children of a shot
@@ -3923,7 +4033,9 @@ static void shot_tick(int n_others) {
             psx_mod_read_byte(m + 0x3A) != 0xFF || !in_ram(ai) ||
             (bubble ? (!in_ram(ai + 19) || psx_mod_read_byte(m + 0x48) != 0)
                     : (!psx_mod_read_word(ai) && !(psx_mod_read_word(ai + 4) & 0xFFFF)))) {
-            s_shot_seen[i] = 0;
+            /* A copy that explodes is still a copy. */
+            if (s_shot_seen[i] != 2 || psx_mod_read_byte(m + 0x48) >= 0x80 || psx_mod_read_byte(m + 0x3A) != 0xFF ||
+                (moby_type(m) != W_SHOT_TYPE && !bubble)) s_shot_seen[i] = 0;
             continue;
         }
         if (s_shot_seen[i]) continue;
@@ -4068,23 +4180,6 @@ static void sunny_count(CPUState* cpu) {
         psx_mod_write_byte(0x80067148u, psx_mod_read_byte(0x80067148u) | 1);
     } else if (!beach.complete || s_frame - beach.complete < 12 ||
                beach.winner != (unsigned)spyro_mp_net_my_slot()) cpu->v0 = 1;
-}
-
-/* A replayed fireball still explodes and hits enemies. Only its sender
- * decides which crates broke. Preserve any pending local damage. */
-static void sunny_damage(CPUState* cpu) {
-    unsigned i = (cpu->s3 - s_base) / W_MOBY;
-    if (s_level != W_SUNNY || !s_base || i >= W_MAX_MOBYS || s_shot_seen[i] != 2 ||
-        (cpu->ra != 0x8007DF18u && cpu->ra != 0x8007E06Cu && cpu->ra != 0x8007E110u)) {
-        g_mp_api->base(cpu);
-        return;
-    }
-    uint32_t flags[7];
-    for (int j = 0; j < 7; ++j)
-        flags[j] = psx_mod_read_word(s_base + sunny_boxes[j] * W_MOBY + 0x18);
-    g_mp_api->base(cpu);
-    for (int j = 0; j < 7; ++j)
-        psx_mod_write_word(s_base + sunny_boxes[j] * W_MOBY + 0x18, flags[j]);
 }
 
 static void sunny_vote(unsigned rank, unsigned slot) {
@@ -4552,6 +4647,10 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         if (robo_active()) robo_receive(msg, from);
         return;
     }
+    if (len == sizeof(MetroRoom) && msg[0] == 'V' && msg[1] == W_METROPOLIS) {
+        if (metro_active()) metro_receive(msg, from);
+        return;
+    }
     if (len == sizeof(BallDrop) && msg[0] == W_BALLS_MSG) { balls_receive(msg, from); return; }
     if (len == sizeof(JarRoom) && msg[0] == W_JARS_MSG) { jar_receive(msg); return; }
     if (len == sizeof(ZephyrSeeds) && msg[0] == 'V' && msg[1] == W_ZEPHYR) {
@@ -4693,6 +4792,7 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         return;
     }
     if (len == W_BITS_LEN && msg[0] == 'B') { merge_bits(msg); return; }
+    if (len >= 8 && msg[0] == 'h') { hit_receive(msg, len, from); return; }
     if (len >= 8 && msg[0] == 'D') {
         uint16_t level; uint32_t base;
         memcpy(&level, msg + 2, 2); memcpy(&base, msg + 4, 4);
@@ -4735,7 +4835,7 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         if (idx >= s_setup || !tracked(idx)) continue;
         const uint32_t m = s_base + (uint32_t)idx * W_MOBY;
         const uint32_t type = moby_type(m);
-        if (local_script_actor(idx, type) || cloud_held(idx) || marsh_held(idx) || robo_held(idx)) continue;
+        if (local_script_actor(idx, type) || cloud_held(idx) || marsh_held(idx) || robo_held(idx) || metro_held(idx)) continue;
         if (level == W_AQUARIA && type == W_AQUARIA_SEAHORSE) continue;
         const int lizard = level == W_SKELOS && type == 0x49;
         const int mine = breeze_mine(idx) >= 0;
@@ -4776,7 +4876,9 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         } else if (level == 12 && type == W_IDOL_FISH) {
             if (!idol_accept_fish(idx, m, src[0x48], from, me->slot)) continue;
         } else {
-            int keep = we_own(me, others, n_others, rd(m + 0x0C), rd(m + 0x10), rd(m + 0x14));
+            const int holder = hit_holder(idx, me, others, n_others);
+            if (holder >= 0 && holder != me->slot && holder != from) continue; /* sent before the hit */
+            int keep = we_own_moby(m, me, others, n_others);
             if (zephyr_falling(idx)) continue;
             if (level == W_ZEPHYR && type == 0xD0 && src[0x48]) keep = 0;
             keep = plant_keep(idx, type, src, keep, from, me->slot);
@@ -4831,6 +4933,10 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
             for (int off = 0; off < ai; off += 4) {
                 uint32_t w; memcpy(&w, src + W_MOBY + off, 4);
                 if (boss && (off == 0x24 || off == 0x40)) continue;
+                /* +0x34: time left hurting the local Spyro after a hit. +0x44: how long
+                 * they have been in mode 4. The other half of each word is Crush's. */
+                if (boss && (off == 0x34 || off == 0x44))
+                    w = (w & 0xFFFF0000u) | (psx_mod_read_word(sp + (uint32_t)off) & 0xFFFFu);
                 if (lizard && off == 0x1C) { /* our own mound, until it comes out */
                     if (!w) skelos_drop_mound(p);
                     continue;
@@ -4851,6 +4957,7 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
                 psx_mod_write_word(sp + (uint32_t)off, w);
             }
         s_sent_hash[idx] = hash_object(m, gone ? 0 : ai);   /* not ours to resend as changed */
+        if (src[0x18] | src[0x19] | src[0x1A] | src[0x1B]) s_hit[idx].until = 0;   /* see send_owned */
         if (!gone) relink_bucket(m);
         if (level == W_CLOUD_TEMPLES) cloud_fire_saw(idx, type, src);
         else shots_saw(idx, type, src);
@@ -5070,6 +5177,7 @@ static void world_vblank(CPUState* cpu) {
     if (my_slot < 0 || demo || (level && level != W_CLOUD_TEMPLES)) cloud_leave();
     if (my_slot < 0 || demo || (level && level != W_MARSH)) marsh_leave();
     if (my_slot < 0 || demo || (level && level != W_ROBOTICA)) robo_leave();
+    if (my_slot < 0 || demo || (level && level != W_METROPOLIS)) metro_leave();
     if (my_slot < 0 || demo || (level && level != jars.room.level)) {
         memset(&jars, 0, sizeof jars);
         jars.room.level = (uint8_t)level;
@@ -5091,6 +5199,7 @@ static void world_vblank(CPUState* cpu) {
     if (my_slot < 0 || demo || state == 3 || level != s_level || base != s_base) shots_clear();
     if (level == W_MARSH && state == 3) marsh_reload();
     if (level == W_ROBOTICA && state == 3) robo_reload();
+    if (level == W_METROPOLIS && state == 3) metro_reload();
     if (level == W_COLOSSUS && state == 3) hockey_reload();
     if (!speedway_level(level) || level != s_level || my_slot < 0 || demo || state == 3 || base != s_base) {
         course.attempt = 0;
@@ -5156,6 +5265,7 @@ static void world_vblank(CPUState* cpu) {
             if (level == W_CLOUD_TEMPLES && (state == 1 || state == 4)) cloud_idle_send();
             if (level == W_MARSH && (state == 1 || state == 4)) marsh_idle_send();
             if (level == W_ROBOTICA && (state == 1 || state == 4)) robo_idle_send();
+            if (level == W_METROPOLIS && (state == 1 || state == 4)) metro_idle_send();
             /* The coach can offer the next match before dialogue ends. */
             if (state == 1 && s_frame % 15 == 0 &&
                 ((level == W_GLACIER && psx_mod_read_byte(W_LEVEL_ORBS + 11)) ||
@@ -5169,6 +5279,7 @@ static void world_vblank(CPUState* cpu) {
                  (level == W_CLOUD_TEMPLES && (psx_mod_read_byte(W_CLOUD_ORBS) || psx_mod_read_byte(W_TALISMANS + 23))) ||
                  (level == W_MARSH && (psx_mod_read_byte(W_MARSH_ORBS) || psx_mod_read_byte(W_TALISMANS + 22))) ||
                  (level == W_ROBOTICA && psx_mod_read_byte(W_ROBO_ORBS)) ||
+                 (level == W_METROPOLIS && psx_mod_read_byte(W_METRO_ORBS)) ||
                  (level == W_HURRICOS && h_awarded()) ||
                  (level == W_AQUARIA && (psx_mod_read_byte(W_LEVEL_ORBS + 5) & 7)) ||
                  (level == W_COLOSSUS && (psx_mod_read_byte(W_LEVEL_ORBS + 3) & 7)) ||
@@ -5250,6 +5361,7 @@ static void world_vblank(CPUState* cpu) {
     if (cloud_active()) cloud_tick(&me, others, n_others, peers, n);
     if (marsh_active()) marsh_tick(&me, peers, n);
     if (robo_active()) robo_tick(&me, peers, n);
+    if (metro_active()) metro_tick(&me, peers, n);
     if (shots_active()) shots_tick(&me, others, n_others);
     balls_tick(peers, n);
     plants_tick(&me, others, n_others);
@@ -5260,6 +5372,7 @@ static void world_vblank(CPUState* cpu) {
         sunny_camera();
     }
     shot_tick(n_others);
+    hit_tick(my_slot, n_others);
     cannon_tick(n_others);
     if (level == W_COLOSSUS) {
         statue_tick(my_slot, 0);

@@ -272,6 +272,23 @@ static void draw_sparx(CPUState* cpu) {
     psx_mod_write_word(SPYRO_MP_MOBYS_PTR, saved);
 }
 
+/* The primitives of the others go to a buffer of our own. The game sizes its own
+ * for one Spyro and never checks its end: in a crowded scene one more ran past it
+ * and froze the game. Two halves, as the game draws one while it shows the other. */
+#define PRIM_CURSOR 0x80067030u
+#define PRIM_END    0x80067034u
+#define PRIM_HALF   0x40000u
+static uint32_t s_prims;
+
+static uint32_t others_prims(void) {
+    static uint32_t last;
+    static int half;
+    const uint32_t end = psx_mod_read_word(PRIM_END);
+    if (end != last) half ^= 1;
+    last = end;
+    return s_prims + (half ? PRIM_HALF : 0u);
+}
+
 static int s_others_drawn;
 static void draw_others(CPUState* cpu);
 
@@ -311,6 +328,8 @@ static void draw_others(CPUState* cpu) {
     read_ram(SPYRO_MP_SHADOW_ADDR, saved_shadow, SPYRO_MP_SHADOW);
     read_flame(saved_flame);
     const uint32_t saved_active = psx_mod_read_word(SPYRO_MP_FLAME_ADDR + FLAME_ACTIVE_OFF);
+    const uint32_t cursor = psx_mod_read_word(PRIM_CURSOR);
+    if (s_prims) psx_mod_write_word(PRIM_CURSOR, others_prims());
     for (int i = 0; i < s_draw_count; ++i) {
         write_ram(SPYRO_MP_BLOCK_ADDR, s_draw[i].block, SPYRO_MP_BLOCK);
         /* Our ghosts join the normal body pass. The sender's depth would
@@ -337,6 +356,7 @@ static void draw_others(CPUState* cpu) {
     write_flame(saved_flame);
     psx_mod_write_word(SPYRO_MP_FLAME_ADDR + FLAME_ACTIVE_OFF, saved_active);
     draw_sparx(cpu);
+    if (s_prims) psx_mod_write_word(PRIM_CURSOR, cursor);
     spyro_mp_effects_publish(effects, n_effects);
     s_inside = 0;
 }
@@ -1013,6 +1033,8 @@ int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
     void* view = NULL;
     s_sparx_array = api->guest_alloc(self, (2u * SPYRO_MP_MAX_PLAYERS + 1u) * SPYRO_MP_SPARX, 8u, 0u, &view);
     if (!s_sparx_array) api->log(self, OP_MOD_LOG_WARN, "no guest memory for the remote Sparx; they are not drawn");
+    s_prims = api->guest_alloc(self, 2u * PRIM_HALF, 8u, 0u, &view);
+    if (!s_prims) api->log(self, OP_MOD_LOG_WARN, "no guest memory to draw the others apart; a crowded scene may overflow");
     s_title_frame_data = api->guest_alloc(self, sizeof kTitleFrameRects + sizeof kTitleFrame, 4u, 0u, &view);
     if (s_title_frame_data && view) {
         memcpy(view, kTitleFrameRects, sizeof kTitleFrameRects);

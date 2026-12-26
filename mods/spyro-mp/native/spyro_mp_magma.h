@@ -5,7 +5,7 @@
  * others see a copy of that round, and what they catch counts for it. The zap
  * and the reward scene of both challenges are for whoever ends them. */
 enum { MG_LID = 12, MG_MONSTER = 13, MG_MONSTERS = 12, MG_HUNTER = 34, MG_CRYSTAL = 35, MG_CRYSTALS = 3,
-       MG_FAUN = 7, MG_FAUNS = 4, MG_CHEDDA = 43, MG_BIPPO = 44 };
+       MG_SHAPER = 4, MG_SHAPERS = 3, MG_ROCK = 0x57 /* type */, MG_FAUN = 7, MG_FAUNS = 4, MG_CHEDDA = 43, MG_BIPPO = 44 };
 enum { MG_KEPT = 1 + MG_CRYSTALS + MG_MONSTERS };   /* Hunter, his crystals, the monsters */
 enum { MG_LEAD_ROUND = 1, MG_LEAD_PARTY = 2, MG_LEAD_LID = 4,
        MG_LAST_SHOT = 8 };        /* shot the last monster of the attempt */
@@ -72,6 +72,7 @@ static struct {
     uint8_t final;                /* our own W_MAGMA_FINAL while we show someone's round */
     uint8_t body[MG_KEPT][W_MOBY], mind[1 + MG_CRYSTALS][MG_MIND];
     unsigned struck[MG_MONSTERS], reached[MG_CRYSTALS], filming[MG_FAUNS];
+    unsigned frozen[MG_SHAPERS];  /* since when a faun has it frozen */
     uint8_t talking;              /* NPCs in a conversation of ours on the last tick */
 } magma;
 
@@ -85,8 +86,10 @@ static int magma_active(void) {
 }
 
 static int magma_local(int i, uint32_t type) {
-    /* 0x400: the vents only look at the local Spyro and throw it. */
-    return type == 0x400 || i == MG_LID || i == MG_CHEDDA || i == MG_BIPPO ||
+    /* 0x400: the vents only look at the local Spyro and throw it.
+     * MG_ROCK: it takes its aim on the tick the faun throws it. A copy that arrives
+     * already in the air falls short, and its despawn takes the good one away. */
+    return type == 0x400 || type == MG_ROCK || i == MG_LID || i == MG_CHEDDA || i == MG_BIPPO ||
            (i >= MG_MONSTER && i < MG_MONSTER + MG_MONSTERS) || (i >= MG_HUNTER && i < MG_CRYSTAL + MG_CRYSTALS);
 }
 
@@ -827,6 +830,28 @@ static void magma_film_tick(void) {
     }
 }
 
+/* A faun freezes an Earthshaper (+0x49 = 1) and has it killed a moment later. */
+static void magma_shapers_tick(void) {
+    for (int k = 0; k < MG_FAUNS; ++k) {
+        /* The network can take the faun past the tick on which it throws. */
+        const uint32_t m = magma_moby(MG_FAUN + k), ai = psx_mod_read_word(m);
+        if (gone_byte(m) || psx_mod_read_byte(m + 0x48) != 12 || !in_ram(ai)) continue;
+        const uint32_t rock = psx_mod_read_word(ai + 0x20);
+        if (in_ram(rock) && moby_type(rock) == MG_ROCK && psx_mod_read_word(rock) && !gone_byte(rock) &&
+            !psx_mod_read_byte(rock + 0x48)) psx_mod_write_byte(rock + 0x48, 1);
+    }
+    for (int k = 0; k < MG_SHAPERS; ++k) {
+        const uint32_t m = magma_moby(MG_SHAPER + k);
+        if (gone_byte(m) || psx_mod_read_byte(m + 0x49) != 1) {
+            magma.frozen[k] = 0;
+        } else if (!magma.frozen[k]) {
+            magma.frozen[k] = s_frame ? s_frame : 1;
+        } else if (s_frame - magma.frozen[k] > 900) {
+            psx_mod_write_byte(m + 0x48, 0x63);         /* nobody finished it: it would stand there for ever */
+        }
+    }
+}
+
 /* We left the room: what we showed of the others goes back to normal. */
 static void magma_leave(void) {
     if (magma.loaded && !magma.reload && s_cpu && magma.base == psx_mod_read_word(W_MOBYS_PTR) &&
@@ -892,6 +917,7 @@ static void magma_tick(const Player* me, const SpyroMpPeer* peers, int n) {
     magma_orbs_tick();
     magma_face_tick();
     magma_film_tick();
+    magma_shapers_tick();
     magma.loaded = 1;
     if (n && (magma.dirty || s_frame % (magma.room.leads & MG_LEAD_ROUND ? 2 : 20) == 0)) magma_send();
 }

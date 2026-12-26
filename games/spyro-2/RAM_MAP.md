@@ -77,7 +77,9 @@ Tools: `tools/dis.py <exe> <addr> [n]`, `tools/xref.py <exe> <seeds> <lo> <hi>`
 | Sunny Beach pressure plate, type `0xBC` | Fixed mobys 4, 20, 33 and 68. AI word `+0` is the terrain animation it drives (20: animation 3, the door). AI `+0x10` counts linked turtles at AI `+4...`. AI `+0x14` is a release delay counted down by the frame delta. Byte `+0x18 = 2` latches it down after a turtle press. The plate is pressed when `g_Spyro+0x144` (`0x8006A134`, the moby Spyro stands on) is the plate and `g_Spyro+0x58 != 4`, or when a linked turtle lies within 500 units. State 0 runs the door backward with `TerrainAnimFrame`. A press plays its sound, sets `+0x48 = 1` and the pose (`+0x40 = 0x72`, `+0x3D = 1`). State 1 restarts the door with `TerrainAnimFlags(id, 0xFC, 0)` and returns to state 0 once no press is left, `+0x18 != 2` and `+0x14 == 0`. | NTSC-U `level_23` type dispatch `0x80071610`, handler `0x8007D6F8`–`0x8007DA14`, delay `0x80037EF0` mode 4. Live RAM on both clients in December 2026 had host plate 20 in state 1 with `0x8006A134` equal to the plate, and guest plate 20 in state 0. Plates 4, 33 and 68 link to type B5 actors 5, 8 and 69 and drive animations 0, 1 and 2. At 0x8007D98C–D9A0 a non-player hold records the latch for checkpoints. December 20 dumps with orb flags 7 on both clients had only plate 4 latched. Earlier dumps had all three latched. All plates now run locally. X bit 0 is plate 20, bits 1–3 are plates 4/33/68. U merges only the latter three latches during a visit. Paired native reward tests passed on December 20. |
 | Sunny Beach open door frames | Plate AI +0x20 selects direction. Animations 0/1/2 stop with flags 2 on frames 10/0/10. Check all 21 entries in terrain lists 2, 4 and 6. A distant plate can stay in state 0 despite latch 2. A checkpoint reload can restore state 1 but leave animation 1 at closed frame 10. Reapply after terrain setup. | NTSC-U 0x8007D920–D95C and paired sandbox traces. Simulated final breaks and chef phases 3/7 triggered native StartDialog for 41/31/31. Both clients reached orb masks 1/3/7. All tracks returned to open after forced spectator resets and a death reload on the recipient. No manual traversal test. |
 | Sunny Beach physical doors | List 6 entry +4/+6 holds u16 triangle count/start. Live triangles are 12 bytes each at [[0x800673FC]+0x14]. NTSC-U 0x80022B90-0x80022C94 skips stopped entries before updating triangles. Setting a stopped frame alone left doors closed. Resume each stopped closed track independently. | December 20 paired dumps with mask 7. At (35322,61902) door 1 (68 triangles at 0x800DD7EC) matched closed geometry despite frame 0. At (48685,74255) door 2 (180 at 0x800DDB1C) matched closed despite frame 10. Paired sandbox playback matched open triangle checksums after simulated rewards, spectator resets and checkpoint reload. Manual crossing pending. |
+| Damage functions `0x8004055C` and `0x8003DC64` | Sphere against actors. `a0` position, `a1` radius, `sp+0x10` damage bits, `sp+0x14` the actor that does the damage, which is skipped. Each actor hit gets the bits OR'ed into `+0x18` (`0x80040BC8`), and one of them is returned. The caller writes the direction of the hit to its `+0x51`. A superflame shot passes `0x00970000`. Its trail children, state 2, do no damage. | Disassembly of the resident code, and paired runs that read the shot at `sp+0x14` in every level swept on 2026-12-26 (**Seen**). |
 | Superflame shot, type `0x1E3` | With the superflame timer `g_Spyro+0x1D8` or the permanent flag `0x800698BB` set, the flame button sets head state `g_Spyro+0x16C = 6`. At `0x80030700` this calls the level's spawn function `[0x800670B4](type, 0)`. The type is `0x1E3`, `0x1F8` underwater, or `0x270`/`0x2C2` for other head-state words. The `0x1E3` spawn with no parent places the shot 500 units ahead of the local Spyro, or ahead of the camera in camera mode 7. AI holds an s16 velocity at `+0`, `+2` and `+4` with magnitude `0x1B8`, lifetime byte `+7 = 0x6E`, a trail pointer at `+8` into the type `0x407` actor, and the sound handle at `+0xC`. Angles go to moby `+0x45` and `+0x46`. On the first update (`+0x49 == 0`) the shot initializes the trail at that pointer: halfwords 1 and 1, then its position. It then tests the line from itself to the local Spyro (`0x8003CE38`) and explodes if the line is blocked. Spawned trail children share type `0x1E3` but have a parent and zero velocity. | NTSC-U `func_8002FC20` and the `level_23` spawn at `0x80080EAC`–`0x8008111C`. The flight handler is at `0x8007DE40`. Live Sunny Beach RAM showed despawned type 483 dynamic mobys. The mod replicates `0x1E3` shots with message `F`, pending in-game verification. |
+| Powerup gates, types `0x1CC` to `0x1D3` | AI `+0x60` is the power, `+0x64` the spirits needed, `+0x58` the time. The type does not tell the power. Power 0 sets `g_Spyro+0x1D4`, 1 supercharge (`+0x1CC`, `+0x1D0`), 2 flight (`+0x1C4`), 3 superflame (`+0x1D8`), 5 `+0x1E0`, 7 `+0x1DC`. | Read from the gates in one RAM dump per level (2026-12-26). Superflame: Aquaria Towers, Sunny Beach, Zephyr and Scorch only. Supercharge: Idol Springs, Hurricos, Fracture Hills, Robotica Farms. Flight: Glimmer, Crystal Glacier, Magma Cone, Metropolis. Metropolis also copies the flight time to the superflame timer at `0x8007CAD4`. Ripto's Arena writes that timer at `0x8007F1D0` and `0x8007F8E8`. Elsewhere it needs the permanent flag. |
 | setup-spawned mobys | between the fixed array's end and the end marker (+0x48 = 0xFF), spawned while the level loads: the same list, at the same indices, on two instances (Glimmer: 17, types 120 Sparx, 260, 556; Sunny Beach: 8, types 120, 184, 260). | Seen with two instances (world log "scan" line). |
 | spawned mobys | after the fixed array; the level overlay's spawn function (Glimmer 0x8007E1F8 (type, parent moby), via 0x80041290) clears the moby, sets +0x36 = type and +0x3A = the parent's index (0xFF = none) | Gems out of baskets and vases are spawned this way, so their index differs between instances and Despawn leaves 0xFE (not 0xFD) in their +0x48. From the decomp (`moby_spawn/func_level_11_8007E1F8.s`). |
 | 0x80067008 | level tick: ticks since the level began running | Level overlays build load-time state while it is < 10 (Glimmer's Moneybags). From skip_to_level.c and the Glimmer overlay. |
@@ -122,7 +124,8 @@ progress by snapshot).
 | mole AI +0x50 | step (u8) | Step++ at 0x80078980. |
 | mole AI +0x56 | relocation timer (u16) | Hits write 60 at 0x800789E8 and 0x80078A5C; 0x80078804 consumes it and teleports via 0x8001F524. Streaming it teleported every player (bug 1). |
 | lizard | class 0x22F, fixed array | The hit path sets +0x49 = 1 on the next lizard and 0x80066F30 = 1 (challenge context). HUD counter 0x80066FEC. |
-| rock | class 0x23D, spawned, +0x3A = 37 | Classes 0x23E (lizard marker) and 0x244 (trigger) are also part of the challenge. |
+| rock | class 0x23D, spawned, +0x3A = 37 | Class 0x23E (lizard marker) is also part of the challenge. |
+| 0x244, mobys 51 to 53 | update 0x8007604C, no local pointers | Not a trigger: damage 0x10000 breaks it (state 1, then 2) and a charge (0x20000) shakes it. Streamed like any object since 2026-12-26 (**Seen**, both roles). |
 | 0x8006A15C | rock held by the local Spyro (!= 0) | Seen 3 while the rock was in the host's mouth. Rejecting snapshots while it was set kept a co-op host's mole at the old stop for a whole walk (owner's 4/6 report, 2026-12-18, host log `rejected (held)`). The mod now applies the progress and only keeps the local rock (no despawn, AI +0x34 restored). Headless test: join applied step 2 with this word at 3, lizards 0 and 1 at 0xFD, the word unchanged. Owner check pending. |
 
 ## Collected items and progress
@@ -751,6 +754,13 @@ Crush combat (level_26, overlay 13). AI +0x28 is HP, +0x29 hits left in phase, +
 
 Fireball type 0x90 uses 0x800773A8, caller 0x800734C8. Spawn at 0x800776BC reads local position and velocity (+0xA0), writes signed XY velocity to projectile AI +0/+2, spin to +9, trail pointer to +0xC and boss to +0x14. AI +0xC4 of the boss selects a local rotating trail buffer. Native movement at 0x80073708 adds the two signed components. Paired shot trace observed the same start (37330,21738,11040) and next sampled position (35533,21738,11040) on both clients. Sources are the owner dump and isolated 2026-12-21 tests.
 
+Crush AI fields about the local Spyro: +0x34 (s16) starts at 0x50 when Spyro is in action 0x1A (knocked
+down) and Crush is not in state 4 or 5. While it runs, 0x800721A8 ORs 0x16 into g_Spyro+0x24, which hurts
+the local Spyro. +0x44 counts how long Spyro has been in mode 4. Streaming +0x34 made one player's rock hit
+hurt everyone. It showed in the chase (phase 2, state 9, then the swing in state 4) because the player hit is
+usually the closest, whose copy of Crush is sent. Both fields are local since 2026-12-26. **Seen** before and
+after, both roles, partner 16000 units away. State 9 was forced, the swing and the rocks were native.
+
 Death recovery in isolated host and guest runs (2026-12-21). With the target 4000 units south of Crush and the observer 8500 units west, the fireball moved south on both clients. The guest died with zero Sparx health, entered game state 3, then returned to gameplay at level tick 18 with the initial seven HP. At tick 21 Crush had the surviving five HP and matching movement. Reversed roles on the build with shield cleanup: host state 3, native reset at tick 18, restored five HP by tick 24. Tests injected player positioning, health and virtual pad input. No boss HP, damage flags, projectile, victory state or exit was injected.
 
 ### Gulp's Overlook (level 46, index 20): audit, 2026-12-23
@@ -815,6 +825,7 @@ The module (**Seen** in isolated runs, no freeze in any of them):
 - 0x198 is the bomb Spyro carries: state 1 in the mouth, 2 thrown from the local
   Spyro, 3 in flight, 4 and 5 exploding. A partner sees state 0x70, which its
   update ignores. States 1 and 2 must never be streamed.
+- A superflame shot takes no HP from Gulp, before or after shots stopped hurting as copies (**Seen**).
 - 0x1BF is food for Gulp, not a weapon. Its damage mask is 0x970000, which he
   ignores. A solo run confirmed that hitting it slides it and lowers no HP.
 
@@ -1679,8 +1690,19 @@ this level at audit time: generic moby streaming and forwarded terrain animation
   Hunter's 0x80067084. Crystal states: 99 idle, 1-4 flight, 5 taken by Spyro, 6 by
   Hunter. Either result relocates the local Spyro to 66955,108051. **Seen**
 - The loader 0x8001C734 clears 0x80067084 and 0x80067088.
+- Superflame shot 0x1E3: damage calls return at 0x80078D58, 0x80078EAC, 0x80078F50, 0x80079468 and
+  0x800794C8, shot in s4. The monsters jump at different times on each client, so a shot could miss for
+  whoever fired it and its copy kill the last monster for the starter, who got the award. Copies no
+  longer hurt anything in any level. **Seen** before and after, both roles, misses forced (2026-12-26)
 - Fauns 7, 9 and 10 (0x13B) play a scene (0x8001F4A4) when Earthshaper 4, 5 or 6
   (0x148) enters the radius AI+0x28 around the target moby AI+0x24. **Seen**
+- That faun freezes the Earthshaper with +0x49 = 1. Faun 9 then throws rock 201 (type 0x57, faun
+  AI+0x20, update 0x80079C58). State 0 follows the hand, 1 takes the aim, 2 flies, 3 has landed. In state 2
+  it hits within 0x280 and writes state 0x63 on the Earthshaper, which despawns. **Seen**
+- Streaming the rock broke this: a copy received in state 2 has no aim, falls straight down and its despawn
+  removes the good rock on the other client. The Earthshaper stayed frozen in state 0 on both, as found
+  in the owner's session (2026-12-26). The rock now runs on every client, and an Earthshaper frozen for 900
+  frames dies anyway. The unaimed rock, the three fauns and the timeout are **Seen** with two clients.
 
 Failures before the fixes below, host and guest pairs, all **Seen**:
 
@@ -2325,3 +2347,95 @@ per level. Dropper and ball: 0x242/0x23D, 0x45/0x3F, 0x40E/0x249, 0x1EB/0xAB, 0x
   Streaming their AI copied the pointer and made them drop extra balls.
 - 0x29F in Dragon Shores: AI +0x44 its ball, +0 byte what it does. It throws after its dialogue
   (state 3 talks, 4 throws), so a streamed state cut the partner's dialogue and no ball came out.
+
+## Metropolis (level 62, index 26) audit, 2026-12-26
+
+NTSC-U, 198 fixed mobys at 0x8018DC8C (201 after setup: 198 Sparx, 199 the gate's 0x104, 200 the
+first bomb). Update 0x80071A60, spawn 0x80081548, HUD 0x800717B8 and 0x80071838. Addresses come from
+the disassembly. **Seen** marks what also ran in isolated runs, with positions, damage and Triangle
+injected. The fixes are in `mods/spyro-mp/native/spyro_mp_metropolis.h` and listed at the end.
+
+- Orbs 0x80069FEA (mask 0xF), 400 gems, no talisman. Flags 0x80067148 use the same bits: 1 first talk
+  with the Inventor Droid, 2 three saucers, 4 five saucers, 8 ox. **Seen**
+- Droids, handler 0x8007CA90, kind at AI +0: 22 greeting (0), 24 Logistics (1, ox), 29 Inventor (2),
+  32 Maintenance (3, lifts). AI +0x30 gate index, +0x34 linked actor (24 to ox 28), +0x3C timer.
+- Saucers 0x252 (0x8007D87C): 36, 44 and 45 first, then 19, 25, 31, 34 and 35 (parked in state
+  0x10). 46 is only for the intro scene. Score 0x80066FEC, target 0x80067084 (3, then 5),
+  0x80066F30 = 1 during a wave. The local kill adds 1. The Inventor awards when score equals target
+  (0x8007CF1C). The next talk starts the second wave (0x8007D1B8). A checkpoint reload brings the
+  saucers back with score 0, also in single player. **Seen**
+- Ox 28 (0x253, 0x80079E64): HP 5 at AI +8, copied to 0x80067088. Damage 0x10100000 takes 1. AI +4
+  is bomb dispenser 41 (0x28E, 0x8007B064), whose AI +0 points to the bomb (0x27F, 0x8007A1C0) it
+  spawned. The Logistics Droid awards when flag 8 is clear and moby 28 is in a state >= 0x80, so
+  each client awards on its own. **Seen**
+- 47 (0x41A) sets camera 0x1B and 0x80066F30 = 2 while Spyro is on the ice.
+- Lifts 37 to 39 (0x286) and 40 (0x287), 0x8007FAFC. State 1 (damage 0x80000) sets camera 0xE and
+  writes the local Spyro without checking who rides. State 2 does not.
+- Shooters: 0x291 (4, 5, 17, 21; shot 0x29E) and the saucers (shot 0x1BE, pointer at AI +0x3C) aim at
+  the local Spyro. 0x24F (1, 2, 3, 6, 16, 20; shot 0x18F) fires along its own yaw. 0x254 (12) flies
+  into the player. Both clients see it dive at the same place. **Seen** (42, 43)
+- Gate 26 (0x1CC) gives superflame and flight for 0xE10. Its spirit count is at AI +0x64.
+
+Failures found by the audit, before the fixes, each **Seen**:
+- Freeze, reward scene: the finisher of a saucer wave hangs with the partner in view beside the
+  Inventor (four cases, roles swapped, one run survived). The scene alone leaves about 8500 bytes of
+  the primitive buffer. Drawing the partner overran it by 1564 (`OPENPETE_POLYBUF_GUARD=1`), then
+  0x8001B2A8 writes wild.
+- Freeze, ox: with one player at the ox and the other near the Logistics Droid, the distant one hangs
+  (o3, o5 and o6, both roles; one repeat of o5 survived). It loops at 0x80041634, called from
+  0x8007AAA0. Bomb slot 200 had been freed there (state 0xFE) and was live again in state 0, claiming
+  bucket 0x1A5 without being linked. Likely cause: the streamed dispenser pointer.
+- Freeze after the saucers: a player who was far away while the partner killed them hangs on
+  reaching the Inventor (7 of 23 runs). The five whose logs were kept first logged a read of 0x0DC003E1
+  from the draw pass near 0x80043920, about 17 s earlier, right after the kills. No kept log without that
+  read hung this way. The actor with the bad model is not identified. The arrival was a teleport.
+- Lift 37: a partner at the level entrance gets camera 14 and is dragged about 14600 units.
+- Saucers split 2 and 1, or finished by the partner after the starter dies or leaves: all gone, no
+  client reaches the target, no orb. A restarted player loses them again to the partner's summary.
+  The second wave also splits (3 and 1 when the run ended).
+- Ox: hits from the player farther from it are undone. Five hits with the partner closer left it
+  alive. With both beside it, each client has its own bombs at other places and times.
+- Ox award: the other client awards again. A player who comes near later, or joins late, is zapped
+  to the droid from the ox area and gets the scene. With a partner beside the droid, the
+  finisher is zapped but the partner gets the dialogue.
+- After a partner's first wave the others have the orb but not flag 2. Three talks with the
+  Inventor did not start the second wave. Whoever finished the first wave can start it.
+- 0x29E and 0x1BE shots go to a different target on each client.
+
+Worked: one player alone does all four orbs with the partner at the entrance, who gets each orb when the dialogue
+closes and is not moved. The ox keeps its HP when the starter dies, and the other can finish it.
+
+### Fixes and further native facts (2026-12-26)
+
+- Droid AI: +2 is the dialogue line and +4 a flag that goes with it. Lines after each orb: 1 after the
+  first talk, 5 after three saucers, 6 after five, 5 with +5 = 0xFF for the ox. They are shared
+  after each conversation, with the flags at 0x80067148. The second wave can be started by anyone. **Seen**
+- Saucer arena: centre 0x1A800, 0x18800, radius 0x6018, z from 0x7918. Whoever is inside takes part.
+  The set of destroyed saucers is shared and the score is derived from it. It stays below the target until one
+  finisher is chosen. **Seen**: split 2 and 1, both waves, starter dead or gone.
+- Freeze, reward scene: the partners' models now go to a buffer of their own (guest_alloc, two halves)
+  in `draw_others`, through the cursor 0x80067030 and end 0x80067034. This applies to every level.
+- Freeze, ox: dispenser 41 and its bombs run locally. The number of each throw identifies a bomb, so
+  one blown back (state 1) or blown up (states 2 and 3) does the same on the other client. A bomb is only tested
+  against the local Spyro. The first player beside the ox leads the rhythm of its throws and
+  keeps it when others come. A newcomer gets the bombs already rolling. **Seen**
+- Freeze after the saucers: AI +0x3C points to the shot being held, a local dynamic moby. The streamed
+  copy pointed at a freed slot. Saucer AI is now streamed up to 0x3C, and 0x291's up to 0x28.
+- Droid 24's link at AI +0x34 is withheld from everyone but the finisher, so the ox awards once.
+- Lifts: AI +0x17 is the floor. A trip moves the other clients' copies in state 2 (damage 0x100000).
+  An empty lift comes down by itself in state 4. It waits while a partner stands on it, and
+  a copy blocked by someone below makes the trip once it is free.
+- On leaving, eight loads from 0x80044504 reach no device. Gulp and Scorch logs from before these
+  changes show the same eight, so they do not come from this level.
+- The score must stay below the target even for the tick in which a copy falls. Saucers 19 and 25
+  update before the Inventor (29), who would award a second time.
+- Rerun after the fixes, isolated and with injected positions and damage: ten repeats of the
+  walk to the Inventor, both waves split, the starter dead, gone or cut off, the ox shared with
+  deaths, late joins and a cut-off, and lift 37 with a partner below, above and far away. No freeze.
+  Not tested: gate 26 and flight, lifts 38 to 40, re-entry, real fire, three players.
+- Superflame shot 0x1E3 (0x80078CEC, shot in s4). Its damage calls return at 0x80078DC4, 0x80078F18,
+  0x80078FBC, 0x800794D4 and 0x80079534. The copy of a partner's shot also killed the saucer on
+  the starter's client, both claimed the last hit and the lowest slot won. Found by the owner. Copies
+  no longer damage anything in any level. **Seen** with launched shots, both roles.
+- The Inventor clears the wave of a Spyro outside the arena (distance call returning at 0x8007CBA0),
+  so a last shot from there gave nobody the orb for 30 s. The finisher now passes that check. **Seen**

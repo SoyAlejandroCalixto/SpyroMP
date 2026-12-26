@@ -9,6 +9,7 @@
  * Throws at another actor are the same on every client and stay native. */
 
 #define SF_SHOTS 128
+#define SF_WORDS 6
 enum { SF_NONE, SF_OURS, SF_COPY, SF_HELD, SF_DONE };  /* SF_HELD: a rock still in the hand */
 enum { SM_FLIES = 1, SM_ENDS, SM_HIT };
 enum { SH_STREAM = 1, SH_FACE = 2, SH_HAND = 4, SH_LAUGHS = 8 };
@@ -52,6 +53,10 @@ static const ShotKind shot_kind[] = {
     {W_MARSH, 0x1FC, 0x26F, 0x80081CA8u, {0x8007F118u, 0x8007F158u}, 4, {4, NO, NO, NO}, {2, 2}, 1, 0x63, 0x0F, SH_FACE},
     /* Robotica Farms: robot bees, whose shot is of their own type */
     {W_ROBOTICA, 0x175, 0x175, 0x8007DC98u, {0x8007B348u}, 3, {1, 2, 3, NO}, {6, 7}, 9, 0, 0x0F, SH_FACE},
+    /* Metropolis: robots on foot, and saucers. spyro_mp_metropolis.h gives the copies
+     * their trail and tells everyone which saucers fell. */
+    {W_METROPOLIS, 0x291, 0x29E, 0x80081548u, {0x800805E4u}, 0x32, {3, 5, 0x32, 0x33}, {8, 8}, 0x47, 0x5A, 0x30, SH_FACE},
+    {W_METROPOLIS, 0x252, 0x1BE, 0x80081548u, {0}, 0x32, {0x32, 0x33, 0x34, NO}, {NO, NO}, 0x47, 0x5A, 0x03, SH_FACE | SH_HAND},
 };
 #undef NO
 #define SF_KINDS ((int)(sizeof shot_kind / sizeof *shot_kind))
@@ -63,7 +68,7 @@ static const ShotKind shot_kind[] = {
 static const struct { uint32_t overlay, spawn; } shot_level[] = {
     {10, 0x80080468u}, {11, 0x8007FFE0u}, {14, 0x80082CC0u}, {16, 0x800805A0u}, {18, 0x80080B20u},
     {20, 0x8007E998u}, {21, 0x80082EB0u}, {22, 0x8007FEE0u}, {23, 0x80080480u}, {27, 0x80081CA8u},
-    {30, 0x8007DC98u}};
+    {30, 0x8007DC98u}, {31, 0x80081548u}};
 
 typedef struct {
     uint8_t tag, level, what, kind;
@@ -72,7 +77,7 @@ typedef struct {
     int32_t pos[3];
     uint32_t link;              /* +0x1C */
     uint8_t body[20];           /* +0x3C..+0x4F */
-    uint32_t ai[5];
+    uint32_t ai[SF_WORDS];
 } ShotMsg;
 
 static struct {
@@ -119,7 +124,7 @@ static int shot_find(uint32_t shooter, uint32_t shot) {
 
 static int shot_aims(int i) {
     const uint32_t m = shot_enemy(i);
-    return !s_shot_n || we_own(&s_shot_me, s_shot_players, s_shot_n, rd(m + 12), rd(m + 16), rd(m + 20));
+    return !s_shot_n || we_own_moby(m, &s_shot_me, s_shot_players, s_shot_n);
 }
 
 static int shot_free(void) {
@@ -199,19 +204,22 @@ static void shot_put(uint32_t m, const ShotMsg* f, int all) {
     const uint32_t ai = psx_mod_read_word(m);
     for (uint32_t b = 0; b < 20; ++b)
         if ((all && b != 0x11) || (b >= 8 && b <= 10) || b == 12) psx_mod_write_byte(m + 0x3C + b, f->body[b]);
-    for (uint32_t w = 0; w < 5; ++w)
+    for (uint32_t w = 0; w < SF_WORDS; ++w)
         if ((shot_kind[f->kind].words >> w & 1) && f->ai[w] >> 24 != 0x80) psx_mod_write_word(ai + 4 * w, f->ai[w]);
 }
+
+/* Where an enemy keeps the pointer to the shot in its hands. */
+static uint32_t shot_hand(const ShotKind* t) { return t->shot == MT_BALL ? 0x3C : 0x14; }
 
 static uint32_t shot_copy(const ShotMsg* f) {
     const ShotKind* t = &shot_kind[f->kind];
     const uint32_t thrower = shot_enemy(f->thrower), mind = psx_mod_read_word(thrower);
     uint32_t m = 0;
     if (t->flags & SH_HAND) {                   /* the rock our copy of the enemy was holding up */
-        const uint32_t rock = in_ram(mind) && !gone_byte(thrower) ? psx_mod_read_word(mind + 0x14) : 0;
+        const uint32_t rock = in_ram(mind) && !gone_byte(thrower) ? psx_mod_read_word(mind + shot_hand(t)) : 0;
         if (in_ram(rock) && moby_type(rock) == t->shot && psx_mod_read_byte(rock + 0x48) < 0x3C && in_ram(psx_mod_read_word(rock))) {
             m = rock;
-            psx_mod_write_word(mind + 0x14, 0);
+            psx_mod_write_word(mind + shot_hand(t), 0);
             for (int k = 0; k < SF_SHOTS; ++k) if (s_shot[k].kind == SF_HELD && s_shot[k].moby == m) s_shot[k].kind = SF_NONE;
         }
     }
@@ -236,6 +244,7 @@ static uint32_t shot_copy(const ShotMsg* f) {
     for (uint32_t c = 0; c < 3; ++c) psx_mod_write_word(m + 12 + 4 * c, (uint32_t)f->pos[c]);
     psx_mod_write_word(m + 0x1C, f->link);
     shot_put(m, f, 1);
+    if (s_level == W_METROPOLIS) metro_shot_ready(m, thrower);
     relink_bucket(m);
     return m;
 }
@@ -307,7 +316,7 @@ static void shot_ours(int k) {
     s_shot[k].fresh = 1;
     f->link = psx_mod_read_word(m + 0x1C);
     for (uint32_t b = 0; b < 20; ++b) f->body[b] = psx_mod_read_byte(m + 0x3C + b);
-    for (uint32_t w = 0; w < 5; ++w) f->ai[w] = shot_kind[f->kind].words >> w & 1 ? psx_mod_read_word(ai + 4 * w) : 0;
+    for (uint32_t w = 0; w < SF_WORDS; ++w) f->ai[w] = shot_kind[f->kind].words >> w & 1 ? psx_mod_read_word(ai + 4 * w) : 0;
     shot_send(k, SM_FLIES);
 }
 
@@ -326,7 +335,8 @@ static void shot_held(int k) {
     if (throws >= 0x2D && throws <= 0x2F) return;       /* at another actor */
     const int i = s_shot[k].shot.thrower;
     if (!shot_aims(i) || (s_shot_other[i] && s_frame - s_shot_other[i] < 25)) {
-        shot_call(0x8004132Cu, m, 0);
+        if (s_level == W_METROPOLIS) metro_ball_drop(m);
+        else shot_call(0x8004132Cu, m, 0);
         return;
     }
     s_shot[k].kind = SF_OURS;
@@ -537,7 +547,7 @@ static void shots_tick(const Player* me, const Player* others, int n) {
         if (shot_kind[t].flags & SH_HAND) {
             const uint32_t e = shot_enemy(i), ai = psx_mod_read_word(e);
             const uint8_t state = psx_mod_read_byte(e + 0x48);
-            if ((state == 0x33 || state == 0x26) && in_ram(ai) && !psx_mod_read_word(ai + 0x14))
+            if ((state == 0x33 || state == 0x26) && in_ram(ai) && !psx_mod_read_word(ai + shot_hand(&shot_kind[t])))
                 psx_mod_write_byte(e + 0x48, state - 1);
         }
         shots_follow(i, &shot_kind[t]);

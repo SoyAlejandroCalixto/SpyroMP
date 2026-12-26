@@ -244,9 +244,12 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   offscreen or reload as pressed while its collision track stays closed.
   Verify live collision triangles after playback. Setting a stopped track's
   frame can leave the old triangles in place. Resume closed tracks separately.
+- An object that an NPC throws in a script may take its aim in a single tick. A streamed copy that arrives
+  in the air has none, misses, and its despawn removes the good one. Run it on every client. Test with one
+  player beside the NPC and the other beside the target.
 - Player projectiles are dynamic mobys, so moby streaming never carries them.
-  When a replicated shot can finish an objective, preserve pending local
-  damage across the replay and let the shooter report the hit.
+  The copy only shows. Whoever fired decides what it hits and holds that object
+  for two seconds (`shot_damage` and `hit_tick` in `spyro_mp_world.c`).
   Announce the spawn and respawn it through the level's spawn function.
   Overwrite what the spawn took from the local Spyro or camera. Check its
   first update for line-of-sight tests against the local Spyro.
@@ -332,9 +335,36 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - A Yes/No answer starts a second dialog on the same NPC, after the payment. Never refuse a dialog
   of the NPC the local player is already talking to. Test the answer within a few seconds, with a partner beside
   the NPC. A slow scripted answer hides the bug.
+- When a reward scene can run with a partner in view, repeat it with
+  `OPENPETE_POLYBUF_GUARD=1`. A crowded scene can leave less room in the primitive buffer than
+  drawing one more player needs, and the overrun freezes the game.
+- When a run freezes, search its log for "reached no device" before the hang. A bad read can come
+  many seconds earlier and point to the event that caused it. Repeat the case several times: a
+  freeze in one run of three looks fixed after one good run.
+- An enemy that shows its projectile before throwing it keeps a pointer to that local actor.
+  End its streamed AI before the pointer.
+- When something explodes only against the local Spyro, share the explosion too. Identify thrown
+  objects by the number of the throw. Matching them by distance fails, since the network delay
+  puts the two copies far apart.
+- Damage is not replayed on the other clients, or each one claims the last hit. Give the object to
+  whoever hit it and let the usual snapshots and despawns tell the rest. Do not send it while its own
+  update has yet to read the damage, since the flag travels inside the object.
+  A finisher test with contact flame or injected damage does not cover shots. Fire real ones
+  from far away, with the starter as host and as guest, and from outside the challenge area.
+  Also force a shot that misses for the shooter and hits the copy.
+- When someone joins a shared rhythm, such as an enemy's throws, let whoever was there keep the lead.
+  Send the objects already in flight, and drop a late order instead of playing it out of step.
+- When a copy of a lift or door can be blocked by the local player, keep the wanted position until
+  the copy reaches it. A single order that is refused leaves both clients on different floors.
 
 ## Owner rules
 
+- Everyone plays in the same world. Any state that matters stays identical on every
+  client: NPC dialogue progress, enemies (position, facing, attacks and death),
+  Moneybags purchases, doors, lifts and breakables. If a player grabs, throws or moves
+  an object, the others see it held and see it land in the same place. Only what a
+  player triggers for themselves stays personal: their cutscene, camera and control.
+  Running an actor locally is a technique, never a reason to let its result differ.
 - For every orb challenge in each new level, evaluate these two behaviours
   separately and include a verdict for each one in the level audit:
   1. The reward scene goes to whoever ends the challenge, not whoever started it.

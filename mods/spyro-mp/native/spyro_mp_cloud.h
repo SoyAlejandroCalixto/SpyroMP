@@ -861,7 +861,7 @@ static int cloud_thrower(uint32_t m) {
 
 static int cloud_fire_aims(int i) {
     const uint32_t m = cloud_moby(i);
-    return !s_fire_n || we_own(&s_fire_me, s_fire_players, s_fire_n, rd(m + 12), rd(m + 16), rd(m + 20));
+    return !s_fire_n || we_own_moby(m, &s_fire_me, s_fire_players, s_fire_n);
 }
 
 static int cloud_fire_free(void) {

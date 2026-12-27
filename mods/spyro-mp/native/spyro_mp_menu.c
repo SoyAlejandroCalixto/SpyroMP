@@ -891,6 +891,45 @@ static void draw_retry_hint(const ImGuiIO* io) {
     ImGui_PopFont();
 }
 
+static atomic_flag s_tag_lock = ATOMIC_FLAG_INIT;
+static SpyroMpTag s_tags[SPYRO_MP_MAX_PLAYERS];
+static int s_n_tags;
+
+/* Both sides hold the lock for one short copy, so they wait for it: a skipped
+ * frame would make the names blink. */
+void spyro_mp_tags_publish(const SpyroMpTag* tags, int n) {
+    while (atomic_flag_test_and_set(&s_tag_lock)) {}
+    memcpy(s_tags, tags, (size_t)n * sizeof *tags);
+    s_n_tags = n;
+    atomic_flag_clear(&s_tag_lock);
+}
+
+/* The game's 4:3 picture fills the height, centred; a wider window shows more
+ * to the sides (Hor+), so a point keeps its 4:3 offset from the centre. */
+static void draw_tags(float width, float height) {
+    SpyroMpTag tags[SPYRO_MP_MAX_PLAYERS];
+    while (atomic_flag_test_and_set(&s_tag_lock)) {}
+    const int n = s_n_tags;
+    memcpy(tags, s_tags, (size_t)n * sizeof *tags);
+    atomic_flag_clear(&s_tag_lock);
+    ImDrawList* dl = ImGui_GetBackgroundDrawList();
+    for (int i = 0; i < n; ++i) {
+        const SpyroMpTag* t = &tags[i];
+        const float near = 2500.0f / t->depth;
+        const float size = roundf(height * fminf(fmaxf(0.066f * near, 0.036f), 0.077f));
+        ImGui_PushFontFloat(body_font(), size);
+        const ImVec2 box = ImGui_CalcTextSize(t->name);
+        const ImVec2 pos = {roundf(width * 0.5f + (t->u - 0.5f) * height * 4.0f / 3.0f - box.x * 0.5f),
+                            roundf((t->v - 0.09f * near) * height - size * 0.64f)};   /* the middle of the capitals */
+        const float edge = fmaxf(1.0f, roundf(size / 20.0f));
+        for (int k = 0; k < 9; ++k)   /* a dark outline: the name may match what is behind it */
+            if (k != 4) ImDrawList_AddText(dl, (ImVec2){pos.x + edge * (float)(k % 3 - 1), pos.y + edge * (float)(k / 3 - 1)},
+                                           IM_COL32(20, 10, 32, 200), t->name);
+        ImDrawList_AddText(dl, pos, IM_COL32(t->rgb >> 16 & 255, t->rgb >> 8 & 255, t->rgb & 255, 255), t->name);
+        ImGui_PopFont();
+    }
+}
+
 static void ui_draw(const openpete_mod_ui_t* ui) {
     ImGuiIO* io = ImGui_GetIO();
     const float unit = io->DisplaySize.y / 18.0f;   /* one text line */
@@ -898,6 +937,7 @@ static void ui_draw(const openpete_mod_ui_t* ui) {
     draw_title_options(io);
     draw_retry_hint(io);
     draw_effects(io->DisplaySize.x, io->DisplaySize.y);
+    draw_tags(io->DisplaySize.x, io->DisplaySize.y);
     draw_roster(io->DisplaySize.x, io->DisplaySize.y, unit);
     draw_chat(ui, io->DisplaySize.x, io->DisplaySize.y, unit);
     const int r = s_ui_ready;

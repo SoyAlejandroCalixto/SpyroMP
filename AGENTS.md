@@ -373,6 +373,8 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - When a copy of a lift or door can be blocked by the local player, keep the wanted position until
   the copy reaches it. A single order that is refused leaves both clients on different floors.
 
+- The injected `shot` leaves out what the mod draws with ImGui, such as names and chat. To check that, capture the
+  window of your own test run with `PrintWindow`, and use a window near 1440x810: small text hides at 640x432.
 - An override can run inside itself, because an engine hook may dispatch the same address again. Guard it and count
   the draws per frame. An opaque copy hides behind the first, so check something additive, such as the flame, on the partner's screen.
 - The mod loader applies a saved setting a moment later. A page that saves and is reopened at once must keep its own

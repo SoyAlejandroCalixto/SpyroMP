@@ -174,12 +174,9 @@ int spyro_mp_card_bind(const char* path, const uint8_t* image) {
 
 /* ---- drawing ------------------------------------------------------------- */
 
-/* Name tags: where each ghost was drawn in the last tick, as a fraction of
- * the PS1 screen, and its camera depth. Written in tick context, drawn by
- * the present hook, which knows the window's aspect; both run on the sim
- * thread, so no lock is needed. */
-typedef struct { float u, v, depth; uint32_t rgb; char name[SPYRO_MP_NAME_LEN]; } Tag;
-static Tag s_tags[SPYRO_MP_MAX_PLAYERS];
+/* Name tags of the last tick. Written in tick context and handed to the UI by
+ * the present hook; both run on the sim thread. */
+static SpyroMpTag s_tags[SPYRO_MP_MAX_PLAYERS];
 static int s_tag_count;
 static uint8_t s_local_effect;
 
@@ -208,7 +205,7 @@ static int project_spyro(CPUState* cpu, SpyroMpEffect* point) {
 
 static void mark_tag(const SpyroMpEffect* point, const char* name, const uint8_t colour[3]) {
     if (!name[0] || s_tag_count >= SPYRO_MP_MAX_PLAYERS) return;
-    Tag* t = &s_tags[s_tag_count++];
+    SpyroMpTag* t = &s_tags[s_tag_count++];
     t->u = point->u;
     t->v = point->v;
     t->depth = point->depth;
@@ -216,9 +213,6 @@ static void mark_tag(const SpyroMpEffect* point, const char* name, const uint8_t
     memcpy(t->name, name, SPYRO_MP_NAME_LEN);
 }
 
-/* Overlay space is window heights, x in [0, aspect]. The game's 4:3 picture
- * fills the height, centred; a wider window shows more to the sides (Hor+),
- * so a point keeps its 4:3 offset from the centre. */
 static void draw_title_entries(const openpete_present_ctx_t* ctx);
 static void poll_settings(void);
 static int s_hosting;
@@ -234,15 +228,7 @@ void spyro_mp_menu_headings(const openpete_present_ctx_t* ctx);
 static void on_present(const openpete_present_ctx_t* ctx) {
     spyro_mp_menu_headings(ctx);
     draw_title_entries(ctx);
-    for (int i = 0; i < s_tag_count; ++i) {
-        const Tag* t = &s_tags[i];
-        float cap = 0.03f * 2500.0f / t->depth;
-        if (cap > 0.035f) cap = 0.035f;
-        if (cap < 0.015f) cap = 0.015f;
-        const float y = t->v - 0.09f * 2500.0f / t->depth;
-        const float x = ctx->aspect * 0.5f + (t->u - 0.5f) * (4.0f / 3.0f) - 0.3f * cap * (float)strlen(t->name);
-        g_mp_api->draw_text(x, y, cap, t->rgb, t->name);
-    }
+    spyro_mp_tags_publish(s_tags, s_tag_count);
 }
 
 /* The array the moby pass walks, with the remote Sparx and carried objects:

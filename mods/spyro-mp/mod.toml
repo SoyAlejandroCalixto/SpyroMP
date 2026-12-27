@@ -10,6 +10,14 @@ sim_mutative = true
 # is loaded.
 
 [[config]]
+key = "game.language"
+type = "string"
+default = "english"
+label = "Language"
+group = "Game"
+help = "english or spanish. Spanish reads the texts and voices of your own European disc (SCES-02104), in the folder of the USA one."
+
+[[config]]
 key = "developer.speed"
 type = "bool"
 default = false

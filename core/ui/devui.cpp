@@ -4100,14 +4100,23 @@ void openpete_devui_render(struct rhi_device *dev)
             if (io.Fonts->Fonts.empty()) io.FontDefault = io.Fonts->AddFontDefault();
             ImFontConfig cfg;
             std::snprintf(cfg.Name, sizeof(cfg.Name), "Spyro MP Body");
+            /* Its opening question mark is an empty glyph: leave it to the
+             * default font below, like the ones the file lacks. */
+            static const ImWchar empty[] = { 0xBF, 0xBF, 0 };
+            cfg.GlyphExcludeRanges = empty;
             s_menu_font = io.Fonts->AddFontFromFileTTF(path, 20.0f, &cfg);
             /* The file has no comma, brackets or underscore: take what it
              * lacks from the default font. */
             ImFontConfig rest;
             rest.MergeMode = true;
             io.Fonts->AddFontDefault(&rest);
-            /* Its capital X is an empty glyph: draw the small one. */
-            if (s_menu_font) s_menu_font->AddRemapChar('X', 'x');
+            /* Its capital X and these accented capitals are empty glyphs:
+             * draw the small ones. */
+            if (s_menu_font) {
+                s_menu_font->AddRemapChar('X', 'x');
+                for (const ImWchar c : { 0xC9, 0xCD, 0xD3, 0xDA, 0xD1 })   /* E I O U acute, N tilde */
+                    s_menu_font->AddRemapChar(c, (ImWchar)(c + 0x20));
+            }
             SDL_SetAtomicInt(&s_menu_font_ready, s_menu_font != nullptr);
         }
     }

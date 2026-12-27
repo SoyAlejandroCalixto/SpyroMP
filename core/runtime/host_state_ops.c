@@ -24,6 +24,7 @@
 #include "game_extras.h"
 #include "../rhi/rhi_gpu_audit.h"
 #include "openpete_keymap.h"
+#include "openpete_language.h"
 #include "openpete_osd.h"
 #include "openpete_rewind.h"
 #include "openpete_input_log.h"
@@ -248,7 +249,7 @@ static void state_op_toast(const state_op_t* op, int rc) {
     else
         fmt = rc == STATE_OP_SITE_REFUSED || openpete_state_slot_present(op->slot)
                   ? "LOAD REFUSED: SLOT %u" : "LOAD: SLOT %u EMPTY";
-    openpete_osd_notify("host", STATE_SLOT_OSD_KEY, 0, fmt, op->slot);
+    openpete_osd_notify("host", STATE_SLOT_OSD_KEY, 0, openpete_tr(fmt), op->slot);
 }
 
 /** @brief Log and toast the hotkey slot after a slot switch, with whether a state is saved in it.
@@ -256,8 +257,8 @@ static void state_op_toast(const state_op_t* op, int rc) {
 static void state_slot_announce(unsigned slot) {
     const int present = openpete_state_slot_present(slot);
     OPL_INFO_F("savestate", "active slot -> %u%s", slot, present ? " (occupied)" : " (empty)");
-    openpete_osd_notify("host", STATE_SLOT_OSD_KEY, 0, "STATE SLOT: %u %s", slot,
-                        present ? "OCCUPIED" : "EMPTY");
+    openpete_osd_notify("host", STATE_SLOT_OSD_KEY, 0, openpete_tr("STATE SLOT: %u %s"), slot,
+                        openpete_tr(present ? "OCCUPIED" : "EMPTY"));
 }
 
 int state_ops_drain(void) OP_REQUIRES(sim) {

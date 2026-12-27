@@ -33,6 +33,7 @@
 #include "spyro_mp_net.h"
 extern "C" {
 #include "spyro_mp_save.h"
+#include "spyro_mp_text.h"
 }
 
 extern "C" {
@@ -788,20 +789,20 @@ void host_room_main(int gen) {
             if (g_gen != gen) break;
             if (json_get(r, "error") == "bad key") {
                 g_room_status = "room key too short";
-                notice(kKeyTooShort);
+                notice(spyro_mp_tr(kKeyTooShort));
                 return;
             }
             if (json_get(r, "error") == "room taken") {
                 /* Someone else hosts this key: say so and stop; the game still
                  * hosts by IP. Applying another key restarts this. */
                 g_room_status = "room key in use, choose another";
-                notice("Someone is already using that room key. Try another one");
+                notice(spyro_mp_tr("Someone is already using that room key. Try another one"));
                 return;
             }
             g_room_status = token.empty() ? "room server: " + (r.empty() ? std::string("unreachable") : json_get(r, "error"))
                                           : "room \"" + g_cfg.room + "\" open";
-            notice(token.empty() ? std::string("Can't reach the room service. Trying again...")
-                                 : "Room open! Your friends can join with the key " + g_cfg.room);
+            notice(token.empty() ? std::string(spyro_mp_tr("Can't reach the room service. Trying again..."))
+                                 : spyro_mp_tr("Room open! Your friends can join with the key ") + g_cfg.room);
         } else if (ws_session(token, gen)) {
             /* Socket closed (network, Worker restart): reopen at once. */
             nap(2, gen);
@@ -813,7 +814,7 @@ void host_room_main(int gen) {
             std::lock_guard<std::mutex> lk(g_mu);
             if (g_gen == gen) {
                 g_room_status = "room server: no connection, retrying";
-                notice("Can't reach the room service. Trying again...");
+                notice(spyro_mp_tr("Can't reach the room service. Trying again..."));
             }
         }
         nap(5, gen);
@@ -831,9 +832,9 @@ bool join_room(int local_port) {
     std::lock_guard<std::mutex> lk(g_mu);
     if (ip.empty()) {
         g_room_status = r.empty() ? "room server unreachable" : "no room \"" + g_cfg.room + "\"";
-        notice(r.empty() ? std::string("Can't reach the room service. Trying again...")
-               : json_get(r, "error") == "bad key" ? std::string(kKeyTooShort)
-                         : "No open room with the key " + g_cfg.room + ". Still looking...");
+        notice(r.empty() ? std::string(spyro_mp_tr("Can't reach the room service. Trying again..."))
+               : json_get(r, "error") == "bad key" ? std::string(spyro_mp_tr(kKeyTooShort))
+                         : spyro_mp_tr("No open room with the key ") + g_cfg.room + spyro_mp_tr(". Still looking..."));
         return false;
     }
     g_cfg.address = ip;
@@ -1059,7 +1060,7 @@ void client_loop(sock_t s, sockaddr_storage host, socklen_t hlen, int gen) {
                 if (type == BYE && joined) {
                     joined = false;
                     disconnect_guest("the host closed the game");
-                    notice("The host closed the room");
+                    notice(spyro_mp_tr("The host closed the room"));
                 } else if (g_guest_exit) {
                     continue;
                 } else if (type == WELCOME && r.ok(2)) {
@@ -1073,7 +1074,7 @@ void client_loop(sock_t s, sockaddr_storage host, socklen_t hlen, int gen) {
                 } else if (type == REJECT && r.ok(1)) {
                     const bool full = r.u8() == 1;
                     g_status = full ? "room is full" : "version mismatch";
-                    notice(full ? "That room is full" : "You and the host have different versions of the mod");
+                    notice(spyro_mp_tr(full ? "That room is full" : "You and the host have different versions of the mod"));
                     joined = false;
                 } else if (type == WORLD && r.ok(5)) {
                     const uint32_t incoming = r.u32();
@@ -1140,7 +1141,7 @@ void client_loop(sock_t s, sockaddr_storage host, socklen_t hlen, int gen) {
             std::lock_guard<std::mutex> lk(g_mu);
             if (g_gen != gen) break;
             disconnect_guest("lost the host");
-            notice("Lost the connection to the host");
+            notice(spyro_mp_tr("Lost the connection to the host"));
         }
         if (!joined && !g_guest_exit && t >= next_hello) {
             next_hello = t + 1.0;
@@ -1160,7 +1161,7 @@ void client_loop(sock_t s, sockaddr_storage host, socklen_t hlen, int gen) {
             if (g_my_slot < 0) g_status = "asking the host at " + g_cfg.address + ":" + std::to_string(g_cfg.port);
             if (t - asking > 15) {
                 asking = t;
-                notice("Found the room, but its host doesn't answer. If it stays like this, host the room yourself");
+                notice(spyro_mp_tr("Found the room, but its host doesn't answer. If it stays like this, host the room yourself"));
             }
         }
         if (joined) asking = t;
@@ -1223,7 +1224,7 @@ void net_main(int gen) {
     if (!bound) {
         std::lock_guard<std::mutex> lk(g_mu);
         g_status = "cannot bind UDP port " + std::to_string(g_cfg.port);
-        notice("Couldn't open the room. Is another game already hosting on this PC?");
+        notice(spyro_mp_tr("Couldn't open the room. Is another game already hosting on this PC?"));
         std::fprintf(stdout, "spyro-mp: %s\n", g_status.c_str());
         sock_close(s);
         return;
@@ -1240,7 +1241,7 @@ void net_main(int gen) {
         if (!g_cfg.room.empty()) std::thread(host_room_main, gen).detach();
         else {
             std::lock_guard<std::mutex> lk(g_mu);
-            notice("Room open! Your friends can join now");
+            notice(spyro_mp_tr("Room open! Your friends can join now"));
         }
         host_loop(s, gen);
         sock_close(s);
@@ -1260,7 +1261,7 @@ void net_main(int gen) {
                 if (to_addr(g_cfg.address, g_cfg.port, h, hlen)) break;
                 /* an older version of the game behind a VPN registers an IPv6 */
                 g_status = "cannot use " + g_cfg.address;
-                notice("The host needs the latest version of the game, or to turn off a VPN");
+                notice(spyro_mp_tr("The host needs the latest version of the game, or to turn off a VPN"));
             }
             if (!nap(5, gen)) { sock_close(s); return; }
         }
@@ -1284,7 +1285,7 @@ void net_main(int gen) {
     if (getaddrinfo(g_cfg.address.c_str(), port.c_str(), &hints, &res) != 0 || !res) {
         std::lock_guard<std::mutex> lk(g_mu);
         g_status = "cannot resolve " + g_cfg.address;
-        notice("Couldn't find the host. Check the address");
+        notice(spyro_mp_tr("Couldn't find the host. Check the address"));
         sock_close(s);
         return;
     }
@@ -1429,7 +1430,7 @@ extern "C" int spyro_mp_take_command(char* out) {
 
 extern "C" void spyro_mp_feedback(const char* text) {
     std::lock_guard<std::mutex> lk(g_mu);
-    add_chat("Cheats", text, std::strlen(text), now_s());
+    add_chat(spyro_mp_tr("Cheats"), text, std::min(std::strlen(text), (size_t)SPYRO_MP_CHAT_CAP - 1), now_s());
 }
 
 extern "C" int spyro_mp_net_chat_send(const char* line) {
@@ -1481,12 +1482,14 @@ extern "C" void spyro_mp_net_summary(char* out, int cap) {
     int players = g_my_slot >= 0;
     for (int i = 0; i < SPYRO_MP_MAX_PLAYERS; ++i) players += i != g_my_slot && g_slots[i].used;
     const char* s = players == 1 ? "" : "s";
-    if (g_my_slot == 0) std::snprintf(out, (size_t)cap, "Room open, %d player%s", players, s);
+    const bool es = spyro_mp_spanish();
+    if (es) s = players == 1 ? "" : "es";
+    if (g_my_slot == 0) std::snprintf(out, (size_t)cap, es ? "Sala abierta, %d jugador%s" : "Room open, %d player%s", players, s);
     else if (g_my_slot > 0 && g_slots[0].peer.name[0])
-        std::snprintf(out, (size_t)cap, "In %s's room, %d player%s", g_slots[0].peer.name, players, s);
+        std::snprintf(out, (size_t)cap, es ? "En la sala de %s, %d jugador%s" : "In %s's room, %d player%s", g_slots[0].peer.name, players, s);
     else if (g_status == "off") std::snprintf(out, (size_t)cap, "%s",
-        spyro_mp_net_is_join() ? "Not connected. Use Join to Server on the title screen" : "Not connected");
-    else std::snprintf(out, (size_t)cap, "%s", g_last_notice.empty() ? "Connecting..." : g_last_notice.c_str());
+        spyro_mp_tr(spyro_mp_net_is_join() ? "Not connected. Use Join to Server on the title screen" : "Not connected"));
+    else std::snprintf(out, (size_t)cap, "%s", g_last_notice.empty() ? spyro_mp_tr("Connecting...") : g_last_notice.c_str());
 }
 
 /* Arrivals and departures come from the slots, the only state that both the
@@ -1500,7 +1503,8 @@ extern "C" int spyro_mp_net_notice(char* out, int cap) {
     if (entered) {
         if (g_slots[0].has_state && g_slots[0].peer.name[0]) {
             room = g_my_slot;
-            notice("Joined " + std::string(g_slots[0].peer.name) + "'s room");
+            notice(spyro_mp_spanish() ? "Has entrado en la sala de " + std::string(g_slots[0].peer.name)
+                                      : "Joined " + std::string(g_slots[0].peer.name) + "'s room");
         }
     } else {
         room = g_my_slot;
@@ -1510,10 +1514,10 @@ extern "C" int spyro_mp_net_notice(char* out, int cap) {
         const bool here = i != g_my_slot && sl.used && sl.has_state && sl.peer.name[0];
         if (here && known[i].empty()) {
             known[i] = sl.peer.name;
-            if (!entered) { g_last_notice.clear(); notice(known[i] + " joined"); }
+            if (!entered) { g_last_notice.clear(); notice(known[i] + spyro_mp_tr(" joined")); }
         } else if (!here && !known[i].empty() && !sl.used) {
             g_last_notice.clear();
-            notice(known[i] + " left");
+            notice(known[i] + spyro_mp_tr(" left"));
             known[i].clear();
         }
     }

@@ -1,5 +1,6 @@
 #include "spyro_mp_save.h"
 #include "spyro_mp_net.h"
+#include "spyro_mp_text.h"
 #include <psx_runtime.h>
 #include <string.h>
 
@@ -126,12 +127,13 @@ void spyro_mp_save_level_name(unsigned level, char* out, unsigned cap) {
         if (level != psx_mod_read_byte(LEVEL_IDS + index)) continue;
         const unsigned lang = psx_mod_read_word(LANGUAGE) & 7u;
         uint32_t src = psx_mod_read_word(LEVEL_NAMES + 4u * (32u * lang + index));
-        if (src < 0x80010000u || src >= 0x801fff00u) return;
+        if (src < 0x80010000u || src >= 0x9F000000u - cap) return;   /* the Spanish names are past the 2 MB */
         for (unsigned n = 0; n + 1 < cap; ++n) {
             out[n] = (char)psx_mod_read_byte(src + n);
-            if (!out[n]) return;
+            if (!out[n]) break;
         }
         out[cap - 1] = 0;
+        spyro_mp_disc_text(out);
         return;
     }
 }

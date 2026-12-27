@@ -33,13 +33,15 @@
 #include <SDL3/SDL.h>               /* the typed-text spinlock */
 #include <math.h>
 #include <stddef.h>
+#include "openpete_disc_image.h"   /* disc_image_has_language */
+#include "openpete_language.h"     /* openpete_tr */
 #include <stdio.h>
 #include <ctype.h>
 #include <string.h>
 
 /* --- rows ---------------------------------------------------------------- */
 enum { ROW_DISPLAY, ROW_ASPECT, ROW_FPS, ROW_FOV, ROW_SHOWFPS, ROW_VSYNC, ROW_SSAA,
-       ROW_WOBBLE, ROW_PIXEL, ROW_TEXMAP, ROW_DITHER, ROW_LOD, ROW_FOG,
+       ROW_WOBBLE, ROW_PIXEL, ROW_TEXMAP, ROW_DITHER, ROW_LOD, ROW_FOG, ROW_LANG,
        ROW_VISUAL, ROW_PREFS, ROW_CUSTOMIZE, ROW_CONTROLS, ROW_ADVANCED, ROW_QUIT,
        ROW_COUNT,
        /* MODSEL/MODEN are parked past ROW_COUNT: hidden from display +
@@ -51,7 +53,7 @@ enum { ROW_DISPLAY, ROW_ASPECT, ROW_FPS, ROW_FOV, ROW_SHOWFPS, ROW_VSYNC, ROW_SS
 
 static const char* const ROW_LABEL[ROW_COUNT] = {
     "WINDOW MODE", "ASPECT", "FPS LIMIT", "FOV", "SHOW FPS", "VSYNC", "SSAA", "WOBBLE",
-    "PIXELATION", "TEXTURES", "DITHER", "LOD", "FOG", "DISPLAY", "PREFERENCES",
+    "PIXELATION", "TEXTURES", "DITHER", "LOD", "FOG", "LANGUAGE", "DISPLAY", "PREFERENCES",
     "CUSTOMIZE",
     "CONTROLS", "CHEATS", "EXIT GAME",
 };
@@ -83,8 +85,9 @@ ROW_SURFACE[ROW_FREECAM + 1] = {
     [ROW_DITHER]  = { "menu.dither",     "dither",           "Use the reduced colours and dot pattern of the original PlayStation.",            1 },
     [ROW_LOD]     = { "menu.lod",        "lod",              "Keep full detail at any distance, or simplify what is far away like the original game.", 1 },
     [ROW_FOG]     = { "menu.fog",        "fog",              "Fade distant scenery like the original game.",                            1 },
+    [ROW_LANG]    = { "menu.language",   NULL,               "The language of the texts and voices of the game. Each player in a room can use their own.",  0 },
     [ROW_VISUAL]  = { "menu.visual",     NULL,               "Screen, picture quality and the original PlayStation look.",                    0 },
-    [ROW_PREFS]   = { "menu.prefs",      NULL,               "Frame rate and camera view.",             0 },
+    [ROW_PREFS]   = { "menu.prefs",      NULL,               "Language, frame rate and camera view.",             0 },
     [ROW_CUSTOMIZE] = { "menu.customize", NULL,              "Your name and the colour of your Spyro. Everyone in the room sees them.",  0 },
     [ROW_CONTROLS] = { "menu.controls",  NULL,               "Choose the key and the controller button of each action.",                 0 },
     [ROW_ADVANCED] = { "menu.advanced",  NULL,               "Extra commands for your room, abilities and testing tools.",     0 },
@@ -114,6 +117,9 @@ int openpete_menu_surface_row(int i, openpete_menu_surface_t* out) {
  * cursor wraps, so a one-press exit sits one stray keypress away from throwing
  * out the progress since their last save. Moving the cursor disarms. */
 static int s_quit_armed;
+
+static int lang_current(void);
+static void lang_change(void);
 
 /* Aspect presets (label + width/height). */
 static const struct { const char* label; float wh; } s_aspect[] = {
@@ -306,6 +312,7 @@ static const char* value_str(int row, char* buf, int buflen) {
     case ROW_DITHER:   return s_dither_idx ? "15-BIT" : "OFF";
     case ROW_LOD: return s_lod_idx ? "EXTENDED" : "ORIGINAL";
     case ROW_FOG:      return s_fog_labels[fog_idx_from_live()];
+    case ROW_LANG:     return lang_current() ? "SPANISH" : "ENGLISH";
     case ROW_FREECAM:  return on_off(s_freecam_idx);
     case ROW_ADVANCED: return "";   /* centered: the label IS the row */
     case ROW_CONTROLS: return "";
@@ -341,8 +348,8 @@ static void notify_row(int row) {
     const char* kb = ROW_SURFACE[row].id;
     const char* label = row < ROW_COUNT ? ROW_LABEL[row] : row == ROW_FREECAM ? "FREECAM" : "";
     const char* value = value_str(row, vb, sizeof vb);
-    if (value && *value) openpete_osd_notify("host", kb, 0, "%s: %s", label, value);
-    else                 openpete_osd_notify("host", kb, 0, "%s", label);
+    if (value && *value) openpete_osd_notify("host", kb, 0, "%s: %s", openpete_tr(label), openpete_tr(value));
+    else                 openpete_osd_notify("host", kb, 0, "%s", openpete_tr(label));
 }
 
 /** @brief Log a row's label and value under the "menu" channel.
@@ -370,6 +377,7 @@ static const int SET_MAIN_MOD[] = { ROW_CUSTOMIZE, ROW_VISUAL, ROW_PREFS, ROW_CO
 static const int SET_VIS[]  = { ROW_DISPLAY, ROW_ASPECT, ROW_VSYNC, ROW_SSAA, ROW_WOBBLE, ROW_PIXEL,
                                 ROW_TEXMAP, ROW_DITHER, ROW_LOD, ROW_FOG, -1 };
 static const int SET_PREF[] = { ROW_FPS, ROW_SHOWFPS, ROW_FOV, -1 };
+static const int SET_PREF_MOD[] = { ROW_LANG, ROW_FPS, ROW_SHOWFPS, ROW_FOV, -1 };   /* the mod speaks the other language */
 #define N_OF(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
 /** @brief The settings-family table of the current page, or NULL on another page. */
@@ -379,7 +387,9 @@ static const int* set_table(int* n) {
         if (openpete_mods_is_enabled("spyro-mp")) { *n = N_OF(SET_MAIN_MOD); return SET_MAIN_MOD; }
         *n = N_OF(SET_MAIN); return SET_MAIN;
     case MENU_PAGE_VISUAL:   *n = N_OF(SET_VIS);  return SET_VIS;
-    case MENU_PAGE_PREFS:    *n = N_OF(SET_PREF); return SET_PREF;
+    case MENU_PAGE_PREFS:
+        if (openpete_mods_is_enabled("spyro-mp")) { *n = N_OF(SET_PREF_MOD); return SET_PREF_MOD; }
+        *n = N_OF(SET_PREF); return SET_PREF;
     default:                 *n = 0;              return NULL;
     }
 }
@@ -497,6 +507,7 @@ static void apply_row(int row, int step) {
     /* Entry 0 unpins (OPENPETE_FOG_AUTO): the fog form follows LOD again. */
     case ROW_FOG:      v = wrap_idx(fog_idx_from_live() + step, N_FOG);      break;
     case ROW_FREECAM:  v = s_freecam_idx;                                    break;
+    case ROW_LANG:     return;   /* lang_change saved it */
     case ROW_VISUAL:   openpete_menu_open_page(MENU_PAGE_VISUAL);   return;
     case ROW_PREFS:    openpete_menu_open_page(MENU_PAGE_PREFS);    return;
     case ROW_ADVANCED: openpete_menu_open_page(MENU_PAGE_ADVANCED); return;
@@ -658,6 +669,39 @@ static int room_mod_index(void) {
     return -1;
 }
 
+#define LANG_KEY       "game.language"
+#define LANG_SETTLE_MS 3000u   /* the loader applies a saved row a moment later */
+static int      s_lang_spanish;
+static uint64_t s_lang_saved_at;
+
+/** @brief Report whether the game speaks Spanish: the mod's setting, or the one just saved. */
+static int lang_current(void) {
+    if (!disc_image_has_language()) return 0;
+    if (s_lang_saved_at && SDL_GetTicks() - s_lang_saved_at < LANG_SETTLE_MS) return s_lang_spanish;
+    const int mi = room_mod_index();
+    const int rows = mi < 0 ? 0 : openpete_mods_cfg_row_count(mi);
+    for (int r = 0; r < rows; r++) {
+        openpete_mods_cfg_row_t row;
+        if (openpete_mods_cfg_row(mi, r, &row) && row.key && strcmp(row.key, LANG_KEY) == 0)
+            return row.sval && strcmp(row.sval, "spanish") == 0;
+    }
+    return 0;
+}
+
+/** @brief Switch between English and Spanish and save it in the mod's config. */
+static void lang_change(void) {
+    if (!disc_image_has_language()) return;
+    const int spanish = !lang_current();
+    openpete_mods_cfg_edit_t e;
+    memset(&e, 0, sizeof e);
+    e.key = LANG_KEY; e.type = 's'; e.sval = spanish ? "spanish" : "english";
+    const int rc = openpete_mods_cfg_apply(room_mod_index(), 1, &e);   /* host-control: exempt: mod config */
+    OPL_INFO_F("menu", "language: %s -> %d", e.sval, rc);
+    if (rc != 0) return;
+    s_lang_spanish = spanish;
+    s_lang_saved_at = SDL_GetTicks();
+}
+
 static int room_text_row(int row) { return row == RR_KEY || row == RR_ADDR; }
 
 static int room_action_only(int row) { return room_text_row(row) || row == RR_CHEATS || row == RR_APPLY || row == RR_BACK; }
@@ -688,7 +732,7 @@ static void room_load(void) {
 static void room_apply(void) {
     const int mi = room_mod_index();
     if (mi < 0) {
-        openpete_osd_notify("host", "menu.room", 0, "The online mod is not installed");
+        openpete_osd_notify("host", "menu.room", 0, "%s", openpete_tr("The online mod is not installed"));
         return;
     }
     openpete_mods_cfg_edit_t e[5];
@@ -700,9 +744,9 @@ static void room_apply(void) {
     e[4].key = RR_KEY_NAME[RR_INTERACTIONS]; e[4].type = 'b'; e[4].ival = s_room_interactions;
     const int rc = openpete_mods_cfg_apply(mi, 5, e);
     OPL_INFO_F("menu", "room setup: apply mode=%s -> %d", ROOM_MODES[s_room_mode], rc);
-    openpete_osd_notify("host", "menu.room", 0,
+    openpete_osd_notify("host", "menu.room", 0, "%s", openpete_tr(
                         rc != 0 ? "Couldn't save the room settings" : s_room_mode == 0 ? "Playing alone"
-                                : s_room_mode == 1 ? "Saved. Your room opens when you start playing" : "Looking for the host...");
+                                : s_room_mode == 1 ? "Saved. Your room opens when you start playing" : "Looking for the host..."));
 }
 
 /* The Customize page's rows; its NAME is typed like Room Setup's text. */
@@ -925,7 +969,7 @@ static void cu_save(void) {
     if (!n) return;
     const int rc = openpete_mods_cfg_apply(room_mod_index(), n, e);   /* host-control: exempt: mod config */
     OPL_INFO_F("menu", "customize: %d setting(s) -> %d", n, rc);
-    if (rc != 0) { openpete_osd_notify("host", "menu.customize", 0, "Couldn't save your Spyro"); return; }
+    if (rc != 0) { openpete_osd_notify("host", "menu.customize", 0, "%s", openpete_tr("Couldn't save your Spyro")); return; }
     memcpy(s_cu_saved, s_cu_colour, sizeof s_cu_saved);
     memcpy(s_cu_saved_name, s_cu_name, sizeof s_cu_saved_name);
     s_cu_saved_at = SDL_GetTicks();
@@ -1127,7 +1171,7 @@ static void ct_source_text(const km_source_t* s, char* out, size_t cap) {
 
 static const char* ct_value(int row, char* buf, int buflen) {
     if (row >= CT_BUTTONS) return "";
-    if (row == s_ct_pending) return "PRESS A KEY";
+    if (row == s_ct_pending) return openpete_tr("PRESS A KEY");
     km_source_t src[KM_MAX_SOURCES];
     const int n = openpete_keymap_sources(CT_ROW[row].a, src, KM_MAX_SOURCES);
     char key[16] = "-", pad[16] = "-";
@@ -1145,7 +1189,7 @@ static void ct_activate(void) {
     if (s_cursor == CT_RESET) {
         /* The host actions too: a button may have taken their key. */
         for (int a = 0; a < OPK_PAD2_CROSS; a++) openpete_rebind_request_restore(a);   /* host-control: exempt: key bindings */
-        openpete_osd_notify("host", "menu.controls", 0, "Controls reset");
+        openpete_osd_notify("host", "menu.controls", 0, "%s", openpete_tr("Controls reset"));
         return;
     }
     if (s_ct_pending >= 0 || KM_CAPWORD_STATE(openpete_keymap_capture_word()) != KM_CAP_IDLE) return;
@@ -1242,14 +1286,15 @@ static void ad_adjust(int step) {
     switch (ad_row(s_cursor)) {
     case AD_STATES:
         openpete_dev_state_keys_set(!openpete_dev_state_keys_enabled());   /* host-control: exempt: session dev switch */
-        openpete_osd_notify("host", "menu.states", 0, "Save states: %s", on_off(openpete_dev_state_keys_enabled()));
+        openpete_osd_notify("host", "menu.states", 0, "%s: %s", openpete_tr("Save states"),
+                            openpete_tr(on_off(openpete_dev_state_keys_enabled())));
         break;
     case AD_COMPLETE_GAME: case AD_SPEED: case AD_TP: case AD_FLIGHT: case AD_FC: case AD_COMPLETE_CMD: case AD_ABILITIES: {
         const openpete_mods_cfg_edit_t edit = {
             .key = ad_keys[s_cursor - AD_COMPLETE_GAME], .type = 'b', .ival = !ad_enabled(s_cursor),
         };
         if (openpete_mods_cfg_apply(room_mod_index(), 1, &edit) != 0)   /* host-control: exempt: mod config */
-            openpete_osd_notify("host", "menu.complete_game", 0, "Couldn't save the setting");
+            openpete_osd_notify("host", "menu.complete_game", 0, "%s", openpete_tr("Couldn't save the setting"));
         break;
     }
     default: break;
@@ -1643,6 +1688,8 @@ const char* openpete_menu_row_label(int row) {
 }
 
 const char* openpete_menu_row_hint(int row) {
+    if (set_row(row) == ROW_LANG && !disc_image_has_language())
+        return "For Spanish, put your European disc of Spyro 2 (.bin) in the folder of the USA disc and restart.";
     if (s_close_sel && row < 0) return "Close the menu.";
     if (s_page == MENU_PAGE_CONTROLS) return "";
     if (s_edit_row >= 0) return "Type the new text and press Enter to keep it, or Escape to cancel.";
@@ -1659,15 +1706,18 @@ const char* openpete_menu_row_hint(int row) {
     if (s_page == MENU_PAGE_ADVANCED && row >= 0 && row < ad_back_row() && ad_row(row) == AD_STATES) {
         /* Name the keys in use: a config may have moved them. */
         static const openpete_action_t A[3] = { OPK_STATE_SAVE, OPK_STATE_LOAD, OPK_STATE_CYCLE };   // host-control: exempt: names the keys in the hint, reads no input
-        static char hint[160];
+        static char hint[200];
         char key[3][16];
         for (int i = 0; i < 3; i++) {
             km_source_t src[KM_MAX_SOURCES];
             if (openpete_keymap_sources(A[i], src, KM_MAX_SOURCES) > 0) ct_source_text(&src[0], key[i], sizeof key[i]);
-            else snprintf(key[i], sizeof key[i], "No key");
+            else snprintf(key[i], sizeof key[i], "%s", openpete_tr("No key"));
         }
-        snprintf(hint, sizeof hint, "Testing tool. %s saves the exact moment, %s loads it and %s changes the slot. "
-                 "Can break an online room.", key[0], key[1], key[2]);
+        snprintf(hint, sizeof hint, openpete_language_spanish()
+                 ? "Herramienta de prueba. %s guarda el momento exacto, %s lo carga y %s cambia de ranura. "
+                   "Puede romper una sala en línea."
+                 : "Testing tool. %s saves the exact moment, %s loads it and %s changes the slot. "
+                   "Can break an online room.", key[0], key[1], key[2]);
         return hint;
     }
     if (s_page == MENU_PAGE_ADVANCED) return (row >= 0 && row <= ad_back_row()) ? AD_HINT[ad_row(row)] : "";
@@ -1693,8 +1743,17 @@ static void menu_mixed_case(const char* in, char* out, size_t cap) {
     out[n] = 0;
 }
 
+/** @brief Copy a menu string in the player's language: its Spanish as written, else the English in mixed case. */
+static void menu_say(const char* in, char* out, size_t cap) {
+    const char* es = openpete_tr(in);
+    if (es != in) snprintf(out, cap, "%s", es);
+    else menu_mixed_case(in, out, cap);
+}
+
 void openpete_menu_text(openpete_menu_text_t* out) {
     memset(out, 0, sizeof *out);
+    static unsigned ticks;
+    if (s_open || ticks++ % 15u == 0) openpete_language_set_spanish(lang_current());   /* host-control: exempt: publishes the saved row */
     if (!s_open) return;
     openpete_menu_layout_t L;
     openpete_menu_get_layout(&L);
@@ -1712,16 +1771,20 @@ void openpete_menu_text(openpete_menu_text_t* out) {
         char buf[48];
         out->row_y[i] = L.row_y[i];
         out->centered[i] = (unsigned char)openpete_menu_row_centered(i);
-        menu_mixed_case(openpete_menu_row_label(i), out->label[i], sizeof out->label[i]);
+        menu_say(openpete_menu_row_label(i), out->label[i], sizeof out->label[i]);
         const char* value = openpete_menu_row_value(i, buf, (int)sizeof buf);
-        /* What the player types or presses is shown as it is. */
+        /* What the player types or presses is shown as it is. A stored key
+         * reads HIDDEN and an empty one NONE. */
         if ((s_page == MENU_PAGE_ROOM && (i == RR_ADDR || i == s_edit_row)) || s_page == MENU_PAGE_CONTROLS ||
             page_text_row(i))
-            snprintf(out->value[i], sizeof out->value[i], "%s", value);
-        else menu_mixed_case(value, out->value[i], sizeof out->value[i]);
+            snprintf(out->value[i], sizeof out->value[i], "%s",
+                     s_page == MENU_PAGE_ROOM && i != s_edit_row ? openpete_tr(value) : value);
+        else if (s_page == MENU_PAGE_ROOM && i == RR_MODE && s_room_mode == 0 && openpete_language_spanish())
+            snprintf(out->value[i], sizeof out->value[i], "Solo");   /* OFF is "No" on every other row */
+        else menu_say(value, out->value[i], sizeof out->value[i]);
     }
     if (cu_page()) cu_text(out);
-    snprintf(out->hint, sizeof out->hint, "%s", openpete_menu_row_hint(openpete_menu_cursor()));
+    snprintf(out->hint, sizeof out->hint, "%s", openpete_tr(openpete_menu_row_hint(openpete_menu_cursor())));
 }
 
 int openpete_menu_row_centered(int row) {
@@ -1811,6 +1874,7 @@ void openpete_menu_adjust(int dx) {
     case ROW_DITHER:   s_dither_idx = wrap_idx(s_dither_idx + step, 2);           break;
     case ROW_LOD:      s_lod_idx    = wrap_idx(s_lod_idx    + step, 2);           break;
     case ROW_FOG:      break;   /* apply_row steps from the live pin */
+    case ROW_LANG:     lang_change(); break;
     case ROW_FREECAM:  s_freecam_idx = wrap_idx(s_freecam_idx + step, 2);         break;
     case ROW_MODSEL:
         if (openpete_mods_count() > 0)

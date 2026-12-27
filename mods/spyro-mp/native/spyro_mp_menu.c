@@ -39,6 +39,7 @@
 #include "spyro_mp_effects.h"
 #include "spyro_mp_net.h"
 #include "spyro_mp_save.h"
+#include "spyro_mp_text.h"
 #include <psx_runtime.h>
 #include <openpete_mod_ui.h>
 #include <openpete_imgui.h>
@@ -96,7 +97,7 @@ enum { A_NONE, A_SAVE, A_EXIT_LEVEL, A_EXIT_GAME };
 static const char* const kItemLabel[I_COUNT] = { "Continue", "Guidebook", "Save Game", "Exit Level", "Exit Game" };
 
 typedef struct {
-    char name[24];
+    char name[32];
     int listed_name;   /* visited: the name, else dashes */
     int pct, gems, gems_max, orbs, orbs_max, talisman;   /* talisman -1: the level has none */
 } Row;
@@ -144,13 +145,14 @@ static void build_items(void) {
 
 static void read_string(uint32_t a, char* out, int cap) {
     int n = 0;
-    if (a >= 0x80000000u && a < 0x80200000u)
+    if (a >= 0x80000000u && a < 0x9F000000u)   /* the Spanish names are in memory of ours, past the 2 MB */
         for (; n < cap - 1; ++n) {
             const char c = (char)psx_mod_read_byte(a + (uint32_t)n);
             if (!c) break;
             out[n] = c;
         }
     out[n] = 0;
+    spyro_mp_disc_text(out);
 }
 
 static int popcount(unsigned v) { int c = 0; for (; v; v &= v - 1) ++c; return c; }
@@ -446,8 +448,8 @@ void spyro_mp_room_input(openpete_mod_t* self, uint32_t* block) {
 void spyro_mp_room_names(void) {
     static uint32_t prev_lang = UINT32_MAX;
     if (!in_gameplay()) return;
-    const uint32_t lang = psx_mod_read_word(G_LANGUAGE) & 7u;
-    if (lang == prev_lang) return;
+    const uint32_t lang = psx_mod_read_word(G_LANGUAGE) & 7u, shown = lang | (uint32_t)spyro_mp_spanish() << 8;
+    if (shown == prev_lang) return;
     char names[256][32] = {{0}};
     for (uint32_t i = 0; i < 29; ++i) {
         const uint8_t level = psx_mod_read_byte(G_LEVEL_IDS + i);
@@ -456,7 +458,7 @@ void spyro_mp_room_names(void) {
     if (atomic_flag_test_and_set(&s_level_names_lock)) return;
     memcpy(s_level_names, names, sizeof s_level_names);
     atomic_flag_clear(&s_level_names_lock);
-    prev_lang = lang;
+    prev_lang = shown;
 }
 
 static ImFont* body_font(void) {
@@ -525,11 +527,11 @@ static void draw_roster(float width, float height, float unit) {
                 colored(WHITE, peer->name[0] ? peer->name : "Spyro");
                 if (peer->slot == 0) {
                     ImGui_SameLine();
-                    colored(GOLD, "Host");
+                    colored(GOLD, spyro_mp_tr("Host"));
                 }
                 ImGui_TableNextColumn();
-                colored(IM_COL32(218, 196, 228, 255), peer->cur.game_state == 0x0B ? "Title screen" :
-                        level[0] ? level : "Loading");
+                colored(IM_COL32(218, 196, 228, 255), peer->cur.game_state == 0x0B ? spyro_mp_tr("Title screen") :
+                        level[0] ? level : spyro_mp_tr("Loading"));
             }
             ImGui_EndTable();
         }
@@ -626,7 +628,7 @@ static void draw_chat(const openpete_mod_ui_t* ui, float width, float height, fl
                 focused = 1;
             }
             ImGui_SetNextItemWidth(-1);
-            const int sent = ImGui_InputTextWithHintEx("##message", "Room chat", draft, sizeof draft,
+            const int sent = ImGui_InputTextWithHintEx("##message", spyro_mp_tr("Room chat"), draft, sizeof draft,
                 ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackHistory, recall_message, NULL);
             /* The field can lose the focus, for example to another window.
              * The chat blocks the pad, so it must not stay deaf. */
@@ -642,7 +644,7 @@ static void draw_chat(const openpete_mod_ui_t* ui, float width, float height, fl
                 send_failed = draft[0] != 0;
                 focused = 0;
             }
-            if (send_failed) ImGui_TextUnformatted("Check the 200-character limit or wait before sending again.");
+            if (send_failed) ImGui_TextWrapped("%s", spyro_mp_tr("Check the 200-character limit or wait before sending again."));
         }
         ImGui_PopFont();
     }
@@ -652,6 +654,7 @@ static void draw_chat(const openpete_mod_ui_t* ui, float width, float height, fl
 }
 
 static void centered(const char* s, ImU32 col) {
+    s = spyro_mp_tr(s);
     const float w = ImGui_CalcTextSize(s).x;
     const float avail = ImGui_GetContentRegionAvail().x;
     if (avail > w) ImGui_SetCursorPosX(ImGui_GetCursorPosX() + (avail - w) * 0.5f);
@@ -660,6 +663,7 @@ static void centered(const char* s, ImU32 col) {
     ImGui_PopStyleColorEx(1);
 }
 
+/* s as it is: it can be a player's or a level's name. */
 static void colored(ImU32 col, const char* s) {
     ImGui_PushStyleColor(ImGuiCol_Text, col);
     ImGui_TextUnformatted(s);
@@ -672,7 +676,7 @@ static void draw_main(const Ui* u, float unit) {
     for (int i = 0; i < u->n_items; ++i) {
         char line[48];
         const int on = i == u->cursor;
-        snprintf(line, sizeof line, on ? "> %s <" : "%s", kItemLabel[u->items[i]]);
+        snprintf(line, sizeof line, on ? "> %s <" : "%s", spyro_mp_tr(kItemLabel[u->items[i]]));
         centered(line, on ? WHITE : GOLD);
     }
 }
@@ -688,8 +692,8 @@ static void draw_guide_controls(float unit, ImU32 ink) {
     const float line = ImGui_GetTextLineHeight();
     const float gap = unit * .15f, group_gap = unit * .55f;
     const float arrows = unit * .64f, triangle = unit * .36f;
-    const char* change = "Change world";
-    const char* back = "Back";
+    const char* change = spyro_mp_tr("Change world");
+    const char* back = spyro_mp_tr("Back");
     const float width = arrows + gap + ImGui_CalcTextSize(change).x + group_gap
                       + triangle + gap + ImGui_CalcTextSize(back).x;
     const float available = ImGui_GetContentRegionAvail().x;
@@ -735,13 +739,15 @@ static void draw_guide(const Ui* u, float unit) {
         }
         ImGui_EndTable();
     }
-    snprintf(line, sizeof line, "Gems %d      Orbs %d      Talismans %d",
+    snprintf(line, sizeof line, spyro_mp_tr("Gems %d      Orbs %d      Talismans %d"),
              u->total_gems, u->total_orbs, u->talismans);
     centered(line, accent);
     ImGui_Separator();
     if (ImGui_BeginTable("spyro-mp-guide", 5, ImGuiTableFlags_SizingStretchSame)) {
         const char* headers[] = {"Level", "Done", "Gems", "Orbs", "Talisman"};
-        const float weights[] = {34, 13, 19, 13, 21};
+        /* "Esferas" is wider than "Orbs". */
+        const float english[] = {34, 13, 19, 13, 21}, spanish[] = {34, 12, 20, 17, 17};
+        const float* weights = spyro_mp_spanish() ? spanish : english;
         for (int i = 0; i < 5; ++i)
             ImGui_TableSetupColumnEx(headers[i], ImGuiTableColumnFlags_WidthStretch, weights[i], 0);
         ImGui_TableNextRow();
@@ -755,14 +761,19 @@ static void draw_guide(const Ui* u, float unit) {
                                                 IM_COL32(149, 75, 147, 255), 0);
                 ImGui_SetCursorPosX(ImGui_GetCursorPosX() + unit*.28f);
             }
-            colored(accent, headers[i]);
+            colored(accent, spyro_mp_tr(headers[i]));
         }
         for (int i = 0; i < u->n_rows; ++i) {
             const Row* r = &u->rows[i];
             ImGui_TableNextRow();
             if (i & 1) ImGui_TableSetBgColor(ImGuiTableBgTarget_RowBg0, IM_COL32(169, 99, 65, 20), -1);
             ImGui_TableNextColumn();
+            /* A name wider than its column is drawn smaller. */
+            const float room = ImGui_GetContentRegionAvail().x, width = ImGui_CalcTextSize(r->name).x;
+            const int shrink = r->listed_name && width > room && room > 0;
+            if (shrink) ImGui_PushFontFloat(body_font(), ImGui_GetFontSize() * room / width);
             colored(r->listed_name ? ink : muted, r->listed_name ? r->name : "----------");
+            if (shrink) ImGui_PopFont();
             ImGui_TableNextColumn();
             snprintf(line, sizeof line, "%d%%", r->pct);
             colored(r->pct >= 100 ? accent : ink, line);
@@ -803,7 +814,7 @@ static void draw_save(const Ui* u, float unit) {
     }
     if (u->view == V_OVERWRITE) {
         char line[48];
-        snprintf(line, sizeof line, "Overwrite file %d?", u->save_slot + 1);
+        snprintf(line, sizeof line, spyro_mp_tr("Overwrite file %d?"), u->save_slot + 1);
         centered(line, GOLD);
         centered(u->save_confirm ? "> Yes <      No  " : "  Yes      > No <", WHITE);
         return;
@@ -812,10 +823,10 @@ static void draw_save(const Ui* u, float unit) {
     ImGui_Dummy((ImVec2){ 0, unit * .12f });
     for (int i = 0; i < MP_SAVE_SLOTS; ++i) {
         char line[80];
-        const char* detail = u->save_slots[i].state == MP_SAVE_EMPTY ? "Empty" :
-                             u->save_slots[i].state == MP_SAVE_INVALID ? "Unreadable" :
-                             u->save_level[i][0] ? u->save_level[i] : "Saved game";
-        snprintf(line, sizeof line, "%s File %d    %s", i == u->save_slot ? ">" : " ", i + 1, detail);
+        const char* detail = u->save_slots[i].state == MP_SAVE_EMPTY ? spyro_mp_tr("Empty") :
+                             u->save_slots[i].state == MP_SAVE_INVALID ? spyro_mp_tr("Unreadable") :
+                             u->save_level[i][0] ? u->save_level[i] : spyro_mp_tr("Saved game");
+        snprintf(line, sizeof line, spyro_mp_tr("%s File %d    %s"), i == u->save_slot ? ">" : " ", i + 1, detail);
         colored(i == u->save_slot ? WHITE : DIM, line);
     }
     ImGui_Dummy((ImVec2){ 0, unit * .12f });
@@ -824,10 +835,10 @@ static void draw_save(const Ui* u, float unit) {
 
 void spyro_mp_menu_headings(const openpete_present_ctx_t* ctx) {
     if (atomic_load(&s_roster_open))
-        g_mp_api->draw_text(ctx->aspect*.5f - .101f, .103f, .044f, 0xA09020u, "PLAYERS");
+        g_mp_api->draw_text_centered(ctx->aspect*.5f, .103f, .044f, 0xA09020u, spyro_mp_tr("PLAYERS"));
     const int r = s_ui_ready;
     if (r >= 0 && s_ui[r].view == V_GUIDE)
-        g_mp_api->draw_text(ctx->aspect*.5f - .145f, .102f, .047f, 0xA09020u, "GUIDEBOOK");
+        g_mp_api->draw_text_centered(ctx->aspect*.5f, .102f, .047f, 0xA09020u, spyro_mp_tr("GUIDEBOOK"));
 }
 
 extern int spyro_mp_title_prompt(float* y, float* cap, float icons[2]);
@@ -857,7 +868,7 @@ static void draw_title_buttons(const ImGuiIO* io) {
 extern int spyro_mp_title_options(void);
 
 static void draw_title_options(const ImGuiIO* io) {
-    static const char* const kLabel[2] = { "Room Setup", "Settings" };
+    const char* const kLabel[2] = { spyro_mp_tr("Room Setup"), spyro_mp_tr("Settings") };
     const int lit = spyro_mp_title_options() - 1;
     if (lit < 0) return;
     /* Two buttons side by side under Spyro, in the colours of the menus. */
@@ -887,7 +898,7 @@ static void draw_retry_hint(const ImGuiIO* io) {
     unsigned grey;
     const int y = spyro_mp_retry_hint(&grey);
     if (!y) return;
-    const char* text = "Waiting for teammates";
+    const char* text = spyro_mp_tr("Waiting for teammates");
     const float h = io->DisplaySize.y;
     /* The 512-wide picture retains its full width when cropped to 216 rows. */
     const float width = h * (4.f / 3.f) * (240.f / 216.f);

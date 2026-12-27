@@ -35,6 +35,7 @@
 #include "mod_plugins.h"
 #include "spyro_mp_net.h"
 #include "spyro_mp_save.h"
+#include "spyro_mp_text.h"
 #include "spyro_mp_effects.h"
 #include <psx_runtime.h>
 #include <openpete_player_colour.h>
@@ -77,6 +78,8 @@
 
 const openpete_mod_api_t* g_mp_api;
 static openpete_mod_t* g_self;
+
+#include "spyro_mp_language.h"
 
 void spyro_mp_world_tick(CPUState* cpu);   /* spyro_mp_world.c */
 void spyro_mp_world_update_game(CPUState* cpu);
@@ -783,7 +786,7 @@ static void on_title_native_sprite(CPUState* cpu) {
 }
 
 static void title_text(const openpete_present_ctx_t* ctx, float y, float cap, int selected, const char* text) {
-    g_mp_api->draw_text_centered(ctx->aspect * .5f, y, cap, selected ? 0xA09020u : 0x665020u, text);
+    g_mp_api->draw_text_centered(ctx->aspect * .5f, y, cap, selected ? 0xA09020u : 0x665020u, spyro_mp_tr(text));
 }
 
 /* Half the change in the frame's interior height (20 texture rows). */
@@ -807,7 +810,7 @@ static void draw_title_prompt(const openpete_present_ctx_t* ctx) {
     const int count = spyro_mp_title_prompt(&y, &cap, icons);
     for (int i = 0; i < count; ++i)
         g_mp_api->draw_text(ctx->aspect * .5f + icons[i] + cap * .72f, y, cap,
-                            0xA09020u, count == 2 && i == 0 ? "TO RETRY" : "TO RETURN");
+                            0xA09020u, spyro_mp_tr(count == 2 && i == 0 ? "TO RETRY" : "TO RETURN"));
 }
 
 static void draw_title_entries(const openpete_present_ctx_t* ctx) {
@@ -829,9 +832,9 @@ static void draw_title_entries(const openpete_present_ctx_t* ctx) {
         for (int i = 0; i < MP_SAVE_SLOTS; ++i) {
             char line[48];
             const int state = s_title_slots[i].state;
-            snprintf(line, sizeof line, "FILE %d   %s", i + 1,
-                     state == MP_SAVE_VALID ? (s_title_level[i][0] ? s_title_level[i] : "SAVED GAME") :
-                     state == MP_SAVE_EMPTY ? "EMPTY" : "UNREADABLE");
+            snprintf(line, sizeof line, spyro_mp_tr("FILE %d   %s"), i + 1,
+                     state == MP_SAVE_VALID ? (s_title_level[i][0] ? s_title_level[i] : spyro_mp_tr("SAVED GAME")) :
+                     spyro_mp_tr(state == MP_SAVE_EMPTY ? "EMPTY" : "UNREADABLE"));
             title_text(ctx, .115f + kTitlePanelTextOffset + .06f * i, .033f,
                        s_title_file == i && s_title_blink, line);
         }
@@ -1231,6 +1234,7 @@ static void on_update(CPUState* cpu) {
         }
     }
     poll_settings();
+    lang_tick();
     {   /* Room Setup's status line, twice a second */
         static unsigned n;
         if ((n++ % 15u) == 0u) {
@@ -1283,7 +1287,7 @@ static void on_start_dialog(CPUState* cpu) {
             g_mp_api->log(g_self, OP_MOD_LOG_INFO, "dialog of moby %08x refused: its state is another player's", cpu->a0);
         return;
     }
-    g_mp_api->base(cpu);
+    if (!lang_start_dialog(cpu)) g_mp_api->base(cpu);
 }
 
 /* s4 or s5 is the moby being updated. Another player's hit shows no scene here. */
@@ -1424,6 +1428,7 @@ int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
         s_title_frame_data = 0;
         api->log(self, OP_MOD_LOG_WARN, "no guest memory for the edited title frame");
     }
+    if (lang_init() != 0) return 14;
     if (spyro_mp_save_init(self) != 0) return 11;
     if (spyro_mp_world_init(self) != 0) return 12;
     read_settings(0);

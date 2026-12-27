@@ -217,6 +217,10 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - When a partner can hit the copy of an actor someone leads, let the native update
   see the hit before clearing it, then replay it on the leader's. Ignore hits while
   a scripted scene waits for that actor's animation.
+- When a dying enemy frees or wakes another actor, find where it writes that signal. It can be a
+  single write on the client that reads the hit. A partner closer to the freed actor never gets it and
+  undoes it for the attacker. Repeat the signal on every client until the actor leaves. Test the kill
+  with the partner beside the freed actor, not beside the enemy.
 - When freeing an NPC for a player who skipped the scene, set the story flag too.
   Talk to them from that client and check that the orb is really awarded.
 - When the mod moves a copy of an actor, update its drawing sector and its zone
@@ -397,6 +401,13 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   the next update. A log of the received data does not prove it is drawn, so capture both windows of the test pair.
 - A parent byte holds the moby index only below 255, and 0xFF above. Test a rule about parents with one NPC on each side of
   that limit, in two levels. A test with Elora alone passed while every NPC with a low index failed.
+
+- To show another language, lend the text and voice to the native call and put the originals back. Never leave them in
+  actor memory, which other players receive. Test the repeated line of an NPC too: a count that is really a last index
+  leaves that one line in the old language and passes every other test. Run a pair with a different language on each side.
+- Every text of ours needs its Spanish: `core/ui/openpete_language.c` for the engine and `spyro_mp_text.c` for the mod, each
+  keyed by the exact English string. Look at the page in both languages, since a longer word shrinks its row or runs into
+  the next column. A blank value next to a filled one in the other language is a bug, not a missing translation.
 
 ## Owner rules
 

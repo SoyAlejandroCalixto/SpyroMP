@@ -24,6 +24,7 @@
 #include "openpete_menu.h"
 #include "openpete_mods.h"
 #include "openpete_native_render.h"
+#include "openpete_language.h"
 #include "openpete_osd.h"
 #include "openpete_rebind.h"
 #include "openpete_rumble.h"
@@ -418,8 +419,8 @@ void host_hotkeys_toggles(bool split)
      * default; the toast states the new mode. */
     if (hc_edge(OPK_INTERP_TOGGLE, HC_GATE_MENU)) {
         openpete_interp_toggle_set(!openpete_interp_toggle_on());
-        openpete_osd_notify("host", "hotkey.interp", 0, "INTERPOLATION: %s",
-                            openpete_interp_toggle_on() ? "ON" : "OFF");
+        openpete_osd_notify("host", "hotkey.interp", 0, "%s: %s", openpete_tr("INTERPOLATION"),
+                            openpete_tr(openpete_interp_toggle_on() ? "ON" : "OFF"));
     }
 
     /* Live toggle of sector LOD original <-> extended (the settings
@@ -434,8 +435,8 @@ void host_hotkeys_toggles(bool split)
         openpete_no_lod_set(on, -1.0f);
         /* Same key the O menu's LOD row uses, so a player who toggles
          * both ways sees one toast repaint rather than two stack. */
-        openpete_osd_notify("host", "menu.lod", 0, "LOD: %s",
-                            on ? "EXTENDED" : "ORIGINAL");
+        openpete_osd_notify("host", "menu.lod", 0, "%s: %s", openpete_tr("LOD"),
+                            openpete_tr(on ? "EXTENDED" : "ORIGINAL"));
     }
 
     /* Alt+Enter (either Alt) or the `fullscreen` binding toggles the native window between windowed and
@@ -561,8 +562,8 @@ void host_hotkeys_camera(void)
      * either or both drive it. */
     if (hc_edge(OPK_FREECAM, HC_GATE_MENU)) {
         openpete_freecam_toggle();
-        openpete_osd_notify("host", "menu.freecam", 0, "FREECAM: %s",
-                            openpete_freecam_active() ? "ON" : "OFF");
+        openpete_osd_notify("host", "menu.freecam", 0, "%s: %s", openpete_tr("FREECAM"),
+                            openpete_tr(openpete_freecam_active() ? "ON" : "OFF"));
     }
 
     /* Render camera lock (openpete_camlock.h) - holds/flies the

@@ -66,6 +66,12 @@ The optional `RUN_LOG` overrides the run log destination.
   gem pickup; the other instance's world log shows `dyn r1 pay m1`),
   `SPYRO_MP_PAUSE_LOG=1` (logs game state, level and the game's pause
   variables on each change).
+- `SPYRO_MP_LANGUAGE=spanish` (or english) overrides the language setting.
+  `SPYRO_MP_TEST_TALK=<moby>[,<moby>...]` stands before each character in turn
+  and queues its talk. Some also need `pad north` presses in the script.
+- To check sound, point `ALSOFT_CONF` at a file with `[general]`,
+  `drivers = wave`, `[wave]` and `file = <path>.wav`: the game records its
+  output there, and it can be correlated with a decoded clip.
 - `python scripts/dev/read-ram.py --near [n]` reads the PSX RAM of the
   running game (the user's too, read only, no input sent) and lists the
   mobys closest to Spyro; without `--near` it dumps the 2 MB to a file.

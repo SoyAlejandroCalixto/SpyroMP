@@ -90,6 +90,7 @@
  */
 #include "mod_plugins.h"
 #include "spyro_mp_net.h"
+#include "spyro_mp_text.h"
 #include <psx_runtime.h>
 
 #include <math.h>
@@ -410,6 +411,7 @@ static struct {
     unsigned yellow, fish, sequence, tile_tick, reward_tick;
     unsigned launched[W_MAX_MOBYS];
     unsigned gates;
+    unsigned captive, freed;   /* bits 0-4: workers 204-208, see idol_free_workers */
 } s_puzzle;
 static void idol_action(CPUState* cpu);
 static void idol_sequence_camera(CPUState* cpu);
@@ -2956,10 +2958,54 @@ static void idol_gates(CPUState* cpu) {
     }
 }
 
+/* An idol frees its worker by writing 10 to the worker's +0x49, once, in the
+ * game that reads the hit (type 0x126, 0x8007FC40) or ends the death (0x11D,
+ * 0x8007C35C and 0x8007CC98). Everyone else only receives the dying idol. When
+ * another player is closer to the worker, their copy never gets the signal and
+ * their snapshots undo it for the attacker: state 7 holds him for ever.
+ * Repeat the signal here until the worker leaves. A worker whose gate is
+ * already open takes the native restore (state 0x60). */
+static void idol_free_workers(void) {
+    for (unsigned k = 0; k < 5; ++k) {
+        const unsigned bit = 1u << k;
+        const uint32_t worker = s_base + (204 + k) * W_MOBY;
+        const uint32_t ai = psx_mod_read_word(worker);
+        if (moby_type(worker) != 0x11C || gone_byte(worker) || !in_ram(ai) || (ai & 3) || !in_ram(ai + 0x13)) continue;
+        const uint32_t index = psx_mod_read_word(ai), id = psx_mod_read_word(ai + 0x10);
+        if (index >= (uint32_t)s_count || id >= 5) continue;
+        const uint32_t idol = s_base + index * W_MOBY;
+        const int gone = gone_byte(idol);
+        if (!gone && !(moby_type(idol) == 0x126 && psx_mod_read_byte(idol + 0x48) == 4)) {
+            s_puzzle.captive |= bit;
+            s_puzzle.freed &= ~bit;
+            continue;
+        }
+        const unsigned state = psx_mod_read_byte(worker + 0x48);
+        if (state >= 0x59 && state != 0x63) {   /* on his way, or done */
+            s_puzzle.captive &= ~bit;
+            continue;
+        }
+        /* Idle beside an idol that was already gone on load: 0x8007A7A8 restores him. */
+        if (!state && (!(s_puzzle.captive & bit) || (s_puzzle.gates & (1u << id)))) continue;
+        if (s_puzzle.gates & (1u << id)) {
+            if (!gone) continue;
+            psx_mod_write_byte(worker + 0x49, 0);
+            psx_mod_write_byte(worker + 0x48, 0x60);
+        } else {
+            psx_mod_write_byte(worker + 0x49, 10);
+        }
+        if (!(s_puzzle.freed & bit))
+            g_mp_api->log(s_self, OP_MOD_LOG_INFO, "idol worker %u freed: state=%x idol=%u gone=%d gates=%02x",
+                          204 + k, state, index, gone, s_puzzle.gates);
+        s_puzzle.freed |= bit;
+    }
+}
+
 static void idol_sync(CPUState* cpu, int slot) {
     const uint32_t m = idol_mouth();
     if (!m) return;
     idol_gates(cpu);
+    idol_free_workers();
     const uint32_t ai = psx_mod_read_word(m);
     for (unsigned i = 0; i < 3; ++i)
         if (psx_mod_read_byte(W_IDOL_FLAGS + i)) s_puzzle.stages |= 1u << i;
@@ -3082,18 +3128,18 @@ static const Player* find_player(int slot, const Player* me, const Player* other
 
 static void complete_level(int gems, int orbs) {
     if (!(spyro_mp_room_cheats() & MP_COMPLETE)) {
-        spyro_mp_feedback("The host has disabled Complete Cmd.");
+        spyro_mp_feedback(spyro_mp_tr("The host has disabled Complete Cmd."));
         return;
     }
     const unsigned n = psx_mod_read_word(W_LEVEL_INDEX);
     if (n >= 29 || psx_mod_read_byte(W_LEVEL_IDS + n) != s_level) {
-        spyro_mp_feedback("Wait for the level to load.");
+        spyro_mp_feedback(spyro_mp_tr("Wait for the level to load."));
         return;
     }
     const unsigned target = 100u * psx_mod_read_byte(W_LEVEL_TARGET + n);
     const uint8_t flags = psx_mod_read_byte(W_ORB_TARGET + n);
     if ((!gems || !target) && (!orbs || !flags)) {
-        spyro_mp_feedback("No matching collectibles in this level.");
+        spyro_mp_feedback(spyro_mp_tr("No matching collectibles in this level."));
         return;
     }
     if (gems && target) {
@@ -3111,13 +3157,13 @@ static void complete_level(int gems, int orbs) {
                     sum += psx_mod_read_byte(W_GEM_VALUES + s_gem_colour[key]);
             }
             if (sum != target) {
-                spyro_mp_feedback("Gem map incomplete. Try re-entering the level.");
+                spyro_mp_feedback(spyro_mp_tr("Gem map incomplete. Try re-entering the level."));
                 return;
             }
             for (int key = 0; key < W_GEM_KEYS; ++key) collect_saved_gem(key);
         }
         if (psx_mod_read_word(addr) != target) {
-            spyro_mp_feedback("Finish the current attempt first.");
+            spyro_mp_feedback(spyro_mp_tr("Finish the current attempt first."));
             return;
         }
         send_bits();
@@ -3127,8 +3173,8 @@ static void complete_level(int gems, int orbs) {
         psx_mod_write_byte(W_TALISMANS + n, 1);
     sync_talisman_total();
     send_progress();
-    spyro_mp_feedback(gems && orbs ? "Level collectibles complete." :
-                      gems ? "All level gems collected." : "All level orbs collected.");
+    spyro_mp_feedback(spyro_mp_tr(gems && orbs ? "Level collectibles complete." :
+                      gems ? "All level gems collected." : "All level orbs collected."));
 }
 
 static void cheat_command(char* line, const Player* me, const Player* others, int n) {
@@ -3143,46 +3189,46 @@ static void cheat_command(char* line, const Player* me, const Player* others, in
     while (size && args[size - 1] == ' ') args[--size] = 0;
     if (!strncmp(line, "/speed", 6)) {
         if (!(spyro_mp_room_cheats() & MP_SPEED)) {
-            spyro_mp_feedback("The host has disabled /speed.");
+            spyro_mp_feedback(spyro_mp_tr("The host has disabled /speed."));
             return;
         }
         char* end;
         double value = strtod(args, &end);
         if (*end || !(value >= 0.1 && value <= 10)) {
-            spyro_mp_feedback("Use /speed 0.1 to 10. Reset with /speed 1.");
+            spyro_mp_feedback(spyro_mp_tr("Use /speed 0.1 to 10. Reset with /speed 1."));
             return;
         }
         spyro_mp_speed = value;
         char reply[64];
-        snprintf(reply, sizeof reply, "Speed %.4gx", value);
+        snprintf(reply, sizeof reply, spyro_mp_tr("Speed %.4gx"), value);
         spyro_mp_feedback(reply);
         return;
     }
     if (!strncmp(line, "/ff", 3)) {
         if (!(spyro_mp_room_cheats() & MP_FLIGHT)) {
-            spyro_mp_feedback("The host has disabled /ff.");
+            spyro_mp_feedback(spyro_mp_tr("The host has disabled /ff."));
             return;
         }
         spyro_mp_free_flight = !spyro_mp_free_flight;
-        spyro_mp_feedback(spyro_mp_free_flight ?
+        spyro_mp_feedback(spyro_mp_tr(spyro_mp_free_flight ?
             "Free flight on. D-pad moves, Cross rises, Square sinks, R1 is faster. /ff again to land." :
-            "Free flight off.");
+            "Free flight off."));
         return;
     }
     if (!strncmp(line, "/fc", 3)) {
         if (!(spyro_mp_room_cheats() & MP_FREECAM)) {
-            spyro_mp_feedback("The host has disabled /fc.");
+            spyro_mp_feedback(spyro_mp_tr("The host has disabled /fc."));
             return;
         }
         const int on = !spyro_mp_freecam;
         spyro_mp_freecam_set(on);
-        spyro_mp_feedback(spyro_mp_freecam != on ? "The camera is not available now." : on ?
+        spyro_mp_feedback(spyro_mp_tr(spyro_mp_freecam != on ? "The camera is not available now." : on ?
             "Free camera on. WASD or left stick moves, mouse or right stick looks, Space or R1 rises, Shift or L1 sinks. /fc again to return." :
-            "Free camera off.");
+            "Free camera off."));
         return;
     }
     if (!teleport_enabled()) {
-        spyro_mp_feedback("The host has disabled /tp.");
+        spyro_mp_feedback(spyro_mp_tr("The host has disabled /tp."));
         return;
     }
     static SpyroMpPeer roster[SPYRO_MP_MAX_PLAYERS];
@@ -3206,14 +3252,14 @@ static void cheat_command(char* line, const Player* me, const Player* others, in
     }
     const Player* target = find_player(dst, me, others, n);
     if (!target || (src != 255 && !find_player(src, me, others, n))) {
-        spyro_mp_feedback("Use unique names in this level. /tp NAME, /tp NAME NAME or /tp *");
+        spyro_mp_feedback(spyro_mp_tr("Use unique names in this level. /tp NAME, /tp NAME NAME or /tp *"));
     } else if (src == me->slot) {
         teleport_to(target);
-        spyro_mp_feedback("Teleported.");
+        spyro_mp_feedback(spyro_mp_tr("Teleported."));
     } else {
         const uint8_t msg[] = { 't', 'p', (uint8_t)s_level, (uint8_t)src, (uint8_t)dst };
-        spyro_mp_feedback(spyro_mp_net_send_msg(msg, sizeof msg) ?
-            "Teleport requested." : "Could not queue teleport.");
+        spyro_mp_feedback(spyro_mp_tr(spyro_mp_net_send_msg(msg, sizeof msg) ?
+            "Teleport requested." : "Could not queue teleport."));
     }
 }
 

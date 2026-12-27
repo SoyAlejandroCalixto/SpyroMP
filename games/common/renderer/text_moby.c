@@ -39,6 +39,7 @@
 #include "openpete_perf_stats.h"    /* the overlay's levels + line text */
 #include "openpete_overlay_anchor.h" /* per-line alignment inside an anchored block */
 #include "openpete_devui.h"         /* the overlay that writes the menu rows */
+#include "openpete_language.h"     /* openpete_tr */
 #include "openpete_osd.h"          /* toast ring - the OSD builder below */
 #include "openpete_build_id.h"     /* the version line below */
 #include "openpete_fiber.h"        /* speculative / replayed ticks skip the shimmer */
@@ -159,6 +160,32 @@ static text_glyph_set s_set;
  * @return 1 for SLOT_DIGIT..SLOT_LETTER-1, else 0. */
 static int is_digit_slot(int slot) { return slot >= SLOT_DIGIT && slot < SLOT_LETTER; }
 
+#define UTF8_LATIN 0xC3u   /* the first byte of every accented letter */
+
+/** @brief Splits an accented letter into its plain letter and the glyph its mark is drawn with.
+ *
+ * The fonts have no accented letters. In UTF-8 the ones of Spanish are the
+ * byte UTF8_LATIN, which takes no room, and a byte this function knows. An
+ * acute is a small comma over the letter and a tilde a small hyphen.
+ * @param c The second byte, or any other character.
+ * @param mark Receives ',', '-' or 0 for no mark. NULL to skip it.
+ * @return The plain letter, or @p c itself. */
+static char accent_base(char c, char* mark) {
+    char m = ',';
+    switch ((unsigned char)c) {
+    case 0x81: case 0xA1: c = 'A'; break;
+    case 0x89: case 0xA9: c = 'E'; break;
+    case 0x8D: case 0xAD: c = 'I'; break;
+    case 0x93: case 0xB3: c = 'O'; break;
+    case 0x9A: case 0xBA: c = 'U'; break;
+    case 0x91: case 0xB1: c = 'N'; m = '-'; break;
+    case 0x9C: case 0xBC: c = 'U'; m = 0; break;
+    default: m = 0; break;
+    }
+    if (mark) *mark = m;
+    return c;
+}
+
 /** @brief Maps a character to its glyph cache slot.
  *
  * Letters map case-insensitively; a character in the font's punctuation
@@ -168,6 +195,7 @@ static int is_digit_slot(int slot) { return slot >= SLOT_DIGIT && slot < SLOT_LE
  * @return The slot, or -1 for a character that only advances (a space or an
  *         unsupported character). */
 static int glyph_slot(char c) {
+    c = accent_base(c, NULL);
     if (c >= '0' && c <= '9') return SLOT_DIGIT + (c - '0');
     if (c >= 'A' && c <= 'Z') return SLOT_LETTER + (c - 'A');
     if (c >= 'a' && c <= 'z') return SLOT_LETTER + (c - 'a');
@@ -919,6 +947,29 @@ static float emit_glyph(emit_ctx_t* cx, int slot, float cursor_x, float center_y
     return (float)(g->vxmax - g->vxmin) * scale;
 }
 
+/** @brief Draws the mark of an accented letter centred over it.
+ *
+ * @param cx The emission context.
+ * @param mark ',' or '-', from accent_base.
+ * @param slot The letter's slot.
+ * @param left The letter's left edge.
+ * @param center_y,scale,wob_tick,gi,base As the letter was drawn. */
+static void emit_accent(emit_ctx_t* cx, char mark, int slot, float left, float center_y,
+                        float scale, int wob_tick, int gi, unsigned base) {
+    const int ms = glyph_slot(mark);
+    if (ms < 0 || !s_set.glyph[ms].valid) return;
+    const glyph_cache_t* g = &s_set.glyph[ms];
+    int lo = 1 << 30, hi = -(1 << 30);
+    for (int i = 0; i < g->vcount; i++) {
+        if (g->vy[i] < lo) lo = g->vy[i];
+        if (g->vy[i] > hi) hi = g->vy[i];
+    }
+    const float k = mark == ',' ? 0.80f : 0.62f;               /* smaller than the punctuation */
+    const float over = -(0.5f * FONT.model_h + (mark == ',' ? 17.0f : 13.0f));
+    const float x = left + 0.5f * (glyph_natural_w(slot) - k * glyph_natural_w(ms)) * scale;
+    emit_glyph(cx, ms, x, center_y, scale * k, over / k - 0.5f * (float)(lo + hi), wob_tick, gi, base);
+}
+
 /** @brief Emits one string's glyphs into the context's buffer.
  *
  * A space, an uncached character and a character with no slot advance by
@@ -948,6 +999,7 @@ static int emit_string(emit_ctx_t* cx, const char* str,
     for (int i = 0; str[i]; i++) {
         char c = str[i];
         if (c == ' ') { cursor += TXT_SPACE; continue; }
+        if ((unsigned char)c == UTF8_LATIN) continue;
         if (c == ':' && glyph_slot(':') < 0) {           /* faked colon: two dots */
             float w = emit_glyph(cx, period, cursor, center_y, scale * FONT.colon_scale,
                                  FONT.colon_recenter + FONT.colon_spread, wob_phase, gi, base_rgb);
@@ -966,6 +1018,9 @@ static int emit_string(emit_ctx_t* cx, const char* str,
                        base_rgb) < 0.0f) {
             cursor += TXT_SPACE; continue;
         }
+        char mark;
+        accent_base(c, &mark);
+        if (mark) emit_accent(cx, mark, slot, cursor + inset, center_y, scale, wob_phase, gi, base_rgb);
         cursor += adv + TXT_GAP; gi++;
     }
     return cx->n - n_before;   /* verts THIS string added */
@@ -1380,6 +1435,7 @@ static int emit_lit_border(const emit_ctx_t* ecx,
  * @param scale Overlay units per model unit (cap height / FONT.model_h).
  * @return The advance. */
 static float glyph_advance(char c, float scale) {
+    if ((unsigned char)c == UTF8_LATIN) return 0.0f;
     if (c == ' ') return TXT_SPACE;
     if (c == ':' && glyph_slot(':') < 0) {
         int slot = glyph_slot('.');
@@ -1577,8 +1633,8 @@ void text_moby_native_menu(void) {
      * values LEFT-aligned at L.value_x (the two columns meet at a central split). */
     const float pcx = 0.5f * (L.panel_x0 + L.panel_x1);   /* panel centre x */
     const float title_end = (L.header_back_row >= 0 ? L.header_back_x : L.close_x) - 0.020f;
-    emit_centred(&cx, openpete_menu_title(), pcx, L.title_y,
-                 fit_cap(openpete_menu_title(), L.title_cap_h, 2.0f * (title_end - pcx)),
+    emit_centred(&cx, openpete_tr(openpete_menu_title()), pcx, L.title_y,
+                 fit_cap(openpete_tr(openpete_menu_title()), L.title_cap_h, 2.0f * (title_end - pcx)),
                  FONT.fixed_tint, -1);
     /* Uniform row font: shrink EVERY row (labels + values; the SETTINGS title
      * keeps its own cap) to the size the widest value needs to fit its column
@@ -1597,7 +1653,7 @@ void text_moby_native_menu(void) {
         const int wob = (r == cursor) ? phase : -1;   /* only the selected row wobbles */
         char vb[16];
         if (r == L.header_back_row) continue;
-        const char* label = openpete_menu_row_label(r);
+        const char* label = openpete_tr(openpete_menu_row_label(r));
         /* Action rows (EXIT GAME) have no value: centre the label on the panel
          * so it reads as a button rather than a setting whose value went
          * missing. Shrunk if the armed text outgrows the panel width. */
@@ -1611,7 +1667,7 @@ void text_moby_native_menu(void) {
                     L.row_y[r] - row_cap * 0.5f, row_cap, FONT.fixed_tint, wob);
         /* Safety net for any future value wider than the reference: shrink
          * that one value further so it still ends before the panel border. */
-        const char* value = openpete_menu_row_value(r, vb, sizeof vb);
+        const char* value = openpete_tr(openpete_menu_row_value(r, vb, sizeof vb));
         const float vcap = fit_cap(value, row_cap, vavail);
         emit_string(&cx, value, L.value_x, L.row_y[r] - vcap * 0.5f, vcap,
                     FONT.fixed_tint, wob);

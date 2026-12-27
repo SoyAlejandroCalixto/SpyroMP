@@ -1196,6 +1196,7 @@ static int open_game_disc(const openpete_options_t* opts) {
     disc_image_t* img = disc_image_open(bin, DISC_READ_CACHED, OPENPETE_DISC_TAG_NONE);
     if (!img) return OPENPETE_EXIT_SETUP_ERROR;
     disc_image_set_game(img);
+    (void)disc_image_attach_language();
     const char* bin_path = disc_image_bin_path(img);
     if (opts->disc_cache == OPENPETE_DISC_CACHE_AUTO) {
         char why[96];

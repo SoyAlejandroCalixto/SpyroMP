@@ -604,7 +604,7 @@ static int psycross_read(void* dst, size_t b, size_t e, int source) {
 }
 
 int openpete_disc_psycross_bind(disc_image_t* img) {
-    uint64_t size = img ? disc_image_size(img) : 0;
+    uint64_t size = img ? disc_image_psx_size(img) : 0;
     if (!size || size > 0x7FFFFFFFu) return 0;   /* PsyX_CDFS_Init_Mem takes an int size */
     s_psx_img = img;
     PsyX_CDFS_SetMemRead(psycross_read);

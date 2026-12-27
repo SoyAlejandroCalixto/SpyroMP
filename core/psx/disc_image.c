@@ -7,6 +7,7 @@
 #include "openpete_time.h"
 
 #include <ctype.h>
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,6 +64,17 @@ struct disc_image {
 };
 
 static disc_image_t* s_game;
+
+/* The European disc of the same game, read for its other languages. Sectors
+ * past the end of the booted disc map to it: the voices (SPEECH.STR) in a
+ * window the game can still address as minutes below 100, and the whole disc in
+ * another that only read_sector callers use. */
+static disc_image_t* s_language;
+static const struct { uint32_t at, from, count; } LANGUAGE_WINDOW[] = {
+    { DISC_LANGUAGE_VOICE_LBA, 145000u, 151059u },
+    { DISC_LANGUAGE_DISC_LBA,  0u,      317730u },
+};
+#define LANGUAGE_DISC_SECTORS 317730u
 
 /** @brief Read a little-endian 32-bit value.
  *
@@ -168,8 +180,24 @@ uint64_t disc_image_size(const disc_image_t* img) { return img->size; }
 
 uint32_t disc_image_sector_bytes(const disc_image_t* img) { return img->sector_bytes; }
 
+/** @brief Map an offset past the booted disc to the language disc.
+ *
+ * @param offset The offset; receives the offset within the language disc.
+ * @return 1 when it lies in a window of the language disc. */
+static int language_offset(uint64_t* offset) {
+    const uint64_t lba = *offset / DISC_IMAGE_RAW_SECTOR;
+    for (size_t i = 0; i < sizeof LANGUAGE_WINDOW / sizeof LANGUAGE_WINDOW[0]; i++) {
+        if (lba < LANGUAGE_WINDOW[i].at || lba - LANGUAGE_WINDOW[i].at >= LANGUAGE_WINDOW[i].count) continue;
+        *offset -= (uint64_t)(LANGUAGE_WINDOW[i].at - LANGUAGE_WINDOW[i].from) * DISC_IMAGE_RAW_SECTOR;
+        return 1;
+    }
+    return 0;
+}
+
 int disc_image_read_bytes(disc_image_t* img, uint64_t offset, void* dst,
                           size_t len, int tag) {
+    if (img == s_game && s_language && offset >= img->size && language_offset(&offset))
+        img = s_language;
     uint8_t* out = (uint8_t*)dst;
     size_t in_image = offset >= img->size ? 0
                     : (img->size - offset < len ? (size_t)(img->size - offset) : len);
@@ -347,6 +375,48 @@ size_t disc_image_read_file(disc_image_t* img, const disc_image_entry_t* entry,
 void disc_image_set_game(disc_image_t* img) { s_game = img; }
 
 disc_image_t* disc_image_game(void) { return s_game; }
+
+int disc_image_has_language(void) { return s_language != NULL; }
+
+uint64_t disc_image_psx_size(const disc_image_t* img) {
+    if (img != s_game || !s_language) return img->size;
+    return (uint64_t)(LANGUAGE_WINDOW[0].at + LANGUAGE_WINDOW[0].count) * DISC_IMAGE_RAW_SECTOR;
+}
+
+int disc_image_attach_language(void) {
+    disc_image_entry_t e;
+    if (!s_game || s_language || s_game->size > (uint64_t)DISC_LANGUAGE_VOICE_LBA * DISC_IMAGE_RAW_SECTOR ||
+        disc_image_find(s_game, "SCUS_944.25", &e) != 0)
+        return 0;
+    char dir[4096];
+    snprintf(dir, sizeof dir, "%s", s_game->bin);
+    char* slash = strrchr(dir, '/');
+    char* back = strrchr(dir, '\\');
+    if (back && (!slash || back > slash)) slash = back;
+    if (slash) *slash = '\0';
+    else snprintf(dir, sizeof dir, ".");
+    DIR* d = opendir(dir);
+    if (!d) return 0;
+    struct dirent* de;
+    while (!s_language && (de = readdir(d))) {
+        const char* dot = strrchr(de->d_name, '.');
+        if (!dot || (strcmp(dot, ".bin") != 0 && strcmp(dot, ".BIN") != 0)) continue;
+        char path[4096 + 300];
+        snprintf(path, sizeof path, "%s/%s", dir, de->d_name);
+        FILE* fp = fopen(path, "rb");
+        const int64_t size = fp ? file_size(fp) : -1;
+        if (fp) fclose(fp);
+        if (size != (int64_t)LANGUAGE_DISC_SECTORS * DISC_IMAGE_RAW_SECTOR) continue;
+        disc_image_t* img = disc_image_open(path, DISC_READ_DIRECT, OPENPETE_DISC_TAG_NONE);
+        if (!img) continue;
+        if (disc_image_find(img, "SCES_021.04", &e) == 0) s_language = img;
+        else disc_image_close(img);
+    }
+    closedir(d);
+    if (s_language) OPL_INFO_F("disc", "language disc: %s", s_language->bin);
+    else OPL_INFO_F("disc", "no language disc in %s", dir);
+    return s_language != NULL;
+}
 
 int disc_image_game_read_sector(uint32_t lba, uint8_t* out2352) {
     disc_image_t* img = s_game;

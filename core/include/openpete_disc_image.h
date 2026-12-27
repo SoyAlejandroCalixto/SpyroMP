@@ -164,6 +164,27 @@ void disc_image_set_game(disc_image_t* img);
  * @return The handle, or NULL before a disc is open. */
 disc_image_t* disc_image_game(void);
 
+/** @brief First sector, past the booted disc, that reads the voices of the language disc. */
+#define DISC_LANGUAGE_VOICE_LBA 250000u
+/** @brief First sector, past the booted disc, that reads the language disc from its own sector 0. */
+#define DISC_LANGUAGE_DISC_LBA  500000u
+
+/** @brief Look for the European disc (SCES-02104) in the folder of the booted Spyro 2 disc and map it past the booted disc's end.
+ *
+ * Call it once the game's disc is recorded. The booted disc's own sectors
+ * never change.
+ * @return 1 when it was found. */
+int disc_image_attach_language(void);
+
+/** @brief Report whether disc_image_attach_language found the disc. */
+int disc_image_has_language(void);
+
+/** @brief The image size PsyCross needs: the booted disc, or the end of the mapped voices.
+ *
+ * @param img The handle.
+ * @return Bytes. */
+uint64_t disc_image_psx_size(const disc_image_t* img);
+
 /** @brief Read one raw sector of the booted disc under the mod tag (the mod API's read_sector).
  *
  * @param lba Sector.

@@ -26,6 +26,7 @@
 #include "openpete_profile.h"   /* --profile-out forwarding shim */
 #include "openpete_menu.h"
 #include "openpete_overlay_anchor.h"
+#include "openpete_language.h"
 #include "openpete_osd.h"
 #include "openpete_build_id.h"
 #include "openpete_boot_timing.h" /* precompile start and end marks */
@@ -9403,7 +9404,7 @@ void openpete_native_toggle_fullscreen(void)
      * row all funnel through this one function, and the toast should read the
      * same whichever of them the player used. */
     openpete_osd_notify("host", "menu.display", 0,
-                        "DISPLAY: %s", !fs ? "FULLSCREEN" : "WINDOWED");
+                        "%s: %s", openpete_tr("DISPLAY"), openpete_tr(!fs ? "FULLSCREEN" : "WINDOWED"));
 }
 
 SDL_Window* openpete_native_render_window(void)

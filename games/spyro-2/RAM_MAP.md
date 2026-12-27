@@ -306,6 +306,23 @@ Another start advances back to 0. See the frame lookup at 0x80022BC4.
 Replay checked all five IDs, including stopped and duplicate updates.
 The original duplicate trigger was not captured. Live retest pending.
 
+Workers, from disassembly and confirmed at runtime on 2026-12-27:
+
+- Worker 204 has idol 136, 206 has 143 and 208 has 134 (type 0x11D). 205 has
+  139 and 207 has 135 (type 0x126), which carry him in state 7.
+- The idol frees him by writing 10 to worker +0x49. Type 0x126 does it once,
+  on the tick it reads the flame (0x8007FC40), and enters its state 4. Type
+  0x11D does it at the end of its death (0x8007C35C or 0x8007CC98).
+- State 7 (0x8007BB08) only ends with that 10. It continues through 8, 9 and
+  0x63 to 0x5C, 0x5A/0x5D (walk and jump), 0x5B (hammer), 0x5E (gate moving),
+  0x61 (walk off) and 0x5F (done). State 0x60 is the restore on load.
+- The route cursors follow the AI block and fit in its inferred size (212
+  and 256 bytes for 205 to 207), so they travel with the snapshots.
+- With the partner closer to the worker than the attacker, both copies stayed
+  in state 7 for good and the gate never opened. Reproduced with real flame at
+  205 and 207, in both roles. `idol_free_workers` repeats the signal in every
+  game. Retested on all five workers, and with a late join on 204, 205 and 207.
+
 ### Fishing and late joins
 
 Read-only captures of two NTSC-U games on 2026-12-19, checked against
@@ -2761,3 +2778,52 @@ so a streamed copy squashed every player whose copy was inside its update radius
   the choice of attack in the marsh. The hits ran natively. How the copy looks has not been checked by eye.
 - Crush 0x8F, Gulp 0x191 and the Fracture Hills plant 0x60 already had their own handling. The other enemies found
   test distance or contact with the local Spyro.
+
+## Language: the European disc behind the USA code (2026-12-27)
+
+Checked on the owner's dumps: SCUS-94425 and SCES-02104 (SHA-1 `c394b2d061b7ea6f693275f92a622191db57c7e5`,
+317,730 sectors). Code in `mods/spyro-mp/native/spyro_mp_language.h` and the language disc of `core/psx/disc_image.c`.
+
+- PAL disc: `SCES_021.04` LBA 24 (380,928 bytes), WAD.WAD LBA 500, SPEECH.STR LBA 145000 to 296059. USA SPEECH.STR is
+  LBA 90000. The engine maps the PAL voices at LBA 250000 and the whole PAL disc at LBA 500000, past the booted disc.
+- Level n = `[0x80066F54]` (0 to 28). WAD entry of its data: USA 15+2n, PAL 14+2n. The entry starts with {offset, size}
+  pairs. Pair 3 is the text and object block. In the PAL entry pairs 3 to 7 are English, French, German, Spanish, Italian.
+- The block, in the order the loader (0x8001C734) walks it: {size, voices of 8 bytes {s16 channel, s16 sectors, u32
+  sector from SPEECH.STR}}, {size, count, mobys of 0x58}, a skipped chunk, {size, count, pointers} and {count,
+  relocations}. `[0x80066F20]` points to the voices, `[0x80066F14]` to the mobys, `[0x80066D44]` is SPEECH.STR's sector.
+- Talker AI: +2 next line, **+3 number of the last line** (there is one more line than that), +4 line being said, +0xC
+  name, +0x10 + 4i script pointers. A script is {header length, control pairs, text, 0}. Pair (0x28, v) is voice v-1.
+- StartDialog (0x80015BE4) calls 0x8003A0D8, which can change AI +2, and only then reads the script (0x80015D28). It
+  writes prices over `^^` in that text. The dialogue drawing 0x80013BC4 reads the name from AI +0xC in every frame.
+- 0x8003A98C, the talk check: within 0xA00, on foot, height from (z - s16 +0x38) to +0x320 above it, Spyro within
+  0x20 of the NPC's facing (+0x46) and facing it within 0x48 (0x40 and 0x80 closer than 0x500), +0x4D not zero, state 0.
+- All 678 lines of the 29 levels pair by type, last line and English text. Moby indices are equal except in level 2
+  (197 is PAL 205, 209 is 216, 247 is 234, 267 is 279, 268 is 280, 269 is 257) and level 25 (47 to 49 are 238 to 240).
+  One header differs: line 11 of moby 215 in level 5. The mod keeps the USA header.
+- The USA text drawing (0x8004A374) already has the accents, as `@` and a letter that follow the plain letter: `@a` (or
+  `@b` over an i) is an acute, `@t` a tilde, `@u` a diaeresis, in capitals after a capital. `@?` and `@!` are the opening
+  marks. Decode them (`spyro_mp_disc_text`) before drawing one of these strings with ImGui or `draw_text`.
+- The 3D font (WAD entry 187, sub-file 2) has 41 glyphs: A to Z, 0 to 9 and `! , . - :`. It has no accents or `?`, so
+  the engine draws an acute with its comma and a tilde with its hyphen.
+- The mod's own strings live in `guest_alloc` memory, past 0x80200000. A reader that only accepts the 2 MB of the console
+  finds an empty name.
+- `[0x80067118]` is a language number that nothing writes. Leave it at 0: the USA string tables hold one language.
+- String tables, USA to PAL Spanish (pointer i): 0x80061930, 0x80061988, 0x800619E0, 0x80061A38 to 0x80065D7C,
+  0x80065E14, 0x80065EAC, 0x80065F44 at 12+i. 0x80061AF0 (2) to 0x8006603C at 6+i. 0x80061B04 (43) to 0x8006603C at 28+5i.
+  0x80063A9C (27) to 0x80068360 at 81+i. 0x80064720 (20) to 0x800693F4 at 60+i. 0x800649B4 (32) to 0x800697C8 at 96+i.
+  Memory card messages (0x80063B74, 25 lines) have 33 lines in the PAL table (0x80068830), so they stay in English.
+- Story scenes: 11, five WAD entries each (one per language) from 132 (USA, where only English and a second one are
+  filled) and 131 (PAL: en, fr, de, es, it). Header: {ticks, pieces, mobys, start, size, offset of each piece, size of
+  each piece}. A piece is two seconds: {sound offset, 0x6270, ...}, 44,100 samples of mono SPU ADPCM with voice and music
+  mixed. PAL has 5/6 of the ticks (50 Hz), but the same pieces and the same sound size, so the sound can be swapped.
+  The English sound is equal on both discs except in scene 3 (crush_intro).
+- Overlay 34: 0x80073E48 opens a scene, 0x800742F8 streams it, and 0x80073C64(piece, number, two buffers) uploads its
+  sound, which plays at pitch 0x7F8 (21,964 Hz). `[0x80068C3C]` is the WAD entry less 96, `[0x80068C48]` the piece,
+  `[0x80068C58]` the number of pieces. The mod writes the Spanish sound in the piece before the upload.
+- All 11 scenes recorded with `--skip-to-cutscene`: the sound matches the Spanish pieces (0.96 to 0.998, against less than
+  0.8 for English). The mouths keep the English timing. The first eight "reached no device" lines of a scene started that
+  way also appear with the mod as it was before this change.
+- Seen running in Glimmer: text, accents, names, repeated lines, the switch in both directions, a Spanish host with an
+  English guest, and the game without the PAL disc. Recorded sound matched the Spanish voices of mobys 27, 178 and 179
+  (correlation 0.96 to 0.99) and the English one with the setting off. Idol Springs 197 and 268 and Robotica Farms 47
+  opened in Spanish by log. The string tables are applied, but nobody has seen them on screen yet.

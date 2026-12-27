@@ -6,6 +6,7 @@
 #include "openpete_knobs.h"      /* knob_registry_save_ids */
 #include "openpete_log.h"
 #include "openpete_mutex_once.h"
+#include "openpete_language.h"
 #include "openpete_osd.h"
 #include "openpete_rebind.h"     /* openpete_rebind_settle_ids */
 
@@ -139,7 +140,7 @@ static int flush_now(const char *cause) {
     }
     OPL_ERROR_F("settings", "save FAILED cause=%s ids=%d path=%s; changes kept for the next save",
                 cause, n, openpete_config_save_path());
-    openpete_osd_notify("host", "menu.save", 0, "SAVE FAILED");
+    openpete_osd_notify("host", "menu.save", 0, "%s", openpete_tr("SAVE FAILED"));
     return -1;
 }
 

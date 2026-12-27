@@ -83,11 +83,16 @@ void spyro_mp_zephyr_hud(CPUState* cpu);
 int spyro_mp_world_quiet_camera(uint32_t s4, uint32_t s5);
 void spyro_mp_world_reset(void);
 int spyro_mp_world_shares_items(uint32_t level);
+uint32_t spyro_mp_world_shores_ride(void);
+int spyro_mp_world_shores_seat(int32_t seat[3], uint8_t* yaw);
+int spyro_mp_world_shores_shows(int slot, int moby);
+uint32_t spyro_mp_world_shores_mate(uint32_t at, const uint8_t* boat, int slot, int moby);
 void spyro_mp_speedway_pad(void);
 int spyro_mp_world_init(openpete_mod_t* self);
 int spyro_mp_world_add_gem(uint32_t gem);
 uint32_t spyro_mp_world_anim_flags(uint32_t id);
 int spyro_mp_world_gate_started(uint32_t id);
+int spyro_mp_world_door_kept(uint32_t id, uint32_t and_mask);
 void spyro_mp_world_anim_changed(uint32_t id, uint32_t and_mask, uint32_t or_bits);
 int spyro_mp_world_refuse_dialog(uint32_t moby);
 int spyro_mp_menu_pad(uint32_t raw, uint32_t* block);   /* spyro_mp_menu.c */
@@ -101,7 +106,7 @@ void spyro_mp_interaction_tick(openpete_mod_t* self, SpyroMpSnapshot* me, CPUSta
 typedef struct {
     uint8_t block[SPYRO_MP_BLOCK], shadow[SPYRO_MP_SHADOW], sparx[SPYRO_MP_SPARX], flame[SPYRO_MP_FLAME];
     uint8_t item[SPYRO_MP_SPARX];
-    int has_sparx, has_item, hidden;
+    int has_sparx, has_item, item_index, slot, hidden;
     uint8_t effect;
     char name[SPYRO_MP_NAME_LEN];
 } Ghost;
@@ -247,6 +252,7 @@ static uint32_t s_sparx_array;
  * Speedways have neither Sparx nor objects to carry. */
 #define LEVEL_ICY      45u
 #define LEVEL_CANYON   55u
+#define LEVEL_SHORES   65u /* everyone has a car or boat of their own */
 #define CHALLENGE_ON   0x8006ABF8u
 #define RIDE_DISTANCE  96u /* draw distance of the ride's targets, up from 32 */
 enum { ICY_HUNTER = 16, CANYON_FLYER = 34, TYPE_HUNTER = 0x28B, TYPE_GLIDER = 0x28C,
@@ -294,6 +300,7 @@ static void draw_sparx(CPUState* cpu) {
         if (s_draw[i].has_item) {
             write_ram(at, s_draw[i].item, SPYRO_MP_SPARX);
             at += SPYRO_MP_SPARX;
+            at = spyro_mp_world_shores_mate(at, s_draw[i].item, s_draw[i].slot, s_draw[i].item_index);
         }
     }
     static unsigned dbg;
@@ -753,6 +760,12 @@ enum { ITEM_TICKS = 300, ITEM_STILL = 20 };
 
 static uint32_t moby_index(uint32_t m) { return (m - psx_mod_read_word(SPYRO_MP_MOBYS_PTR)) / SPYRO_MP_SPARX; }
 
+static void publish_ride_moby(SpyroMpSnapshot* me, uint32_t ride) {
+    read_ram(ride + 0x0C, me->item, SPYRO_MP_ITEM);
+    me->item[0x4C - 0x0C] = RIDE_DISTANCE;
+    me->item_index = (uint16_t)moby_index(ride);
+}
+
 static void publish_ride(SpyroMpSnapshot* me) {
     const uint32_t array = psx_mod_read_word(SPYRO_MP_MOBYS_PTR);
     if (!me->visible || array < 0x80000000u || !psx_mod_read_byte(CHALLENGE_ON)) return;
@@ -774,10 +787,7 @@ static void publish_ride(SpyroMpSnapshot* me) {
             if (moby_kind(m) == TYPE_HUNTER_PART && part < 4) read_ram(m + 0x3C, me->sparx, 8);
         }
     }
-    if (!ride || !psx_mod_read_byte(ride + 0x4C)) return;
-    read_ram(ride + 0x0C, me->item, SPYRO_MP_ITEM);
-    me->item[0x4C - 0x0C] = RIDE_DISTANCE;
-    me->item_index = (uint16_t)moby_index(ride);
+    if (ride && psx_mod_read_byte(ride + 0x4C)) publish_ride_moby(me, ride);
 }
 
 /* Follow the object from the mouth until it lands, breaks or stops. */
@@ -787,6 +797,21 @@ static void publish_item(SpyroMpSnapshot* me) {
     const uint32_t array = psx_mod_read_word(SPYRO_MP_MOBYS_PTR), mouth = psx_mod_read_word(MOUTH_STATE);
     const uint32_t held = psx_mod_read_word(MOUTH_MOBY);
     if (me->level == LEVEL_ICY || me->level == LEVEL_CANYON) { item = 0; publish_ride(me); return; }
+    const uint32_t car = me->level == LEVEL_SHORES && me->visible ? spyro_mp_world_shores_ride() : 0;
+    if (car) {
+        int32_t seat[3];
+        uint8_t yaw;
+        item = 0;
+        publish_ride_moby(me, car);
+        if (!spyro_mp_world_shores_seat(seat, &yaw)) return;
+        for (int k = 0; k < 3; ++k) {
+            wr32(me->shadow, 4 + 4 * k, rd32(me->shadow, 4 + 4 * k) + seat[k] - rd32(me->block, 4 * k));
+            wr32(me->block, 4 * k, seat[k]);
+        }
+        me->block[0x0E] = yaw;
+        me->visible = 1;
+        return;
+    }
     if (!me->visible || !me->level || spyro_mp_world_shares_items(me->level)) { item = 0; return; }
     if ((mouth == 3 || mouth == 4) && array >= 0x80000000u && held >= array &&
         held < array + 0x400u * SPYRO_MP_SPARX && (held - array) % SPYRO_MP_SPARX == 0) {
@@ -854,7 +879,9 @@ static void collect_ghosts(const SpyroMpSnapshot* me, uint32_t state, uint32_t l
         memcpy(g->sparx, p->cur.sparx, SPYRO_MP_SPARX);
         memcpy(g->flame, p->cur.flame, SPYRO_MP_FLAME);
         const uint32_t item = (uint32_t)rd32(p->cur.item, 0x28) >> 16;
-        g->has_item = item && !item_shown(&p->cur);
+        g->slot = p->slot;
+        g->item_index = p->cur.item_index;
+        g->has_item = item && (level == LEVEL_SHORES ? spyro_mp_world_shores_shows(p->slot, p->cur.item_index) : !item_shown(&p->cur));
         if (g->has_item) {
             memset(g->item, 0, 0x0C);
             memcpy(g->item + 0x0C, p->cur.item, SPYRO_MP_ITEM);
@@ -900,6 +927,7 @@ static void collect_ghosts(const SpyroMpSnapshot* me, uint32_t state, uint32_t l
         wr32(g->block, 0, rd32(me->block, 0) + s_fake_dx);
         wr32(g->shadow, 4, rd32(me->shadow, 4) + s_fake_dx);
         wr32(g->flame, 0, rd32(me->flame, 0) + s_fake_dx);
+        g->slot = -1;
         g->has_item = rd32(me->item, 0x28) != 0;
         memset(g->item, 0, 0x0C);
         memcpy(g->item + 0x0C, me->item, SPYRO_MP_ITEM);
@@ -990,6 +1018,7 @@ static void on_terrain_anim(CPUState* cpu) {
     const uint32_t id = cpu->a0, and_mask = cpu->a1, or_bits = cpu->a2;
     /* A delayed local hammer strike can follow a peer's opening. */
     if (cpu->ra == 0x8007AD28u && spyro_mp_world_gate_started(id)) return;
+    if (spyro_mp_world_door_kept(id, and_mask)) return;
     const uint32_t before = spyro_mp_world_anim_flags(id);
     g_mp_api->base(cpu);
     if (spyro_mp_world_anim_flags(id) != before) spyro_mp_world_anim_changed(id, and_mask, or_bits);

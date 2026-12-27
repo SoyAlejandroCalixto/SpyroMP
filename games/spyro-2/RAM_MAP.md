@@ -2593,3 +2593,101 @@ Injected: positions, HP before the last hit of each phase, most phase hits, powe
 charges were only used on foot.
 Eight test clients left the level (seven to level 50, one to the title) with no call from the script. It did not
 happen again in the last fifteen pairs. Cause unknown.
+
+## Dragon Shores (level 65, index 27) audit, 2026-12-26
+
+NTSC-U. Provenance: level_65 overlay assembly, plus isolated solo and host/guest runs. "Seen" means observed in
+those runs. The rest is static only. The failures below are from before the fix described at the end.
+
+**Flags.** Everything the park remembers is in the payment table 0x80064670 ({s16 price, s16 paid}), with price 0:
+
+| Entry | Paid halfword | Meaning |
+|---|---|---|
+| 15 | 0x800646AE | Ripto beaten. Winter Tundra opens the park portal from it at load. |
+| 19 | 0x800646BE | Tunnel of love token (set at 0x8007D6F0) |
+| 20 to 22 | 0x800646C2, C6, CA | Shooting gallery tokens |
+| 23 to 25 | 0x800646CE, D2, D6 | Roller coaster tokens |
+| 26 to 28 | 0x800646DA, DE, E2 | Dunk tank tokens |
+| 34 | 0x800646FA | Entrance gate open |
+| 35 | 0x800646FE | Theatre door open |
+
+At load a set flag 34 or 35 opens the door and despawns its keeper (0x8007E678). `merge_payments` skipped
+entries with price 0, so none of these reached the other clients (**Seen**). It now shares the ones above.
+
+**Actors.** Spawn 0x8007F9D4, update 0x80070FF0, 118 fixed mobys. Type 0x29F (0x80079684) is every host, with
+the role in AI byte 0: moby 2 gate (0), 92 theatre (1), 3 dunk tank (2), 12 tunnel (3), 9 gallery (4),
+17 coaster (5). AI +0x50 is the terrain animation it opens and +0x54 marks the set-up as done. The gate needs
+8000 gems and 55 orbs, the theatre ten tokens.
+
+- Dunk tank: moby 4, type 0x296 (0x80078848), damage 0x900000, AI +0x20 round.
+- Gallery: controller 10, type 0x41C (0x8007E688), states 1 set-up, 2 running, 7 fail, 8 win. Its targets
+  (0x2A4, 0x2D0, 0x2BF) are local spawned actors listed from AI +0x3C. Score 0x80066FEC, goal 0x80067084.
+- Coaster: cars 0 (0x293) and 22 (0x2CF), handler 0x80076F14, car +0x49: 0 waiting, 1 and 2 riding, 0x63 wreck.
+  0x80077E14 writes the local Spyro without checking who is on board. Balloons 0x294, controller 18 (0x41F).
+- Tunnel: boats 6, 13 and 14, type 0x298 (0x8007C330). AI +0x18, +0x1C and +0x20 point to passengers spawned
+  locally. 0x8007C83C to 0x8007C870 despawns them. 0x8007C634 writes the local Spyro.
+- 98 (0x422) opens the superflame door with 10000 gems and 64 orbs. Gate 99 (0x1CC) sets 0x800698BB.
+- 103 (0x425) opens the theatre menu (pause page 0x80069914 = 2).
+
+**Terrain animations** 2 (entrance gate) and 1 (theatre) are open at frame 0x3C. Playing one again closes it
+(**Seen** for 2). At load the host sets frame 0x3B from its flag. Animation 3 is the superflame door.
+
+**Failures (Seen in pairs, both roles unless noted):**
+
+- Coaster: the car's streamed state pulls a bystander from the entrance on board and later reloads them. The
+  balloons are split when both ride, and nobody gets the token.
+- Freeze: Despawn 0x8004134C from ra 0x8007C870, a tunnel boat with a streamed passenger pointer. It hit the
+  bystander in three of five runs with a coaster ride, and in none of four idle runs of 40 seconds.
+- Tunnel: the partner is pulled into the boat for the whole ride, from anywhere. Both get the token.
+- Dunk tank: the partner is moved to the host NPC, sees the scene and gets the token.
+- Gallery: with an idle partner inside, the score fell from 8 to 2 and nobody won (g3, g6). In g5 both won. With
+  the partner at the entrance the round works, but the token is not shared.
+- Entrance gate: opens for both, but a partner who dies finds it closed (the flag is missing). When they open
+  it again, the forwarded animation closes it for whoever opened it first.
+- Theatre door: opens for both and is closed again for a partner who dies.
+- Winter Tundra: the park portal opens for both live, but the flag stays 0 on the guest (guest side only tested).
+
+**Working (Seen):** solo first rounds of all four attractions, the theatre menu (personal, no effect on the
+partner), the superflame door terrain on both clients. Permanent superflame is personal: each player crosses
+the gate. Injected: positions, balloon and target hits, dunk damage, gems, orbs and ten tokens.
+**Not tested:** watching a film, real shots.
+
+**Fix** (`mods/spyro-mp/native/spyro_mp_shores.h`): every client runs all the actors of the level. A message
+carries the round of the dunk tank and whether the sender has the turn in the tunnel.
+
+- Drawn rides: the car (moby 0 or 22) or boat of a player travels in their snapshot as the carried item, like Icy's
+  glider, so each partner has one of their own even while the local player rides too.
+- Boats (6, 13, 14; 0x8007C330) go round for ever, 1470 units every 10 ticks. AI +0 path, +4 to +0x17 motion, +0x18 to
+  +0x20 passengers, +0x28 point of the path. AI +0x2C and +0x30 point to words shared by the three: next passengers
+  and mode. Mode 0 runs, 1 asks for a boat, 2 brings it empty, 3 and 7 stop all three at the pier, 4 to 6 ride. The
+  chosen boat has +0x49 at 1 up to the tunnel, 2 in the dark round and 3 on the way back, with somebody (0x2A0) next
+  to Spyro. Passengers are replaced at the tunnel mouth (58378, 105492), where Spyro is parked while +0x49 is 2.
+- One player leads the boats: whoever has the turn, or the lowest slot. The others stop theirs in modes 3 and 7 and
+  correct a gap over 700, so the boat arrives, waits and leaves for everyone. The rider's boat and companion are
+  drawn from their data and the local copy gets draw distance 0. In the dark round the snapshot keeps Spyro seated.
+  **Seen** in pairs, both roles: gap 0 while stopped and under 600 on the move, no jumps, copies restored after an exit.
+- Tunnel turns: one player at a time. Controller 15 in state 0 tests the pier (AI +4: centre, half sizes, angle) and
+  the water for jumps (AI +0x1C) with 0x8003873C. On the pier it locks Spyro and sets +0x49 of the boatman (12) to 1,
+  which starts the talk without 0x8003A98C. States 1 to 11 are the ride, then +0x49 = 1 again asks for the final
+  talk. While a partner has the turn, the controller waits in state 0x70, the boatman refuses to talk and the pier
+  is a wall. **Seen**: both roles, talking together, walking in, the rider leaving the level or disconnecting.
+- Dunk tank: a partner's hit enters state 2 (0x80078AE4) directly, with animation 3 and terrain animation 0. State 3
+  is skipped, because the thrower (actor 3) reads it as the local player's hit.
+- Dunk tank occupants: mobys 8 (0x2BD), 7 (0x2BA) and 5 (0x2A0), for tank AI +0x20 modulo 3 = 0, 1 and 2 (their AI
+  +4; AI +0 is the tank, +8 the seat height). State 0 sits, 1 or 2 is hit, 4 falls 0x40 a tick, 3 is hidden. The next
+  one leaves state 3 (0x8007B278) only with camera mode 11 at step 1, so a partner without the scene saw an empty
+  tank (**Seen** in the owner's game). The mod shares the round, and without the scene it moves the fall and brings
+  up the next one itself. **Seen** in pairs: three rounds, alternate hitters, late join, crossed hits and a death.
+- Dunk tank camera: the hit starts a camera (0x8001F24C) that only the thrower ends, when his update finds the tank
+  in state 3 with his +0x49 at 0. State 3 lasts about 10 ticks. If his ball disappears then (AI +0x44 = 0, a partner
+  took it) he is throwing the next one in state 4 and misses it: camera mode 9 and the lock 0x10000002 stay for ever,
+  and the token is lost (**Seen** in an owner's guest game, read from its RAM, and in 4 of 4 runs that cleared +0x44).
+  The tank now stays in state 3 until he takes over. Crossed hits in pairs also end well. Tokens 26 and 27 are
+  given back if a later one is held, because the round (tank AI +0x20) counts from the highest token.
+- Doors: starting animation 1, 2 or 3 at frame 0x3C is ignored. A flag that arrives after set-up opens the door and
+  removes the keeper, like a load does. The guard of the superflame door (98) goes once the door is open.
+- Rerun in pairs, both roles for the main cases: coaster, tunnel, dunk tank and gallery with the partner far, near and
+  playing too, gate and theatre after a death, late join, superflame door opened twice, Ripto's flag in Winter Tundra.
+  No freeze, nobody moved, same tokens. Later rounds won: gallery 2 and 3, three dunks and coaster 3, the last
+  with an injected score. Coaster 2 was not won: without a player's input it crashes, alone as well as in pairs.
+- Balloons and gallery targets stay personal, so a partner does not see them pop.

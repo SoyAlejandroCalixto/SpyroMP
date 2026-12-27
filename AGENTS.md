@@ -231,6 +231,17 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - For terrain raised by an actor, a streamed "done" state leaves the ground flat
   for anyone who was not there. Send the fact and let each client's own actor
   play it. Test a late join, a death and a partner standing on the spot.
+- When one actor starts a camera and another ends it, check what happens if the second is busy during the hand-over.
+  A partner can keep it busy, for example by taking the ball it gives out. Keep the first one waiting for it.
+- Progress can also sit in payment entries with price 0, such as doors and tokens, which the payment merge
+  skips. Compare those flags on both clients. Then have the partner die and use the door again: a missing
+  flag closes it for them, and reopening it can close it for whoever opened it first.
+- To show a ride from outside, start from its arrival, not from the moment Spyro is on it. If the vehicle belongs to a
+  group that moves for ever, let one player lead the whole group. Compare both clients by wall clock while it stops.
+- When a scene stays with one player, check what else reads its camera. Actors that wait for a camera mode never
+  change for the others. Compare every actor of the attraction after each round, not only the one that was hit.
+- When a ride takes one player at a time, look for every way to start it. Walking into an area can start the talk
+  without the usual check. Hold the turn until the final dialogue closes, and test the rider leaving or disconnecting.
 - When restoring a completed switch, check linked NPCs that wait for the
   moving state. Test their dialogue both before and after a remote press.
 - For one-time objectives with several actors, merge completed actor IDs and

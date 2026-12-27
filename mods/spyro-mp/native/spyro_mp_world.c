@@ -701,7 +701,7 @@ static int local_script_actor(int i, uint32_t type) {
     if (s_level == W_MARSH && marsh_local(i, type)) return 1;
     if (s_level == W_ROBOTICA && robo_local(i, type)) return 1;
     if (s_level == W_METROPOLIS && metro_local(i, type)) return 1;
-    if (balls_local(type)) return 1;
+    if (balls_local(type) || s_level == W_DRAGON_SHORES) return 1; /* spyro_mp_shores.h */
     if (type == 0xCE && (s_level == W_SKELOS || s_level == W_ZEPHYR || s_level == W_SHADY ||
                          s_level == W_ROBOTICA)) return 1; /* spyro_mp_jar.h */
     /* Initial ice shells are setup mobys, but a refreeze reuses arbitrary
@@ -1271,6 +1271,7 @@ int spyro_mp_world_gate_started(uint32_t id) {
 
 static int local_terrain_anim(uint32_t id) {
     if (s_level == W_GLACIER && id == 5) return 1; /* Catapult */
+    if (s_level == W_DRAGON_SHORES && !id) return 1; /* The dunk tank */
     if (s_level == W_SKELOS && !id) return 1; /* Bridge, shared by NPC 52 */
     /* The flames of fires 2, 10, 14 and 19, and the water of controller 25. */
     if (s_level == W_BREEZE && ((id >= 1 && id <= 4) || id == 7)) return 1;
@@ -1668,6 +1669,8 @@ static void run_anim(const uint8_t* msg) {
 #include "spyro_mp_zephyr.h"
 #include "spyro_mp_scorch.h"
 #include "spyro_mp_fracture.h"
+static int shores_talk_blocked(uint32_t npc);   /* spyro_mp_shores.h */
+static void shores_talk_started(uint32_t npc);
 #include "spyro_mp_magma.h"
 #include "spyro_mp_gulp.h"
 #include "spyro_mp_shady.h"
@@ -2030,7 +2033,8 @@ static void on_talk_check(CPUState* cpu) {
         cpu->v0 = 0;
         return;
     }
-    if ((scorch_active() && scorch_talk_blocked(npc)) || (fracture_active() && fracture_talk_blocked(npc))) {
+    if ((scorch_active() && scorch_talk_blocked(npc)) || (fracture_active() && fracture_talk_blocked(npc)) ||
+        shores_talk_blocked(npc)) {
         cpu->v0 = 0;
         return;
     }
@@ -2049,6 +2053,7 @@ static void on_talk_check(CPUState* cpu) {
                        (psx_mod_read_word(0x800683A4u) & 0x10);
     g_mp_api->base(cpu);
     s_manual_talk = manual && cpu->v0 == 1 ? npc : 0;
+    if (cpu->v0 == 1) shores_talk_started(npc);
 }
 
 /* A streamed NPC can reach StartDialog (0x80015BE4) on every client.
@@ -2139,11 +2144,16 @@ static void wr16(uint32_t a, uint16_t v) {
     psx_mod_write_word(a & ~3u, (w & ~(0xFFFFu << sh)) | ((uint32_t)v << sh));
 }
 
+/* Entries without a price that only remember what was done: Ripto beaten, and
+ * the tokens, the gate and the theatre door of Dragon Shores. */
+static int pay_progress(int k) { return k == 15 || (k >= 19 && k <= 28) || k == 34 || k == 35; }
+
 static void merge_payments(const uint8_t* theirs) {
     for (int k = 0; k < W_PAYMENTS; ++k) {
         uint16_t paid; memcpy(&paid, theirs + 2 * k, 2);
         const uint32_t e = W_PAY_TABLE + 4u * (uint32_t)k;
         const int16_t price = (int16_t)rd16(e);
+        if (pay_progress(k) && paid == 1 && !price && !rd16(e + 2)) { wr16(e + 2, 1); ++s_pay_merged; }
         /* 2 is an ability nobody paid for: the host's cheat grants those. */
         if (!paid || paid == W_PAY_FREE || rd16(e + 2) || price <= 0) continue;
         /* The durable gem summary can arrive after this progress packet.
@@ -4167,6 +4177,7 @@ static void portal_receive(const uint8_t* msg) {
     }
 }
 
+#include "spyro_mp_shores.h"
 #include "spyro_mp_hurricos.h"
 
 /* Sunny Beach. Group 1 is queried before Gromit's zap, potentially in
@@ -4674,6 +4685,10 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
         if (zephyr_active()) zephyr_seeds_receive(msg);
         return;
     }
+    if (len == sizeof(ShoresRoom) && msg[0] == 'V' && msg[1] == W_DRAGON_SHORES) {
+        if (shores_active()) shores_receive(msg, from);
+        return;
+    }
     if (len == sizeof(BreezeRoom) && msg[0] == 'V' && msg[1] == W_BREEZE) {
         if (breeze_active()) breeze_receive(msg, from);
         return;
@@ -5000,6 +5015,8 @@ void spyro_mp_world_reset(void) {
     s_manual_talk = 0;
     s_test_gem = 0;
     memset(&breeze, 0, sizeof breeze);
+    shores_release();
+    memset(&shores, 0, sizeof shores);
     memset(&zephyr, 0, sizeof zephyr);
     memset(&scorch, 0, sizeof scorch);
     memset(&fracture, 0, sizeof fracture);
@@ -5187,6 +5204,7 @@ static void world_vblank(CPUState* cpu) {
     if (my_slot < 0 || demo || (level && level != W_SKELOS)) memset(&skelos, 0, sizeof skelos);
     if (level == W_SKELOS && state == 3) skelos.reload = 1;
     if (my_slot < 0 || demo || (level && level != W_BREEZE)) memset(&breeze, 0, sizeof breeze);
+    if (my_slot < 0 || demo || (level && level != W_DRAGON_SHORES)) { shores_release(); memset(&shores, 0, sizeof shores); }
     if (my_slot < 0 || demo || (level && level != W_ZEPHYR)) memset(&zephyr, 0, sizeof zephyr);
     if (my_slot < 0 || demo || (level && level != W_SCORCH)) memset(&scorch, 0, sizeof scorch);
     if (my_slot < 0 || demo || (level && level != W_FRACTURE)) memset(&fracture, 0, sizeof fracture);
@@ -5291,6 +5309,7 @@ static void world_vblank(CPUState* cpu) {
                 ((level == W_GLACIER && psx_mod_read_byte(W_LEVEL_ORBS + 11)) ||
                  (level == W_SKELOS && (psx_mod_read_byte(W_LEVEL_ORBS + 10) || psx_mod_read_byte(W_TALISMANS + 10))) ||
                  (level == W_BREEZE && psx_mod_read_byte(W_BREEZE_ORBS)) ||
+                 level == W_DRAGON_SHORES || /* tokens: the dialogue and the films can last */
                  (level == W_ZEPHYR && (psx_mod_read_byte(W_ZEPHYR_ORBS) || psx_mod_read_byte(W_TALISMANS + 13))) ||
                  (level == W_SCORCH && psx_mod_read_byte(W_SCORCH_ORBS)) ||
                  (level == W_FRACTURE && psx_mod_read_byte(W_FRACTURE_ORBS)) ||
@@ -5372,6 +5391,7 @@ static void world_vblank(CPUState* cpu) {
     }
     if (skelos_active()) skelos_project(&me, peers, n);
     if (breeze_active()) breeze_tick(&me, peers, n);
+    if (shores_active()) shores_tick(peers, n);
     if (zephyr_active()) zephyr_tick(&me, others, n_others, peers, n);
     if (scorch_active()) scorch_tick(&me, peers, n);
     if (fracture_active()) fracture_tick(&me, peers, n);
@@ -5516,6 +5536,7 @@ static int world_command(const char* args, char* reply, int cap) {
  * adds to the shared total a second time on the next tick. */
 void spyro_mp_world_update_game(CPUState* cpu) {
     breeze_cart_home();
+    shores_before();
     const uint32_t level = psx_mod_read_word(W_LEVEL_ADDR);
     const uint32_t tick = psx_mod_read_word(W_LEVEL_TICK);
     if (!level || speedway_level(level) || !tick || psx_mod_read_word(W_STATE_ADDR) != 0 ||

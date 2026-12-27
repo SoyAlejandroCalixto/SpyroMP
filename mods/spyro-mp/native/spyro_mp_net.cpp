@@ -27,7 +27,8 @@
  * registers its port there and holds a WebSocket to it; the Worker hands each joiner the
  * host's public address (or its LAN address when both share a public IP) and
  * tells the host who is joining, so both send first and their NATs let the
- * other in. Game data never goes through the Worker.
+ * other in. Each also asks its own router for a port (UPnP), so that nobody has
+ * to set anything up. Game data never goes through the Worker.
  */
 #include "spyro_mp_net.h"
 extern "C" {
@@ -51,6 +52,7 @@ int spyro_mp_card_bind(const char* path, const uint8_t* image);
 #include <deque>
 #include <fstream>
 #include <mutex>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -319,6 +321,7 @@ Config load_config() {
     if (const char* e = std::getenv("SPYRO_MP_NAME")) c.name = e;
     if (const char* e = std::getenv("SPYRO_MP_MAX")) c.max_players = std::atoi(e);
     if (const char* e = std::getenv("SPYRO_MP_ROOM")) c.room = e;
+    if (const char* e = std::getenv("SPYRO_MP_SERVER")) c.server = e;
     if (c.max_players < 1) c.max_players = 1;
     if (c.max_players > SPYRO_MP_MAX_PLAYERS) c.max_players = SPYRO_MP_MAX_PLAYERS;
     if (c.port <= 0 || c.port > 65535) c.port = 27542;
@@ -402,10 +405,9 @@ std::string json_get(const std::string& j, const char* name) {
 }
 
 #ifdef _WIN32
-/* POST body (or GET when body is empty) to server + path; returns the
- * response body, or "" on any failure. */
-std::string http(const std::string& path, const std::string& body) {
-    std::string url = g_cfg.server + path;
+/* POST body (or GET when body is empty) to a URL; returns the response body,
+ * whatever its status, or "" on any failure. */
+std::string http_url(const std::string& url, const std::string& body, const wchar_t* hdr, DWORD proxy, int timeout) {
     std::wstring wurl(url.begin(), url.end());
     URL_COMPONENTS uc{}; uc.dwStructSize = sizeof(uc);
     wchar_t host[256], upath[1024];
@@ -415,19 +417,18 @@ std::string http(const std::string& path, const std::string& body) {
     if (!WinHttpCrackUrl(wurl.c_str(), 0, 0, &uc)) return "";
     std::wstring full = std::wstring(upath, uc.dwUrlPathLength) + std::wstring(extra, uc.dwExtraInfoLength);
     std::string out;
-    HINTERNET ses = WinHttpOpen(L"spyro-mp/1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0);
+    HINTERNET ses = WinHttpOpen(L"spyro-mp/1", proxy, nullptr, nullptr, 0);
     HINTERNET con = ses ? WinHttpConnect(ses, std::wstring(host, uc.dwHostNameLength).c_str(), uc.nPort, 0) : nullptr;
     HINTERNET req = con ? WinHttpOpenRequest(con, body.empty() ? L"GET" : L"POST", full.c_str(), nullptr,
                                              WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                              uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
                         : nullptr;
-    if (req) WinHttpSetTimeouts(req, 5000, 5000, 5000, 5000);
-    const wchar_t* hdr = L"Content-Type: application/json\r\n";
+    if (req) WinHttpSetTimeouts(req, timeout, timeout, timeout, timeout);
     if (req && WinHttpSendRequest(req, body.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : hdr, body.empty() ? 0 : (DWORD)-1L,
                                   (void*)body.data(), (DWORD)body.size(), (DWORD)body.size(), 0) &&
         WinHttpReceiveResponse(req, nullptr)) {
         DWORD n = 0;
-        while (WinHttpQueryDataAvailable(req, &n) && n) {
+        while (out.size() < 1u << 20 && WinHttpQueryDataAvailable(req, &n) && n) {
             std::string chunk(n, '\0'); DWORD got = 0;
             if (!WinHttpReadData(req, &chunk[0], n, &got) || !got) break;
             out.append(chunk.data(), got);
@@ -439,10 +440,17 @@ std::string http(const std::string& path, const std::string& body) {
     return out;
 }
 #else
+std::string http_url(const std::string&, const std::string&, const wchar_t*, unsigned long, int) { return ""; }
+#define WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY 0
+#define WINHTTP_ACCESS_TYPE_NO_PROXY 0
 /* Rooms are Windows-only for now: Linux players run the Windows build under
  * Wine/Proton. A native Linux build still plays by direct IP. */
-std::string http(const std::string&, const std::string&) { return ""; }
 #endif
+
+/* The same to the room service. */
+std::string http(const std::string& path, const std::string& body) {
+    return http_url(g_cfg.server + path, body, L"Content-Type: application/json\r\n", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, 5000);
+}
 
 /* This machine's LAN IPv4 (the interface towards the internet), or "". */
 std::string lan_ip() {
@@ -458,6 +466,179 @@ std::string lan_ip() {
     }
     sock_close(t);
     return ip;
+}
+
+/* How this socket is seen from the Internet, "a.b.c.d:port", or "" when no
+ * answer comes. The Worker only sees the address of the HTTP request, which can
+ * be IPv6, and the port the router picked for the game is not the local one.
+ * Asks Cloudflare's STUN server (RFC 5389); before the loops own the socket. */
+std::string public_address(sock_t s) {
+    addrinfo hints{}, *res = nullptr;
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_DGRAM;
+    if (getaddrinfo("stun.cloudflare.com", "3478", &hints, &res) != 0 || !res) return "";
+    uint8_t ask[20] = {0, 1, 0, 0, 0x21, 0x12, 0xA4, 0x42};
+    std::random_device rnd;
+    for (int i = 8; i < 20; ++i) ask[i] = (uint8_t)rnd();
+    std::string out;
+    for (int tries = 0; tries < 3 && out.empty(); ++tries) {
+        sendto(s, (const char*)ask, sizeof(ask), 0, res->ai_addr, (socklen_t)res->ai_addrlen);
+        const double until = now_s() + 0.4;
+        while (out.empty() && now_s() < until) {
+            fd_set rs; FD_ZERO(&rs); FD_SET(s, &rs);
+            timeval tv{0, 50000};
+            if (select((int)s + 1, &rs, nullptr, nullptr, &tv) <= 0) continue;
+            uint8_t d[1500];
+            const int n = recvfrom(s, (char*)d, sizeof(d), 0, nullptr, nullptr);
+            if (n < 20 || d[0] != 1 || d[1] != 1 || std::memcmp(d + 4, ask + 4, 16)) continue;
+            for (int i = 20; i + 4 <= n;) {
+                const int type = d[i] << 8 | d[i + 1], len = d[i + 2] << 8 | d[i + 3];
+                if (type == 0x0020 && len >= 8 && i + 12 <= n && d[i + 5] == 1) {
+                    char text[32];
+                    std::snprintf(text, sizeof(text), "%d.%d.%d.%d:%d", d[i + 8] ^ 0x21, d[i + 9] ^ 0x12, d[i + 10] ^ 0xA4,
+                                  d[i + 11] ^ 0x42, (d[i + 6] << 8 | d[i + 7]) ^ 0x2112);
+                    out = text;
+                    break;
+                }
+                i += 4 + ((len + 3) & ~3);
+            }
+        }
+    }
+    freeaddrinfo(res);
+    return out;
+}
+std::string g_public;   /* of this session's socket; set before its threads start, then settle_address */
+
+/* ---- the player's router (UPnP) ----------------------------------------
+ * Punching needs both routers to keep a socket's outside port. With a port that
+ * either router forwards to the game, any router on the other side will do.
+ * Most home routers give one to a program that asks: find the router (SSDP),
+ * read where its WANIPConnection service listens and call AddPortMapping. The
+ * port only leads to the game and is given back at the end of the session.
+ * SPYRO_MP_UPNP=0 turns this off; a URL is taken as the router's description. */
+bool to_addr(const std::string& ip, int port, sockaddr_storage& out, socklen_t& len);
+struct Router { std::string control, service; };
+
+/* Text between <name> and </name>, from position at on. */
+std::string xml_get(const std::string& x, const std::string& name, size_t at = 0) {
+    const size_t a = x.find("<" + name + ">", at);
+    if (a == std::string::npos) return "";
+    const size_t b = a + name.size() + 2, e = x.find("</" + name + ">", b);
+    return e == std::string::npos ? "" : trim(x.substr(b, e - b));
+}
+
+/* The router's description URL. Only a device on this network counts, and only
+ * for a URL of its own. */
+std::string find_router(const std::string& lan) {
+    if (const char* e = std::getenv("SPYRO_MP_UPNP")) return std::strncmp(e, "http://", 7) ? "" : e;
+    sockaddr_storage me{}, group{};
+    socklen_t len = 0;
+    if (lan.empty() || !to_addr(lan, 0, me, len) || !to_addr("239.255.255.250", 1900, group, len)) return "";
+    sock_t s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s == SOCK_BAD) return "";
+    std::string found;
+    const in_addr via = ((sockaddr_in&)me).sin_addr;
+    if (!bind(s, (sockaddr*)&me, len) && !setsockopt(s, IPPROTO_IP, IP_MULTICAST_IF, (const char*)&via, sizeof(via))) {
+        const std::string ask = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\n"
+                                "ST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n";
+        const double start = now_s();
+        double next = 0;
+        while (found.empty() && now_s() - start < 2.0) {
+            if (now_s() >= next) {
+                next = now_s() + 0.7;
+                sendto(s, ask.data(), (int)ask.size(), 0, (sockaddr*)&group, len);
+            }
+            fd_set rs; FD_ZERO(&rs); FD_SET(s, &rs);
+            timeval tv{0, 50000};
+            if (select((int)s + 1, &rs, nullptr, nullptr, &tv) <= 0) continue;
+            char d[2048], who[INET_ADDRSTRLEN] = {};
+            sockaddr_in from{}; socklen_t flen = sizeof(from);
+            const int n = recvfrom(s, d, sizeof(d), 0, (sockaddr*)&from, &flen);
+            if (n <= 0 || !inet_ntop(AF_INET, &from.sin_addr, who, sizeof(who))) continue;
+            const std::string text(d, (size_t)n);
+            std::string low = text;
+            for (char& ch : low) ch = (char)std::tolower((unsigned char)ch);
+            size_t a = low.find("\nlocation:");
+            if (a == std::string::npos) continue;
+            a += 10;
+            const std::string url = trim(text.substr(a, text.find_first_of("\r\n", a) - a));
+            if (url.rfind("http://" + std::string(who) + ":", 0) == 0 || url.rfind("http://" + std::string(who) + "/", 0) == 0) found = url;
+        }
+    }
+    sock_close(s);
+    return found;
+}
+
+bool read_router(const std::string& url, Router& out) {
+    const std::string x = http_url(url, "", L"", WINHTTP_ACCESS_TYPE_NO_PROXY, 2000);
+    const std::string base = url.substr(0, url.find('/', 7));
+    for (size_t at = x.find("<service>"); at != std::string::npos; at = x.find("<service>", at + 1)) {
+        const std::string type = xml_get(x, "serviceType", at), control = xml_get(x, "controlURL", at);
+        if (type.find(":WANIPConnection:") == std::string::npos && type.find(":WANPPPConnection:") == std::string::npos) continue;
+        if (control.empty() || (control.rfind("http://", 0) == 0 && control.rfind(base + "/", 0))) continue;
+        out.service = type;
+        out.control = control.rfind("http://", 0) == 0 ? control : base + (control[0] == '/' ? "" : "/") + control;
+        return true;
+    }
+    return false;
+}
+
+std::string router_call(const Router& r, const std::string& action, const std::string& args) {
+    const std::string body = "<?xml version=\"1.0\"?>\r\n<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
+                             "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:" + action + " xmlns:u=\"" +
+                             r.service + "\">" + args + "</u:" + action + "></s:Body></s:Envelope>";
+    const std::string hdr = "Content-Type: text/xml; charset=\"utf-8\"\r\nSOAPAction: \"" + r.service + "#" + action + "\"\r\n";
+    return http_url(r.control, body, std::wstring(hdr.begin(), hdr.end()).c_str(), WINHTTP_ACCESS_TYPE_NO_PROXY, 2000);
+}
+
+/* Forward outside port `port` to this game for an hour, or for good on routers
+ * that know nothing else. */
+bool add_port(const Router& r, const std::string& lan, int inside, int port) {
+    for (const char* lease : {"3600", "0"}) {
+        const std::string a = router_call(r, "AddPortMapping",
+            "<NewRemoteHost></NewRemoteHost><NewExternalPort>" + std::to_string(port) + "</NewExternalPort><NewProtocol>UDP</NewProtocol>"
+            "<NewInternalPort>" + std::to_string(inside) + "</NewInternalPort><NewInternalClient>" + lan + "</NewInternalClient>"
+            "<NewEnabled>1</NewEnabled><NewPortMappingDescription>SpyroMP</NewPortMappingDescription><NewLeaseDuration>" +
+            lease + "</NewLeaseDuration>");
+        if (a.find("AddPortMappingResponse") != std::string::npos) return true;
+        if (xml_get(a, "errorCode") != "725") return false;
+    }
+    return false;
+}
+
+std::atomic<int> g_router_done{0};   /* 1 = router_main has given its answer */
+std::string g_router_address;        /* the forwarded address, "a.b.c.d:port", or "" (g_mu) */
+
+/* Hold a port of the router, leading to this one, while the session lasts. */
+void router_main(int inside, int gen) {
+    ThreadMark mark;
+    const std::string lan = lan_ip();
+    const std::string url = find_router(lan);
+    Router r;
+    int port = 0;
+    if (!url.empty() && read_router(url, r)) {
+        for (int i = 0; i < 4 && !port && g_gen == gen; ++i)   /* another PC at home may hold the first */
+            if (inside + i < 65536 && add_port(r, lan, inside, inside + i)) port = inside + i;
+        const std::string ip = port ? xml_get(router_call(r, "GetExternalIPAddress", ""), "NewExternalIPAddress") : "";
+        std::lock_guard<std::mutex> lk(g_mu);
+        if (g_gen == gen && !ip.empty()) g_router_address = ip + ":" + std::to_string(port);
+    }
+    std::fprintf(stdout, "spyro-mp: router: %s\n", port ? "port open" : url.empty() ? "no answer" : "refused the port");
+    g_router_done = 1;
+    while (port && nap(1800, gen)) add_port(r, lan, inside, port);
+    if (port) router_call(r, "DeletePortMapping", "<NewRemoteHost></NewRemoteHost><NewExternalPort>" + std::to_string(port) +
+                                                  "</NewExternalPort><NewProtocol>UDP</NewProtocol>");
+}
+
+/* Give the router up to 4 s to answer, then settle this session's address. */
+void settle_address(int gen) {
+    for (int i = 0; i < 40 && !g_router_done && nap(0.1, gen); ++i) {}
+    /* A forwarded port is of use only if the router itself faces the Internet:
+     * with a second one in front, STUN sees another address. */
+    std::lock_guard<std::mutex> lk(g_mu);
+    const size_t n = g_router_address.find(':');
+    if (n != std::string::npos && (g_public.empty() || g_public.compare(0, n + 1, g_router_address, 0, n + 1) == 0))
+        g_public = g_router_address;
 }
 
 struct Punch { sockaddr_storage addr{}; socklen_t len = 0; double until = 0; };
@@ -591,11 +772,13 @@ bool ws_session(const std::string&, int) { return false; }
 
 /* Host: register the room, then hold a WebSocket to it: the open socket keeps
  * the room alive and the Worker pushes each joiner to punch. No polling. */
+constexpr const char* kKeyTooShort = "The room key needs at least 3 letters or numbers";
 void host_room_main(int gen) {
     ThreadMark mark;
+    settle_address(gen);
     const std::string body = "{\"key\":\"" + json_escape(g_cfg.room) + "\",\"port\":" + std::to_string(g_cfg.port) +
                              ",\"name\":\"" + json_escape(g_cfg.name) + "\",\"max\":" + std::to_string(g_cfg.max_players) +
-                             ",\"lan\":\"" + lan_ip() + "\"";
+                             ",\"lan\":\"" + lan_ip() + "\",\"udp\":\"" + g_public + "\"";
     std::string token, last_token;   /* last_token: ours, to take the room back after a drop */
     while (g_gen == gen) {
         if (token.empty()) {
@@ -604,6 +787,11 @@ void host_room_main(int gen) {
             if (!token.empty()) last_token = token;
             std::lock_guard<std::mutex> lk(g_mu);
             if (g_gen != gen) break;
+            if (json_get(r, "error") == "bad key") {
+                g_room_status = "room key too short";
+                notice(kKeyTooShort);
+                return;
+            }
             if (json_get(r, "error") == "room taken") {
                 /* Someone else hosts this key: say so and stop; the game still
                  * hosts by IP. Applying another key restarts this. */
@@ -639,12 +827,13 @@ void host_room_main(int gen) {
 /* Joiner: ask the Worker for the host. Fills address/port; false if none. */
 bool join_room(int local_port) {
     std::string r = http("/join", "{\"key\":\"" + json_escape(g_cfg.room) + "\",\"port\":" + std::to_string(local_port) +
-                                      ",\"name\":\"" + json_escape(g_cfg.name) + "\"}");
+                                      ",\"name\":\"" + json_escape(g_cfg.name) + "\",\"udp\":\"" + g_public + "\"}");
     std::string ip = json_get(r, "lan").size() ? json_get(r, "lan") : json_get(r, "ip");
     std::lock_guard<std::mutex> lk(g_mu);
     if (ip.empty()) {
         g_room_status = r.empty() ? "room server unreachable" : "no room \"" + g_cfg.room + "\"";
         notice(r.empty() ? std::string("Can't reach the room service. Trying again...")
+               : json_get(r, "error") == "bad key" ? std::string(kKeyTooShort)
                          : "No open room with the key " + g_cfg.room + ". Still looking...");
         return false;
     }
@@ -840,10 +1029,11 @@ void disconnect_guest(const char* status) {
     g_status = status;
 }
 
-void client_loop(sock_t s, const sockaddr_storage& host, socklen_t hlen, int gen) {
-    double next_send = 0, next_hello = 0, last_heard = -1e9, next_card = 0;
+void client_loop(sock_t s, sockaddr_storage host, socklen_t hlen, int gen) {
+    double next_send = 0, asking = now_s(), next_hello = 0, last_heard = -1e9, next_card = 0;
     uint32_t seq = 0;
     bool joined = false;
+    std::string room_at;
     while (g_gen == gen) {
         fd_set rs; FD_ZERO(&rs); FD_SET(s, &rs);
         timeval tv{0, 5000};
@@ -852,6 +1042,14 @@ void client_loop(sock_t s, const sockaddr_storage& host, socklen_t hlen, int gen
             sockaddr_storage from{}; socklen_t flen = sizeof(from);
             int n = recvfrom(s, (char*)pkt, sizeof(pkt), 0, (sockaddr*)&from, &flen);
             Reader r{pkt, n > 0 ? (size_t)n : 0};
+            /* The host's router may give its packets to us another port than the
+             * one the room knows: answer where the host's punch came from. */
+            if (!joined && !g_cfg.room.empty() && n >= 6 && !std::memcmp(pkt, &kMagic, 4) && pkt[4] == PUNCH && !same_addr(from, host) &&
+                from.ss_family == AF_INET && ((sockaddr_in&)from).sin_addr.s_addr == ((sockaddr_in&)host).sin_addr.s_addr) {
+                host = from;
+                hlen = flen;
+                next_hello = 0;
+            }
             if (r.ok(6) && r.u32() == kMagic && same_addr(from, host)) {
                 const uint8_t type = r.u8(), ver = r.u8();
                 if (ver != kVersion && type != REJECT) continue;
@@ -947,12 +1145,26 @@ void client_loop(sock_t s, const sockaddr_storage& host, socklen_t hlen, int gen
         }
         if (!joined && !g_guest_exit && t >= next_hello) {
             next_hello = t + 1.0;
+            if (!g_cfg.room.empty()) {   /* the room may have been opened again, elsewhere */
+                std::lock_guard<std::mutex> lk(g_mu);
+                const std::string at = g_cfg.address + ":" + std::to_string(g_cfg.port);
+                if (!room_at.empty() && at != room_at) to_addr(g_cfg.address, g_cfg.port, host, hlen);
+                room_at = at;
+            }
             Buf b; b.head(HELLO);
             char nm[SPYRO_MP_NAME_LEN] = {};
             std::snprintf(nm, sizeof(nm), "%s", g_cfg.name.c_str());
             b.raw(nm, sizeof(nm));
             send_to(s, b, host, hlen);
+            std::lock_guard<std::mutex> lk(g_mu);
+            if (g_gen != gen) break;
+            if (g_my_slot < 0) g_status = "asking the host at " + g_cfg.address + ":" + std::to_string(g_cfg.port);
+            if (t - asking > 15) {
+                asking = t;
+                notice("Found the room, but its host doesn't answer. If it stays like this, host the room yourself");
+            }
         }
+        if (joined) asking = t;
         if (joined && g_card_state == 1 && t >= next_card) {   /* ask for missing card chunks */
             next_card = t + 0.25;
             std::lock_guard<std::mutex> lk(g_mu);
@@ -1017,6 +1229,13 @@ void net_main(int gen) {
         sock_close(s);
         return;
     }
+    sockaddr_in me{}; socklen_t mlen = sizeof(me);
+    getsockname(s, (sockaddr*)&me, &mlen);
+    const int local_port = ntohs(me.sin_port);
+    g_public = g_cfg.room.empty() ? std::string() : public_address(s);
+    g_router_done = 0;
+    { std::lock_guard<std::mutex> lk(g_mu); g_router_address.clear(); }
+    if (host || !g_cfg.room.empty()) std::thread(router_main, local_port, gen).detach();
     if (host) {
         std::fprintf(stdout, "spyro-mp: hosting on UDP %d, max %d players\n", g_cfg.port, g_cfg.max_players);
         if (!g_cfg.room.empty()) std::thread(host_room_main, gen).detach();
@@ -1029,11 +1248,23 @@ void net_main(int gen) {
         return;
     }
     if (!g_cfg.room.empty()) {
-        sockaddr_in me{}; socklen_t mlen = sizeof(me);
-        getsockname(s, (sockaddr*)&me, &mlen);
-        const int local_port = ntohs(me.sin_port);
-        while (!join_room(local_port))
+        settle_address(gen);
+        sockaddr_storage h{};
+        socklen_t hlen = 0;
+        for (;;) {
+            {
+                std::lock_guard<std::mutex> lk(g_mu);
+                if (g_gen == gen) g_status = "looking for the host";
+            }
+            if (join_room(local_port)) {
+                std::lock_guard<std::mutex> lk(g_mu);
+                if (to_addr(g_cfg.address, g_cfg.port, h, hlen)) break;
+                /* an older version of the game behind a VPN registers an IPv6 */
+                g_status = "cannot use " + g_cfg.address;
+                notice("The host needs the latest version of the game, or to turn off a VPN");
+            }
             if (!nap(5, gen)) { sock_close(s); return; }
+        }
         /* Until the host lets us in, keep telling the Worker so it keeps punching. */
         std::thread([local_port, gen] {
             ThreadMark mark;
@@ -1043,6 +1274,9 @@ void net_main(int gen) {
                 if (!in) join_room(local_port);
             }
         }).detach();
+        client_loop(s, h, hlen, gen);
+        sock_close(s);
+        return;
     }
     addrinfo hints{}, *res = nullptr;
     hints.ai_family = AF_INET;

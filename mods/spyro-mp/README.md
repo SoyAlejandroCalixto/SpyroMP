@@ -42,6 +42,14 @@ of the overlay (M) shows the same settings and the UDP port. Environment variabl
 `SPYRO_MP_PORT`, `SPYRO_MP_MAX`. The host can turn **Player Hits** off
 for the room.
 
+The room service only finds the room by its key. The game itself runs between
+the players, through the host. Nobody has to open a port: each game asks its
+router for one (UPnP) and gives it back at the end, and both sides send first
+so that their routers let the other in. A room key needs 3 to 64 characters.
+The host address joins by IP, without the room service. For tests,
+`SPYRO_MP_SERVER` picks another room service (`test/local.mjs` in the
+SpyroWorker repository) and `SPYRO_MP_UPNP=0` leaves the router alone.
+
 ## Customize
 
 **Settings > Customize** holds the player name and a page of hue,

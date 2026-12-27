@@ -375,6 +375,10 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 
 - The injected `shot` leaves out what the mod draws with ImGui, such as names and chat. To check that, capture the
   window of your own test run with `PrintWindow`, and use a window near 1440x810: small text hides at 640x432.
+- Two windows on one PC never test the way between two homes. Run a room against SpyroWorker's `test/local.mjs`
+  with `OTHER_NETWORKS=1`, `WRONG_PORT=1` and its simulated router. Never take an address from an HTTP request
+  for the game's UDP socket: it can be IPv6 or belong to a VPN.
+- The owner wants the room service to find rooms only. Game data goes through the host, never the Worker.
 - An override can run inside itself, because an engine hook may dispatch the same address again. Guard it and count
   the draws per frame. An opaque copy hides behind the first, so check something additive, such as the flame, on the partner's screen.
 - The mod loader applies a saved setting a moment later. A page that saves and is reopened at once must keep its own

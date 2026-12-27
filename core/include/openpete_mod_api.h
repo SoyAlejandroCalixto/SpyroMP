@@ -781,7 +781,7 @@ typedef struct openpete_mod_cam_pose {
 typedef void (*openpete_mod_host_fn)(openpete_mod_t* self);
 
 /** @brief The api version this header describes. */
-#define OPENPETE_MOD_API_VERSION 19u
+#define OPENPETE_MOD_API_VERSION 20u
 
 /**
  * @brief Return value of an api entry whose surface the running game does not serve.
@@ -2435,6 +2435,27 @@ typedef struct openpete_mod_api {
      * @since api 19
      */
     int (*player_colour_class)(openpete_mod_t* self, int cls);
+    /**
+     * @brief Draw one part of the player model, or its flame, in another colour.
+     *
+     * player_colour is this for part 0. The same rules apply.
+     * @param part 0 body, 1 belly, 2 wings, 3 horns, 4 crest, 5 tail tip, 6 flame.
+     * @param hue Rotation in degrees, in steps of 5.
+     * @param saturation Percent of the original, 0 to 200.
+     * @param brightness Percent of the original, 40 to 160.
+     * @return 0, or -1 for a part that does not exist.
+     * @since api 20
+     */
+    int (*player_part_colour)(openpete_mod_t* self, int part, int hue, int saturation, int brightness);
+    /**
+     * @brief Read a colour being chosen on the settings menu's Customize pages, before it is saved.
+     * @param part A part as player_part_colour takes it, or 7 for the name's:
+     *             a plain hue, saturation 0 to 100 and brightness 40 to 100.
+     * @param out Receives hue, saturation and brightness.
+     * @return 1 while one of those pages is open, else 0 and @p out is untouched.
+     * @since api 20
+     */
+    int (*menu_part_colour)(openpete_mod_t* self, int part, int out[3]);
     /** @} */
 } openpete_mod_api_t;
 

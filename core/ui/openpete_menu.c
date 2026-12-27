@@ -707,7 +707,7 @@ static void room_apply(void) {
 
 /* The Customize page's rows; its NAME is typed like Room Setup's text. */
 #define CU_NAME_MAX 15   /* the mod's names hold 15 letters */
-enum { CU_NAME, CU_HUE, CU_SAT, CU_VAL, CU_RESET, CU_BACK, CU_COUNT };
+enum { CU_NAME, CU_COLOUR0, CU_RESET = CU_COLOUR0 + OPENPETE_PCOL_MENU_PARTS, CU_BACK, CU_COUNT };   /* CU_COLOUR0..: a row per colour */
 static char s_cu_name[ROOM_TEXT_CAP];
 
 /** @brief The stored text of a typed row on the current page. */
@@ -808,45 +808,97 @@ static void room_activate(void) {
     }
 }
 
-/* --- CUSTOMIZE page -------------------------------------------------------
- * The player's name and colour in the online mod. The colour is seen at once
- * (the mod reads openpete_menu_player_colour while the page is open) and
- * leaving the page saves what changed to the mod's [[config]] rows. */
-static const char* const CU_LABEL[CU_COUNT] = { "NAME", "HUE", "SATURATION", "BRIGHTNESS", "ORIGINAL COLOUR", "BACK" };
-static const char* const CU_HINT[CU_COUNT] = {
-    "The name other players see over your Spyro.",
-    "Turn the purple of your Spyro into another colour. Belly, horns and wings keep theirs.",
-    "How strong the colour is. At 0 your Spyro is grey.",
-    "How light or dark the colour is.",
-    "Give your Spyro his purple back.",
-    "Return to the settings.",
+/* --- CUSTOMIZE and one color's page -----------------------------------------
+ * The player's name and colours in the online mod. A colour is seen at once
+ * (the mod reads openpete_menu_part_colour while these pages are open) and
+ * leaving a page saves what changed to the mod's [[config]] rows. */
+
+/* The color rows, in this order. */
+static const struct {
+    int part;
+    const char *label, *key, *hint;
+    float base[3];      /* the part's own colour, for the bars and the swatches */
+} CC_ROW[OPENPETE_PCOL_MENU_PARTS] = {
+    { OPENPETE_PCOL_NAME,  "NAME COLOR",     "player.name_colour", "The name over your Spyro.",                { 1.00f, 1.00f, 1.00f } },
+    { OPENPETE_PCOL_BODY,  "BODY COLOR",     NULL,                 "The purple of your Spyro.",                { 0.60f, 0.44f, 0.86f } },
+    { OPENPETE_PCOL_BELLY, "BELLY COLOR",    "player.belly",       "His chest, belly and under his tail.",     { 0.92f, 0.70f, 0.44f } },
+    { OPENPETE_PCOL_WINGS, "WINGS COLOR",    "player.wings",       "His wings.",                               { 0.72f, 0.36f, 0.22f } },
+    { OPENPETE_PCOL_HORNS, "HORNS COLOR",    "player.horns",       "His two horns.",                           { 0.62f, 0.43f, 0.24f } },
+    { OPENPETE_PCOL_CREST, "CREST COLOR",    "player.crest",       "The spikes on his head and neck.",         { 0.93f, 0.67f, 0.16f } },
+    { OPENPETE_PCOL_TAIL,  "TAIL TIP COLOR", "player.tail",        "The tip of his tail.",                     { 0.93f, 0.68f, 0.40f } },
+    { OPENPETE_PCOL_FLAME, "FLAME COLOR",    "player.flame",       "The fire he breathes.",                    { 1.00f, 0.55f, 0.12f } },
 };
-static const char* const CU_KEY[4] = { "session.name", "player.hue", "player.saturation", "player.brightness" };
-static const struct { int lo, hi, normal; } CU_RANGE[3] = {
-    { 0, 360 - OPENPETE_PCOL_HUE_STEP, 0 }, { 0, OPENPETE_PCOL_SAT_MAX, 100 },
-    { OPENPETE_PCOL_VAL_MIN, OPENPETE_PCOL_VAL_MAX, 100 },
+
+/* One colour's page. */
+enum { CP_HUE, CP_SAT, CP_VAL, CP_RESET, CP_BACK, CP_COUNT };
+static const char* const CP_LABEL[CP_COUNT] = { "HUE", "SATURATION", "BRIGHTNESS", "ORIGINAL COLOR", "BACK" };
+static const char* const CP_HINT[CP_COUNT] = {
+    NULL,
+    "How strong the color is. At 0 it is grey.",
+    "How light or dark the color is.",
+    "Go back to the original color.",
+    "Return to Customize.",
 };
-static int  s_cu_colour[3] = { 0, 100, 100 };
-static int  s_cu_saved[3];
+static const char* const CU_BODY_KEY[3] = { "player.hue", "player.saturation", "player.brightness" };
+typedef struct { int lo, hi, normal; } cu_range_t;
+static int  s_cu_colour[OPENPETE_PCOL_MENU_PARTS][3];   /* by part */
+static int  s_cu_saved[OPENPETE_PCOL_MENU_PARTS][3];
 static char s_cu_saved_name[ROOM_TEXT_CAP];
+static int  s_cu_row;                     /* the CC_ROW whose page is open */
 static int  s_cu_drag = -1;               /* the slider the mouse holds */
+static uint64_t s_cu_saved_at;            /* when a page last saved, 0 never */
+#define CU_SETTLE_MS 3000u                /* the loader applies a saved row a moment later: until then the page's own values hold */
 #define CU_BAR_X0 0.340f
 #define CU_BAR_X1 0.455f
 
-static int cu_slider(int row) { return row >= CU_HUE && row <= CU_VAL ? row - CU_HUE : -1; }
+/** @brief Report whether the page is Customize or the one of a color. */
+static int cu_page(void) { return s_page == MENU_PAGE_CUSTOMIZE || s_page == MENU_PAGE_COLOUR; }
+
+/** @brief Report whether a row of Customize opens a color. */
+static int cu_colour_row(int row) { return row >= CU_COLOUR0 && row < CU_RESET; }
+
+static int cu_slider(int row) { return s_page == MENU_PAGE_COLOUR && row >= CP_HUE && row <= CP_VAL ? row - CP_HUE : -1; }
+
+/** @brief The range of a slider. A part's colour turns its own; the name's is a plain colour, white at first. */
+static cu_range_t cu_range(int part, int k) {
+    static const cu_range_t PART[3] = {
+        { 0, 360 - OPENPETE_PCOL_HUE_STEP, 0 }, { 0, OPENPETE_PCOL_SAT_MAX, 100 },
+        { OPENPETE_PCOL_VAL_MIN, OPENPETE_PCOL_VAL_MAX, 100 },
+    };
+    static const cu_range_t NAME[3] = { { 0, 360 - OPENPETE_PCOL_HUE_STEP, 0 }, { 0, 100, 0 }, { OPENPETE_PCOL_VAL_MIN, 100, 100 } };
+    return part == OPENPETE_PCOL_NAME ? NAME[k] : PART[k];
+}
+
+/** @brief Store a slider's value within its range. A hue chosen for a white name also gives it colour. */
+static void cu_set(int part, int k, int v) {
+    const cu_range_t r = cu_range(part, k);
+    s_cu_colour[part][k] = openpete_pcol_clamp(v, r.lo, r.hi);
+    if (part == OPENPETE_PCOL_NAME && k == 0 && s_cu_colour[part][1] == 0) s_cu_colour[part][1] = 100;
+}
+
+static void cu_reset(int part) {
+    for (int k = 0; k < 3; k++) s_cu_colour[part][k] = cu_range(part, k).normal;
+}
 
 static void cu_load(void) {
     const int mi = room_mod_index();
     const int rows = mi < 0 ? 0 : openpete_mods_cfg_row_count(mi);
     s_cu_drag = -1;
+    if (s_cu_saved_at && SDL_GetTicks() - s_cu_saved_at < CU_SETTLE_MS) return;
+    for (int i = 0; i < OPENPETE_PCOL_MENU_PARTS; i++) cu_reset(i);
     for (int r = 0; r < rows; r++) {
         openpete_mods_cfg_row_t row;
         if (!openpete_mods_cfg_row(mi, r, &row) || !row.key) continue;
-        if (strcmp(row.key, CU_KEY[0]) == 0)
+        if (strcmp(row.key, "session.name") == 0)
             snprintf(s_cu_name, sizeof s_cu_name, "%.*s", CU_NAME_MAX, row.sval ? row.sval : "");
         for (int k = 0; k < 3; k++)
-            if (strcmp(row.key, CU_KEY[k + 1]) == 0)
-                s_cu_colour[k] = openpete_pcol_clamp((int)row.ival, CU_RANGE[k].lo, CU_RANGE[k].hi);
+            if (strcmp(row.key, CU_BODY_KEY[k]) == 0) cu_set(OPENPETE_PCOL_BODY, k, (int)row.ival);
+        for (int i = 0; i < OPENPETE_PCOL_MENU_PARTS; i++) {
+            int c[3];
+            if (CC_ROW[i].key && strcmp(row.key, CC_ROW[i].key) == 0 && row.sval &&
+                sscanf(row.sval, "%d,%d,%d", &c[0], &c[1], &c[2]) == 3)
+                for (int k = 2; k >= 0; k--) s_cu_colour[CC_ROW[i].part][k] = openpete_pcol_clamp(c[k], cu_range(CC_ROW[i].part, k).lo, cu_range(CC_ROW[i].part, k).hi);
+        }
     }
     memcpy(s_cu_saved, s_cu_colour, sizeof s_cu_saved);
     memcpy(s_cu_saved_name, s_cu_name, sizeof s_cu_saved_name);
@@ -854,91 +906,149 @@ static void cu_load(void) {
 
 /** @brief Write the rows that changed into the mod's config. */
 static void cu_save(void) {
-    openpete_mods_cfg_edit_t e[4];
+    openpete_mods_cfg_edit_t e[1 + 3 + OPENPETE_PCOL_MENU_PARTS];
+    char text[OPENPETE_PCOL_MENU_PARTS][16];
     int n = 0;
     memset(e, 0, sizeof e);
     if (!s_cu_name[0]) snprintf(s_cu_name, sizeof s_cu_name, "SPYRO");
-    if (strcmp(s_cu_name, s_cu_saved_name) != 0) { e[n].key = CU_KEY[0]; e[n].type = 's'; e[n++].sval = s_cu_name; }
-    for (int k = 0; k < 3; k++)
-        if (s_cu_colour[k] != s_cu_saved[k]) { e[n].key = CU_KEY[k + 1]; e[n].type = 'i'; e[n++].ival = s_cu_colour[k]; }
+    if (strcmp(s_cu_name, s_cu_saved_name) != 0) { e[n].key = "session.name"; e[n].type = 's'; e[n++].sval = s_cu_name; }
+    for (int i = 0; i < OPENPETE_PCOL_MENU_PARTS; i++) {
+        const int part = CC_ROW[i].part;
+        const int *now = s_cu_colour[part], *was = s_cu_saved[part];
+        if (CC_ROW[i].key && memcmp(now, was, sizeof s_cu_saved[part]) != 0) {
+            snprintf(text[i], sizeof text[i], "%d,%d,%d", now[0], now[1], now[2]);
+            e[n].key = CC_ROW[i].key; e[n].type = 's'; e[n++].sval = text[i];
+        }
+        for (int k = 0; k < 3 && !CC_ROW[i].key; k++)
+            if (now[k] != was[k]) { e[n].key = CU_BODY_KEY[k]; e[n].type = 'i'; e[n++].ival = now[k]; }
+    }
     if (!n) return;
     const int rc = openpete_mods_cfg_apply(room_mod_index(), n, e);   /* host-control: exempt: mod config */
-    OPL_INFO_F("menu", "customize: hue=%d saturation=%d brightness=%d -> %d",
-               s_cu_colour[0], s_cu_colour[1], s_cu_colour[2], rc);
-    if (rc != 0) openpete_osd_notify("host", "menu.customize", 0, "Couldn't save your Spyro");
+    OPL_INFO_F("menu", "customize: %d setting(s) -> %d", n, rc);
+    if (rc != 0) { openpete_osd_notify("host", "menu.customize", 0, "Couldn't save your Spyro"); return; }
+    memcpy(s_cu_saved, s_cu_colour, sizeof s_cu_saved);
+    memcpy(s_cu_saved_name, s_cu_name, sizeof s_cu_saved_name);
+    s_cu_saved_at = SDL_GetTicks();
 }
 
-int openpete_menu_player_colour(int out[3]) {
-    if (!s_open || s_page != MENU_PAGE_CUSTOMIZE) return 0;
-    memcpy(out, s_cu_colour, sizeof s_cu_colour);
+int openpete_menu_part_colour(int part, int out[3]) {
+    if (!s_open || !cu_page() || part < 0 || part >= OPENPETE_PCOL_MENU_PARTS) return 0;
+    memcpy(out, s_cu_colour[part], sizeof s_cu_colour[part]);
     return 1;
 }
 
-int openpete_menu_on_slider(void) {
-    return s_open && s_page == MENU_PAGE_CUSTOMIZE && s_edit_row < 0 && cu_slider(s_cursor) >= 0;
-}
+int openpete_menu_on_slider(void) { return s_open && s_edit_row < 0 && cu_slider(s_cursor) >= 0; }
 
 static void cu_adjust(int step) {
-    const int k = cu_slider(s_cursor);
+    const int k = cu_slider(s_cursor), part = CC_ROW[s_cu_row].part;
     if (k < 0) return;
-    s_cu_colour[k] += step * 5;
-    if (k == 0) s_cu_colour[0] = (s_cu_colour[0] + 360) % 360;
-    else s_cu_colour[k] = openpete_pcol_clamp(s_cu_colour[k], CU_RANGE[k].lo, CU_RANGE[k].hi);
+    const int v = s_cu_colour[part][k] + step * 5;
+    cu_set(part, k, k == 0 ? (v + 360) % 360 : v);
 }
 
 /** @brief Move a slider to a point of its bar.
  * @param k The slider.
  * @param x The pointer, in window heights. */
 static void cu_point(int k, float x) {
+    const int part = CC_ROW[s_cu_row].part;
+    const cu_range_t r = cu_range(part, k);
     float at = (x - CU_BAR_X0) / (CU_BAR_X1 - CU_BAR_X0);
     at = at < 0.0f ? 0.0f : at > 1.0f ? 1.0f : at;
-    s_cu_colour[k] = CU_RANGE[k].lo + 5 * (int)(at * (float)((CU_RANGE[k].hi - CU_RANGE[k].lo) / 5) + 0.5f);
+    cu_set(part, k, r.lo + 5 * (int)(at * (float)((r.hi - r.lo) / 5) + 0.5f));
 }
 
 static void cu_activate(void) {
-    if (s_cursor == CU_NAME) {
-        if (s_edit_row == CU_NAME) room_edit_end(1);
-        else room_edit_begin(CU_NAME);
-    } else if (s_cursor == CU_RESET) {
-        for (int k = 0; k < 3; k++) s_cu_colour[k] = CU_RANGE[k].normal;
-    } else if (s_cursor == CU_BACK) {
-        openpete_menu_open_page(MENU_PAGE_SETTINGS);
-        s_cursor = set_main_index(ROW_CUSTOMIZE);
+    if (s_page == MENU_PAGE_CUSTOMIZE) {
+        if (s_cursor == CU_NAME) {
+            if (s_edit_row == CU_NAME) room_edit_end(1);
+            else room_edit_begin(CU_NAME);
+        } else if (cu_colour_row(s_cursor)) {
+            s_cu_row = s_cursor - CU_COLOUR0;
+            openpete_menu_open_page(MENU_PAGE_COLOUR);
+        } else if (s_cursor == CU_RESET) {
+            for (int i = 0; i < OPENPETE_PCOL_MENU_PARTS; i++) cu_reset(i);
+        } else if (s_cursor == CU_BACK) {
+            openpete_menu_open_page(MENU_PAGE_SETTINGS);
+            s_cursor = set_main_index(ROW_CUSTOMIZE);
+        }
+    } else if (s_cursor == CP_RESET) {
+        cu_reset(CC_ROW[s_cu_row].part);
+    } else if (s_cursor == CP_BACK) {
+        openpete_menu_open_page(MENU_PAGE_CUSTOMIZE);
+        s_cursor = CU_COLOUR0 + s_cu_row;
     }
 }
 
+static int cu_rows(void) { return s_page == MENU_PAGE_CUSTOMIZE ? CU_COUNT : CP_COUNT; }
+
+/** @brief Report whether a row is written across the panel: every one without a value. */
+static int cu_centered(int row) {
+    return s_page == MENU_PAGE_CUSTOMIZE ? row >= CU_RESET : row >= CP_RESET;
+}
+
+static const char* cu_label(int row) {
+    if (row < 0 || row >= cu_rows()) return "";
+    if (s_page == MENU_PAGE_COLOUR) return CP_LABEL[row];
+    if (cu_colour_row(row)) return CC_ROW[row - CU_COLOUR0].label;
+    return row == CU_NAME ? "NAME" : row == CU_RESET ? "ORIGINAL COLORS" : "BACK";
+}
+
+static const char* cu_hint(int row) {
+    if (row < 0 || row >= cu_rows()) return "";
+    if (s_page == MENU_PAGE_COLOUR) return CP_HINT[row] ? CP_HINT[row] : CC_ROW[s_cu_row].hint;
+    if (cu_colour_row(row)) return CC_ROW[row - CU_COLOUR0].hint;
+    return row == CU_NAME ? "The name other players see over your Spyro."
+         : row == CU_RESET ? "Give your name, your Spyro and his flame their own colors back." : "Return to the settings.";
+}
+
 static const char* cu_value(int row, char* buf, int buflen) {
-    if (row == CU_NAME && s_edit_row == CU_NAME) snprintf(buf, (size_t)buflen, "%s-", s_edit_buf);
-    else if (row == CU_NAME) {
+    if (s_page == MENU_PAGE_CUSTOMIZE && row == CU_NAME) {
+        if (s_edit_row == CU_NAME) { snprintf(buf, (size_t)buflen, "%s-", s_edit_buf); return buf; }
         snprintf(buf, (size_t)buflen, "%s", s_cu_name[0] ? s_cu_name : "SPYRO");
         for (char* p = buf; *p; p++) if (*p >= 'a' && *p <= 'z') *p -= 32;
-    } else if (cu_slider(row) >= 0) snprintf(buf, (size_t)buflen, row == CU_HUE ? "%d" : "%d%%", s_cu_colour[cu_slider(row)]);
-    else return "";
+        return buf;
+    }
+    const int k = cu_slider(row);
+    if (k < 0) return "";
+    snprintf(buf, (size_t)buflen, k == 0 ? "%d" : "%d%%", s_cu_colour[CC_ROW[s_cu_row].part][k]);
     return buf;
 }
 
-/** @brief The body's purple at a brightness, in a colour of the page, as 0xRRGGBB. */
-static uint32_t cu_shade(const int c[3], float light) {
-    float rgb[3] = { 0.60f * light, 0.44f * light, 0.86f * light };
-    openpete_pcol_apply(openpete_pcol_pack(c[0], c[1], c[2]), rgb);
+/** @brief A part's own colour at a brightness, turned into a colour of its page, as 0xRRGGBB. */
+static uint32_t cu_shade(int row, const int c[3], float light) {
+    float rgb[3];
+    if (CC_ROW[row].part == OPENPETE_PCOL_NAME) {
+        const uint32_t plain = openpete_pcol_plain(c[0], c[1], c[2]);
+        for (int i = 0; i < 3; i++) rgb[i] = light * (float)((plain >> (16 - 8 * i)) & 0xFFu) / 255.0f;
+    } else {
+        const uint32_t p = openpete_pcol_pack(c[0], c[1], c[2]);
+        for (int i = 0; i < 3; i++) rgb[i] = CC_ROW[row].base[i] * light;
+        openpete_pcol_apply(p, p, rgb);
+    }
     return (uint32_t)(rgb[0] * 255.0f) << 16 | (uint32_t)(rgb[1] * 255.0f) << 8 | (uint32_t)(rgb[2] * 255.0f);
 }
 
 static void cu_text(openpete_menu_text_t* out) {
+    if (s_page == MENU_PAGE_CUSTOMIZE)
+        for (int i = 0; i < OPENPETE_PCOL_MENU_PARTS; i++) out->chip[CU_COLOUR0 + i] = 0xFF000000u | cu_shade(i, s_cu_colour[CC_ROW[i].part], 1.0f);
+    if (s_page != MENU_PAGE_COLOUR) return;
+    const int part = CC_ROW[s_cu_row].part;
+    const int* now = s_cu_colour[part];
     out->sliders = 3;
     out->bar_x0 = CU_BAR_X0; out->bar_x1 = CU_BAR_X1;
     for (int k = 0; k < 3; k++) {
-        const int lo = CU_RANGE[k].lo, hi = CU_RANGE[k].hi;
-        out->slider[k].row = CU_HUE + k;
-        out->slider[k].at = (float)(s_cu_colour[k] - lo) / (float)(hi - lo);
+        const cu_range_t r = cu_range(part, k);
+        out->slider[k].row = CP_HUE + k;
+        out->slider[k].at = (float)(now[k] - r.lo) / (float)(r.hi - r.lo);
         for (int i = 0; i < OPENPETE_MENU_RAMP; i++) {
-            int c[3] = { s_cu_colour[0], s_cu_colour[1], s_cu_colour[2] };
-            c[k] = lo + (hi - lo) * i / (OPENPETE_MENU_RAMP - 1);
-            out->slider[k].ramp[i] = cu_shade(c, 1.0f);
+            int c[3] = { now[0], now[1], now[2] };
+            c[k] = r.lo + (r.hi - r.lo) * i / (OPENPETE_MENU_RAMP - 1);
+            if (part == OPENPETE_PCOL_NAME && k == 0 && c[1] == 0) c[1] = 100;   /* as cu_set does */
+            out->slider[k].ramp[i] = cu_shade(s_cu_row, c, 1.0f);
         }
     }
-    for (int i = 0; i < 4; i++) out->swatch[i] = cu_shade(s_cu_colour, 0.46f + 0.18f * (float)i);
-    out->swatch_y0 = out->row_y[CU_RESET] + out->row_h * 1.0f;
+    for (int i = 0; i < 4; i++) out->swatch[i] = cu_shade(s_cu_row, now, 0.46f + 0.18f * (float)i);
+    out->swatch_y0 = out->row_y[CP_RESET] + out->row_h * 1.0f;
     out->swatch_y1 = out->swatch_y0 + out->row_h * 1.6f;
     out->hint_y0 = out->swatch_y1 + out->row_h * 0.4f;
 }
@@ -1163,7 +1273,8 @@ static void ad_activate(void) {
 static int page_rows(void) {
     switch (s_page) {
     case MENU_PAGE_ROOM:     return RR_COUNT;
-    case MENU_PAGE_CUSTOMIZE: return CU_COUNT;
+    case MENU_PAGE_CUSTOMIZE:
+    case MENU_PAGE_COLOUR:   return cu_rows();
     case MENU_PAGE_CONTROLS: return CT_COUNT;
     case MENU_PAGE_ADVANCED: return ad_back_row() + 1;
     default: { int n; (void)set_table(&n); return n; }
@@ -1173,7 +1284,8 @@ static int page_rows(void) {
 static int page_back_row(void) {
     switch (s_page) {
     case MENU_PAGE_ROOM:     return RR_BACK;
-    case MENU_PAGE_CUSTOMIZE: return CU_BACK;
+    case MENU_PAGE_CUSTOMIZE:
+    case MENU_PAGE_COLOUR:   return cu_rows() - 1;
     case MENU_PAGE_CONTROLS: return CT_BACK;
     case MENU_PAGE_ADVANCED: return ad_back_row();
     default: { int n; (void)set_table(&n); return n - 1; }   /* EXIT or BACK, the last row */
@@ -1194,7 +1306,7 @@ static void log_page_state(const char* what) {
  * @return Non-zero for DISPLAY, ADVANCED and EXIT. */
 static int row_action_only(int row) {
     if (s_page == MENU_PAGE_ROOM) return room_action_only(row);
-    if (s_page == MENU_PAGE_CUSTOMIZE) return cu_slider(row) < 0;
+    if (cu_page()) return cu_slider(row) < 0;
     if (s_page == MENU_PAGE_CONTROLS) return 1;
     if (s_page == MENU_PAGE_ADVANCED) return row == ad_back_row();
     row = set_row(row);
@@ -1303,7 +1415,7 @@ void openpete_menu_mouse_poll(void) {
         }
     }
 
-    if (s_page == MENU_PAGE_CUSTOMIZE) {
+    if (s_page == MENU_PAGE_COLOUR) {
         const int k = hit >= 0 ? cu_slider(hit) : -1;
         if (left > 0 && k >= 0 && !in_close) {
             if (hit != s_cursor) openpete_menu_set_cursor(hit);
@@ -1326,7 +1438,7 @@ void openpete_menu_mouse_poll(void) {
         }
         if (hit != s_cursor) openpete_menu_set_cursor(hit);
         if (openpete_menu_row_centered(hit) || page_text_row(hit) ||
-            s_page == MENU_PAGE_CONTROLS) {
+            s_page == MENU_PAGE_CONTROLS || s_page == MENU_PAGE_CUSTOMIZE) {
             openpete_host_mouse_probe_log("menu", "click row=%d -> activate", hit);
             openpete_menu_activate();
         } else {
@@ -1379,7 +1491,7 @@ int openpete_menu_toggle(void) {
             if (!s_room_draft) room_load();
             s_room_draft = 0;
         }
-        if (s_page == MENU_PAGE_CUSTOMIZE) cu_load();
+        if (cu_page()) cu_load();
         menu_mouse_snap();   /* a press before this open is not a click */
         log_state("opened");
     } else {
@@ -1388,7 +1500,7 @@ int openpete_menu_toggle(void) {
         openpete_host_input_withhold();
         for (int b = KM_MOUSE_LEFT; b <= KM_MOUSE_X2; b++) openpete_keymap_consume_input(KM_SRC_MOUSEBTN, b);
         room_edit_end(0);
-        if (s_page == MENU_PAGE_CUSTOMIZE) cu_save();
+        if (cu_page()) cu_save();
         s_room_draft = 0;
         if (s_ct_pending >= 0) { openpete_rebind_request_cancel("menu"); s_ct_pending = -1; }   /* host-control: exempt: key bindings */
         if (s_page != MENU_PAGE_SETTINGS) { s_page = MENU_PAGE_SETTINGS; s_cursor = 0; }
@@ -1469,7 +1581,7 @@ void openpete_menu_get_layout(openpete_menu_layout_t* out) {
     out->close_x     = out->panel_x1 - close_pad - close_cap;
     out->close_y     = out->panel_y0 + close_pad;
     const int subpage = s_page == MENU_PAGE_CONTROLS || s_page == MENU_PAGE_ADVANCED ||
-                        s_page == MENU_PAGE_VISUAL || s_page == MENU_PAGE_PREFS || s_page == MENU_PAGE_CUSTOMIZE;
+                        s_page == MENU_PAGE_VISUAL || s_page == MENU_PAGE_PREFS || cu_page();
     out->header_back_row = subpage ? quit : -1;
     out->header_back_w = close_cap * OPENPETE_MENU_BACK_ASPECT;
     out->header_back_x = out->close_x - out->header_back_w - 0.014f;
@@ -1484,6 +1596,7 @@ const char* openpete_menu_title(void) {
     case MENU_PAGE_VISUAL:   return "DISPLAY";
     case MENU_PAGE_PREFS:    return "PREFS";
     case MENU_PAGE_CUSTOMIZE: return "CUSTOMIZE";
+    case MENU_PAGE_COLOUR:   return CC_ROW[s_cu_row].label;
     default:                 return "SETTINGS";
     }
 }
@@ -1504,7 +1617,7 @@ void openpete_menu_open_page(int page) {
     if (s_open) openpete_menu_toggle();
     s_room_draft = draft;
     s_page = (page == MENU_PAGE_ROOM || page == MENU_PAGE_CONTROLS || page == MENU_PAGE_ADVANCED ||
-              page == MENU_PAGE_VISUAL || page == MENU_PAGE_PREFS || page == MENU_PAGE_CUSTOMIZE)
+              page == MENU_PAGE_VISUAL || page == MENU_PAGE_PREFS || page == MENU_PAGE_CUSTOMIZE || page == MENU_PAGE_COLOUR)
                  ? page : MENU_PAGE_SETTINGS;
     s_cursor = 0;
     if (s_page == MENU_PAGE_ADVANCED) ad_load();
@@ -1516,7 +1629,7 @@ const char* openpete_menu_row_label(int row) {
         if (!s_room_found && row == RR_MODE) return "NOT INSTALLED";
         return (row >= 0 && row < RR_COUNT) ? RR_LABEL[row] : "";
     }
-    if (s_page == MENU_PAGE_CUSTOMIZE) return (row >= 0 && row < CU_COUNT) ? CU_LABEL[row] : "";
+    if (cu_page()) return cu_label(row);
     if (s_page == MENU_PAGE_CONTROLS) {
         if (row == CT_RESET) return "RESET ALL";
         if (row == CT_BACK) return "BACK";
@@ -1533,7 +1646,7 @@ const char* openpete_menu_row_hint(int row) {
     if (s_close_sel && row < 0) return "Close the menu.";
     if (s_page == MENU_PAGE_CONTROLS) return "";
     if (s_edit_row >= 0) return "Type the new text and press Enter to keep it, or Escape to cancel.";
-    if (s_page == MENU_PAGE_CUSTOMIZE) return (row >= 0 && row < CU_COUNT) ? CU_HINT[row] : "";
+    if (cu_page()) return cu_hint(row);
     if (s_page == MENU_PAGE_ROOM) {
         return (row >= 0 && row < RR_COUNT) ? RR_HINT[row] : "";
     }
@@ -1607,13 +1720,13 @@ void openpete_menu_text(openpete_menu_text_t* out) {
             snprintf(out->value[i], sizeof out->value[i], "%s", value);
         else menu_mixed_case(value, out->value[i], sizeof out->value[i]);
     }
-    if (s_page == MENU_PAGE_CUSTOMIZE) cu_text(out);
+    if (cu_page()) cu_text(out);
     snprintf(out->hint, sizeof out->hint, "%s", openpete_menu_row_hint(openpete_menu_cursor()));
 }
 
 int openpete_menu_row_centered(int row) {
     if (s_page == MENU_PAGE_ROOM) return row == RR_CHEATS || row == RR_APPLY || row == RR_BACK;
-    if (s_page == MENU_PAGE_CUSTOMIZE) return row == CU_RESET || row == CU_BACK;
+    if (cu_page()) return cu_centered(row);
     if (s_page == MENU_PAGE_CONTROLS) return row == CT_RESET || row == CT_BACK;
     if (s_page == MENU_PAGE_ADVANCED) return row == ad_back_row();
     row = set_row(row);
@@ -1623,7 +1736,7 @@ int openpete_menu_row_centered(int row) {
 
 const char* openpete_menu_row_value(int row, char* buf, int buflen) {
     if (s_page == MENU_PAGE_ROOM) return (row >= 0 && row < RR_COUNT) ? room_value(row, buf, buflen) : "";
-    if (s_page == MENU_PAGE_CUSTOMIZE) return cu_value(row, buf, buflen);
+    if (cu_page()) return cu_value(row, buf, buflen);
     if (s_page == MENU_PAGE_CONTROLS) return (row >= 0 && row < CT_COUNT) ? ct_value(row, buf, buflen) : "";
     if (s_page == MENU_PAGE_ADVANCED) return (row >= 0 && row < AD_COUNT) ? ad_value(row) : "";
     row = set_row(row);
@@ -1671,7 +1784,7 @@ void openpete_menu_adjust(int dx) {
         return;
     }
     if (s_page == MENU_PAGE_ROOM) { if (s_edit_row < 0) room_adjust(step); return; }
-    if (s_page == MENU_PAGE_CUSTOMIZE) { if (s_edit_row < 0) cu_adjust(step); return; }
+    if (cu_page()) { if (s_edit_row < 0) cu_adjust(step); return; }
     if (s_page == MENU_PAGE_CONTROLS) return;
     if (s_page == MENU_PAGE_ADVANCED) { ad_adjust(step); log_state("set"); return; }
     const int cur = set_row(s_cursor);
@@ -1738,7 +1851,7 @@ void openpete_menu_activate(void) {
     if (!s_open) return;
     if (s_close_sel) { openpete_menu_toggle(); return; }
     if (s_page == MENU_PAGE_ROOM) { room_activate(); log_state("activate"); return; }
-    if (s_page == MENU_PAGE_CUSTOMIZE) { cu_activate(); log_state("activate"); return; }
+    if (cu_page()) { cu_activate(); log_state("activate"); return; }
     if (s_page == MENU_PAGE_CONTROLS) { log_state("activate"); ct_activate(); return; }
     if (s_page == MENU_PAGE_ADVANCED) { log_state("activate"); ad_activate(); return; }
     if (!openpete_menu_row_centered(s_cursor)) return;   /* value rows: no-op */

@@ -30,7 +30,7 @@
 #include "openpete_fiber.h"          /* openpete_frame, openpete_speculative */
 #include "openpete.h"                /* openpete_runahead_get */
 #include "openpete_profile.h"
-#include "openpete_mods.h"           /* openpete_mods_player_draw_far, openpete_mods_player_colour */
+#include "openpete_mods.h"           /* openpete_mods_player_draw_far, openpete_mods_player_look */
 #include "openpete_player_colour.h"
 #include "game_layout.h"
 #include "renderer/orchestrator.h"
@@ -187,17 +187,29 @@ void player_native_set_anim_pair(const uint8_t* prev_seg, const uint8_t* curr_se
 }
 void player_native_set_player_slot(int k) { s_player_slot = k < 0 ? 0 : k; }
 
-static uint32_t s_colour;             /* the player's own colour, 0 = the model's */
-void player_native_set_colour(uint32_t packed) { s_colour = packed; }
+static openpete_player_look_t s_look;   /* the player's own colours */
+static int s_look_on;                   /* any of them is not the model's */
+void player_native_set_look(const openpete_player_look_t* look) {
+    s_look = *look;
+    s_look_on = openpete_pcol_any(look);
+}
 
-/** @brief One model colour in the player's own colour. The few dozen a model uses are kept, per colour. */
-static uint32_t player_own_colour(uint32_t rgb) {
-    static struct { uint32_t colour, in, out; } memo[256];
-    if (!s_colour) return rgb;
-    const unsigned at = (rgb ^ rgb >> 8 ^ rgb >> 15 ^ s_colour ^ s_colour >> 16) & 0xFFu;
-    if (memo[at].colour != s_colour || memo[at].in != rgb) {
-        memo[at].colour = s_colour; memo[at].in = rgb;
-        memo[at].out = openpete_pcol_rgb8(s_colour, rgb);
+/** @brief The colour of what a palette holds besides the body. No palette of the model in play serves two parts. */
+static uint32_t player_other_colour(int clut_x, int clut_y) {
+    return s_look_on ? openpete_pcol_other(&s_look, PL.palette_part, PL.palette_part_n, clut_x, clut_y, 0) : 0u;
+}
+
+/** @brief One model colour in the player's own colours. The few dozen a model uses are kept, per colour.
+ * @param rgb The model colour.
+ * @param other The colour for hues that are not the body's. */
+static uint32_t player_own_colour(uint32_t rgb, uint32_t other) {
+    static struct { uint32_t body, other, in, out; } memo[256];
+    const uint32_t body = s_look.part[OPENPETE_PCOL_BODY];
+    if (!(body | other)) return rgb;
+    const unsigned at = (rgb ^ rgb >> 8 ^ rgb >> 15 ^ body ^ body >> 16 ^ other >> 3 ^ other >> 17) & 0xFFu;
+    if (memo[at].body != body || memo[at].other != other || memo[at].in != rgb) {
+        memo[at].body = body; memo[at].other = other; memo[at].in = rgb;
+        memo[at].out = openpete_pcol_rgb8(body, other, rgb);
     }
     return memo[at].out;
 }
@@ -350,9 +362,10 @@ static int player_tint_disabled(void) {
  * @param cpu Reads the colour block.
  * @param F The part's streams and tint.
  * @param off The entry's byte offset in the block.
+ * @param other The player's own colour for the face's part besides the body.
  * @return The packed 0x00BBGGRR colour. */
-static uint32_t player_face_colour(CPUState* cpu, const player_faces_t* F, uint32_t off) {
-    uint32_t c = player_own_colour(cpu->read_word(F->colours + off) & 0xFFFFFFu);
+static uint32_t player_face_colour(CPUState* cpu, const player_faces_t* F, uint32_t off, uint32_t other) {
+    uint32_t c = player_own_colour(cpu->read_word(F->colours + off) & 0xFFFFFFu, other);
     return ((F->tint >> 24) && !player_tint_disabled()) ? player_tint_cue(c, F->tint) : c;
 }
 
@@ -752,10 +765,11 @@ int player_build_walk(CPUState* cpu) {
         s_eng_faces += nf;
         for (int fi = 0; fi < nf; fi++) {
             const moby_wface_t* f = &s_face[fi];
-            uint32_t c0 = player_face_colour(cpu, &F, f->c0);
-            uint32_t c1 = player_face_colour(cpu, &F, f->c1);
-            uint32_t c2 = player_face_colour(cpu, &F, f->c2);
-            uint32_t c3 = player_face_colour(cpu, &F, f->c3);
+            const uint32_t other = player_other_colour(f->clx, f->cly);
+            uint32_t c0 = player_face_colour(cpu, &F, f->c0, other);
+            uint32_t c1 = player_face_colour(cpu, &F, f->c1, other);
+            uint32_t c2 = player_face_colour(cpu, &F, f->c2, other);
+            uint32_t c3 = player_face_colour(cpu, &F, f->c3, other);
             int blend = f->blendbit ? moby_abr_blend(f->abr) : 0;
             double n1 = player_nclip(f->i0, f->i1, f->i2);
             double n2 = (f->i3 < s_sproj_n) ? player_nclip(f->i3, f->i1, f->i2) : -1.0;
@@ -982,10 +996,11 @@ static void player_feed_walk_ex(CPUState* cpu, int reproject) OP_REQUIRES(sim) {
           if (s_ut) w->textured = 0; }
         st.textured = w->textured; st.tpage_x = w->tpage_x; st.tpage_y = w->tpage_y;
         st.clut_x = w->clut_x; st.clut_y = w->clut_y; st.bpp = w->bpp; st.blend = w->blend;
-        if (s_colour && w->textured && w->bpp == 4) {
+        if (s_look_on && w->textured && w->bpp == 4) {
             if (own_from[0] != w->clut_x || own_from[1] != w->clut_y) {
                 own_from[0] = own_to[0] = w->clut_x; own_from[1] = own_to[1] = w->clut_y;
-                (void)openpete_native_player_clut(s_colour, &own_to[0], &own_to[1]);
+                (void)openpete_native_player_clut(s_look.part[OPENPETE_PCOL_BODY], player_other_colour(w->clut_x, w->clut_y),
+                                                  &own_to[0], &own_to[1]);
             }
             st.clut_x = own_to[0]; st.clut_y = own_to[1];
         }
@@ -1341,7 +1356,7 @@ static int on_player_draw(CPUState* cpu, uint32_t addr) {
     if (drawn) slot = player_records_model_append(cpu, startp, endp);
     player_native_set_player_slot(slot);
     player_native_set_flat_key(openpete_frame << 1);
-    player_native_set_colour(openpete_mods_player_colour);
+    player_native_set_look(&openpete_mods_player_look);
 
     int is_player = player_game.call_is_player ? player_game.call_is_player(cpu) : 1;
     /* The avatar's ordering-table slot and table, for the 2D layer's
@@ -1651,7 +1666,7 @@ int player_records_model_append(CPUState* cpu, uint32_t rp_start, uint32_t rp_en
     if (sxy) memcpy(r->sxy, sxy, PL.sxy_len);
     r->rp_start = rp_start; r->rp_end = rp_end;
     r->drawn = 1; r->pair = -1; r->pair2 = -1;
-    r->colour = openpete_mods_player_colour;
+    r->look = openpete_mods_player_look;
     r->is_player = (uint8_t)(player_game.call_is_player ? (player_game.call_is_player(cpu) ? 1 : 0) : 1);
     return L->n++;
 }
@@ -1670,6 +1685,7 @@ static int pairing_model_push(rec_list_t* L, const uint8_t* state) {
     memcpy(r->spyro, state, PL.rec_len);
     memcpy(r->src,   state, PL.rec_len);
     r->drawn = 0; r->pair = -1; r->pair2 = -1; r->is_player = 1;
+    r->look = openpete_mods_player_look;   /* the flame that renders under it */
     return L->n++;
 }
 
@@ -1749,7 +1765,7 @@ static int lists_differ(const rec_list_t* a, const rec_list_t* b) {
     if (a->n != b->n) return 1;
     for (int k = 0; k < a->n; k++) {
         const player_model_rec_t *x = &a->r[k], *y = &b->r[k];
-        if (x->drawn != y->drawn || x->colour != y->colour) return 1;
+        if (x->drawn != y->drawn || memcmp(&x->look, &y->look, sizeof x->look) != 0) return 1;
         if (memcmp(x->spyro, y->spyro, PL.rec_len) != 0) return 1;
         if (x->drawn && (memcmp(x->seg, y->seg, PL.part_block_len) != 0 ||
                          memcmp(x->sxy, y->sxy, PL.sxy_len) != 0)) return 1;

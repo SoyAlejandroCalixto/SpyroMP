@@ -17,13 +17,13 @@ mods/spyro-mp/build.sh <build>/sdk <game dir>/mods
 
 `<build>/sdk` is the SDK the engine build stages beside `SpyroMP2.exe`; the
 script writes the DLL and `mod.toml` into `<game dir>/mods/spyro-mp/`. Add
-`spyro-mp` to `mods/enabled.txt`. The mod needs mod API 19: the memory card
+`spyro-mp` to `mods/enabled.txt`. The mod needs mod API 20: the memory card
 entries (`card_image_copy`, `card_bind`), the menu pages (`menu_open`), the
 pad filter (`pad_filter`, `pad_unfiltered`) and `moby_cull_append`, which
 lets the remote Sparx join the frame's moby list.
-The Customize page needs `player_colour`, `player_colour_class` and `menu_colour`.
+The color pages need `player_part_colour`, `player_colour_class` and `menu_part_colour`.
 Use the matching engine build for room controls and text input. All players
-in a room need protocol v12.
+in a room need protocol v13.
 
 ## Title screen
 
@@ -44,12 +44,16 @@ for the room.
 
 ## Customize
 
-**Settings > Customize** holds the player name and the colour of your Spyro:
-hue, saturation and brightness. Only the purple changes; belly, horns and wings
-keep their colours. The Spyro of the title screen previews it. Everyone in the room sees it, also while you move a slider.
-The colour is saved on leaving the page and never restarts the session. A new
-name does, like the settings of Room Setup. `SPYRO_MP_COLOUR=hue,saturation,brightness`
-sets the colour for one run.
+**Settings > Customize** holds the player name and a page of hue,
+saturation and brightness for each of these: name, body, belly, wings, horns,
+crest, tail tip and flame. The Spyro of the title screen previews his parts. Everyone in the room sees them, also while you move a slider.
+Colours are saved on leaving a page and never restart the session. A new name
+does, like the settings of Room Setup. The name has a plain colour, white at
+first; the others turn the original one. Eyes and mouth keep theirs, and so do
+the fireballs of the superflame, which are objects and not the breath.
+`SPYRO_MP_COLOUR` sets them for one run: `hue,saturation,brightness` for body,
+belly, wings, horns, crest, tail, flame and name, in that order, with `/`
+between them.
 
 ## In a room
 

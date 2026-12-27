@@ -21,6 +21,7 @@
 #include <stdio.h> /* FILE - savestate mods-section hooks */
 
 #include "openpete.h" /* openpete_options_t */
+#include "openpete_player_colour.h"
 #include "openpete_thread_roles.h"   /* OP_REQUIRES */
 
 #ifdef __cplusplus
@@ -772,13 +773,12 @@ extern int openpete_mods_moby_cull_append;
  * for its distance. Sim thread. */
 extern int openpete_mods_player_draw_far;
 
-/* Set by a mod (openpete_mod_api::player_colour) around a player draw: the
- * packed colour (openpete_player_colour.h) the model is drawn in, 0 for its
- * own. Sim thread. */
-extern uint32_t openpete_mods_player_colour;
+/* Set by a mod (openpete_mod_api::player_part_colour) around a player draw: the
+ * colours the model and its flame are drawn in. Sim thread. */
+extern openpete_player_look_t openpete_mods_player_look;
 
 /* Set by a mod (openpete_mod_api::player_colour_class): the moby class drawn
- * in that colour too, -1 for none. Sim thread. */
+ * in those colours too, -1 for none. Sim thread. */
 extern int openpete_mods_player_colour_class;
 
 /* ── Config schema ([[config]] rows in mod.toml) ─────────────────────

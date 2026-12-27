@@ -373,9 +373,20 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - When a copy of a lift or door can be blocked by the local player, keep the wanted position until
   the copy reaches it. A single order that is refused leaves both clients on different floors.
 
+- An override can run inside itself, because an engine hook may dispatch the same address again. Guard it and count
+  the draws per frame. An opaque copy hides behind the first, so check something additive, such as the flame, on the partner's screen.
+- The mod loader applies a saved setting a moment later. A page that saves and is reopened at once must keep its own
+  values, or it shows the old one. Test going back to the list right after each change.
+
 - The engine can read what a mod sets for a draw before the mod's override of that draw runs.
   Set it before calling the draw, not inside the override. Compare how each player sees
   themselves as well as the partner, since only one of the two may fail.
+
+- To show another player's object, check whether its model is animated or fixed. Each kind has its own draw pass, and a
+  second call to the fixed one hides the level's own gems and orbs. Add the copy to the level's array and keep it there until
+  the next update. A log of the received data does not prove it is drawn, so capture both windows of the test pair.
+- A parent byte holds the moby index only below 255, and 0xFF above. Test a rule about parents with one NPC on each side of
+  that limit, in two levels. A test with Elora alone passed while every NPC with a low index failed.
 
 ## Owner rules
 

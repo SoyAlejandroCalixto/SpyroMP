@@ -15,6 +15,7 @@
 
 #include <stdint.h>
 #include "openpete_thread_roles.h"
+#include "openpete_player_colour.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -1113,7 +1114,9 @@ typedef struct game_layout {
      * `flame_*` and `shadow_*` are the auxiliary player feeders whose state
      * the record store brackets alongside the model record, 0 where the game
      * has none. `pair_bound` is how far one record's position may move in a
-     * tick and still pair with the previous tick's, in world units. */
+     * tick and still pair with the previous tick's, in world units.
+     * `palette_part` lists the model's palettes that hold a part besides the
+     * body, for the player's own colours; NULL where nobody mapped them. */
     struct {
         uint32_t base;
         uint32_t rec_len;
@@ -1151,6 +1154,9 @@ typedef struct game_layout {
         uint32_t shadow_base, shadow_len;
 
         double   pair_bound;
+
+        const openpete_palette_part_t* palette_part;
+        int      palette_part_n;
     } player;
 
     /* The player's fire-breath ribbon. One handwritten GTE routine walks

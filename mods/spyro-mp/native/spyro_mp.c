@@ -37,6 +37,7 @@
 #include "spyro_mp_save.h"
 #include "spyro_mp_effects.h"
 #include <psx_runtime.h>
+#include <openpete_player_colour.h>
 
 #include <math.h>
 #include <stdio.h>
@@ -61,9 +62,10 @@
 #define SPYRO_MP_DRAW_FLAME  0x80048F04u  /* draws the flame breath */
 #define SPYRO_MP_FLAME_ADDR  0x8006AA1Cu  /* flame state; +0x30..+0xAF unused by DrawFlame */
 #define SPYRO_MP_MOBYS_PTR   0x80066F14u  /* the level's moby array */
+#define MOBYS_SPAWNED        0x800670BCu  /* where the spawned mobys start */
 #define SPYRO_MP_SPARX_PTR   0x80067028u  /* our Sparx moby (type 0x78) */
 #define SPYRO_MP_LIST_MOBYS  0x80043858u  /* moby pass: lists the visible mobys */
-#define SPYRO_MP_DRAW_MOBYS  0x80044504u  /* draws the listed mobys */
+#define SPYRO_MP_DRAW_MOBYS  0x80044504u  /* draws the listed mobys with an animated model */
 #define SPYRO_MP_READ_PAD    0x8001271Cu  /* fills g_Pad from the controller, first thing in the update */
 #define SPYRO_MP_ADD_GEM     0x80039678u  /* AddGem(gem moby) */
 #define SPYRO_MP_TERRAIN_ANIM 0x8002365Cu /* TerrainAnimFlags(id, and, or) */
@@ -107,12 +109,13 @@ typedef struct {
     uint8_t block[SPYRO_MP_BLOCK], shadow[SPYRO_MP_SHADOW], sparx[SPYRO_MP_SPARX], flame[SPYRO_MP_FLAME];
     uint8_t item[SPYRO_MP_SPARX];
     int has_sparx, has_item, item_index, slot, hidden;
-    uint8_t effect, colour[3];
+    uint8_t effect, colour[SPYRO_MP_COLOURS][3];
     char name[SPYRO_MP_NAME_LEN];
 } Ghost;
 
 static Ghost s_draw[SPYRO_MP_MAX_PLAYERS];
 static int s_draw_count, s_draw_tags;
+static uint32_t s_draw_level;   /* level the ghosts were collected in */
 static int s_inside;      /* our own nested DrawSpyro calls */
 static int s_fake_dx;
 
@@ -175,7 +178,7 @@ int spyro_mp_card_bind(const char* path, const uint8_t* image) {
  * the PS1 screen, and its camera depth. Written in tick context, drawn by
  * the present hook, which knows the window's aspect; both run on the sim
  * thread, so no lock is needed. */
-typedef struct { float u, v, depth; char name[SPYRO_MP_NAME_LEN]; } Tag;
+typedef struct { float u, v, depth; uint32_t rgb; char name[SPYRO_MP_NAME_LEN]; } Tag;
 static Tag s_tags[SPYRO_MP_MAX_PLAYERS];
 static int s_tag_count;
 static uint8_t s_local_effect;
@@ -203,12 +206,13 @@ static int project_spyro(CPUState* cpu, SpyroMpEffect* point) {
     return 1;
 }
 
-static void mark_tag(const SpyroMpEffect* point, const char* name) {
+static void mark_tag(const SpyroMpEffect* point, const char* name, const uint8_t colour[3]) {
     if (!name[0] || s_tag_count >= SPYRO_MP_MAX_PLAYERS) return;
     Tag* t = &s_tags[s_tag_count++];
     t->u = point->u;
     t->v = point->v;
     t->depth = point->depth;
+    t->rgb = openpete_pcol_plain(colour[0] * 5, colour[1], colour[2]);
     memcpy(t->name, name, SPYRO_MP_NAME_LEN);
 }
 
@@ -237,7 +241,7 @@ static void on_present(const openpete_present_ctx_t* ctx) {
         if (cap < 0.015f) cap = 0.015f;
         const float y = t->v - 0.09f * 2500.0f / t->depth;
         const float x = ctx->aspect * 0.5f + (t->u - 0.5f) * (4.0f / 3.0f) - 0.3f * cap * (float)strlen(t->name);
-        g_mp_api->draw_text(x, y, cap, 0xFFFFFFu, t->name);
+        g_mp_api->draw_text(x, y, cap, t->rgb, t->name);
     }
 }
 
@@ -284,6 +288,51 @@ static uint32_t draw_hunter_parts(uint32_t at, const uint8_t* hunter) {
     return at;
 }
 
+/* An orb, a rock and the like have a fixed model, which another pass draws
+ * (0x80046FD8). The native renderer keeps only the last list of that pass, so a
+ * second call would hide the level's own. These join the level's array instead,
+ * after its last moby. The renderer reads them again when it shows the frame, so
+ * they stay until the next update, which restores the array before anything runs. */
+#define MODEL_TABLE   0x80068C94u  /* model per type, negative = animated */
+#define ARRAY_LIMIT   0x80066FB4u
+static int fixed_model(const uint8_t* item) {
+    return (int32_t)psx_mod_read_word(MODEL_TABLE + 4u * ((uint32_t)rd32(item, 0x34) >> 16)) > 0;
+}
+
+static uint8_t s_tail[(SPYRO_MP_MAX_PLAYERS + 1) * SPYRO_MP_SPARX];
+static uint8_t s_tail_mark[0x0C];   /* position of the first one added */
+static uint32_t s_tail_at, s_tail_size;
+
+static void tail_restore(void) {
+    uint8_t now[sizeof s_tail_mark];
+    if (!s_tail_size) return;
+    /* A level loaded since then has its own data there. */
+    read_ram(s_tail_at + 0x0C, now, sizeof now);
+    if (!memcmp(now, s_tail_mark, sizeof now)) write_ram(s_tail_at, s_tail, s_tail_size);
+    s_tail_size = 0;
+}
+
+static void tail_append(void) {
+    static const uint8_t end[SPYRO_MP_SPARX] = { [0x48] = 0xFF };
+    tail_restore();
+    uint32_t n = 0, at = psx_mod_read_word(MOBYS_SPAWNED);
+    const uint32_t array = psx_mod_read_word(SPYRO_MP_MOBYS_PTR), limit = psx_mod_read_word(ARRAY_LIMIT);
+    for (int i = 0; i < s_draw_count; ++i) n += s_draw[i].has_item && fixed_model(s_draw[i].item);
+    if (!n || array < 0x80000000u || at < array || limit > 0x80200000u) return;
+    while (at < limit && psx_mod_read_byte(at + 0x48) != 0xFF) at += SPYRO_MP_SPARX;
+    if (at + (n + 1) * SPYRO_MP_SPARX > limit) return;
+    s_tail_at = at;
+    s_tail_size = (n + 1) * SPYRO_MP_SPARX;
+    read_ram(at, s_tail, s_tail_size);
+    for (int i = 0; i < s_draw_count; ++i) {
+        if (!s_draw[i].has_item || !fixed_model(s_draw[i].item)) continue;
+        write_ram(at, s_draw[i].item, SPYRO_MP_SPARX);
+        at += SPYRO_MP_SPARX;
+    }
+    write_ram(at, end, SPYRO_MP_SPARX);
+    read_ram(s_tail_at + 0x0C, s_tail_mark, sizeof s_tail_mark);
+}
+
 static void draw_sparx(CPUState* cpu) {
     if (!s_sparx_array) return;
     uint32_t at = s_sparx_array;
@@ -297,7 +346,7 @@ static void draw_sparx(CPUState* cpu) {
                 at = draw_hunter_parts(at, s_draw[i].sparx);
             }
         }
-        if (s_draw[i].has_item) {
+        if (s_draw[i].has_item && !fixed_model(s_draw[i].item)) {
             write_ram(at, s_draw[i].item, SPYRO_MP_SPARX);
             at += SPYRO_MP_SPARX;
             at = spyro_mp_world_shores_mate(at, s_draw[i].item, s_draw[i].slot, s_draw[i].item_index);
@@ -338,56 +387,89 @@ static uint32_t others_prims(void) {
     return s_prims + (half ? PRIM_HALF : 0u);
 }
 
-/* Our own body colour as the network carries it: hue / 5, saturation, brightness. */
-static uint8_t s_colour[3] = { 0, 100, 100 };
+/* Our own colours as the network carries them, by part: hue / 5, saturation, brightness. */
+static uint8_t s_colour[SPYRO_MP_COLOURS][3];
+_Static_assert(SPYRO_MP_COLOURS == OPENPETE_PCOL_MENU_PARTS, "a colour for every row of the menu");
 
-static void set_colour(const int c[3]) {
-    s_colour[0] = (uint8_t)(c[0] / 5);
-    s_colour[1] = (uint8_t)c[1];
-    s_colour[2] = (uint8_t)c[2];
+static void set_colour(int part, const int c[3]) {
+    s_colour[part][0] = (uint8_t)(openpete_pcol_clamp(c[0], 0, 355) / 5);
+    s_colour[part][1] = (uint8_t)openpete_pcol_clamp(c[1], 0, OPENPETE_PCOL_SAT_MAX);
+    s_colour[part][2] = (uint8_t)openpete_pcol_clamp(c[2], OPENPETE_PCOL_VAL_MIN, OPENPETE_PCOL_VAL_MAX);
 }
 
-/* The engine reads the colour before our DrawSpyro override runs, so our own
+/* The engine reads the colours before our DrawSpyro override runs, so our own
  * stays set and only a ghost's draw changes it. */
-static void draw_in(const uint8_t c[3]) { g_mp_api->player_colour(g_self, c[0] * 5, c[1], c[2]); }
+static void draw_in(const uint8_t c[SPYRO_MP_COLOURS][3]) {
+    for (int i = 0; i < OPENPETE_PCOL_PARTS; i++) g_mp_api->player_part_colour(g_self, i, c[i][0] * 5, c[i][1], c[i][2]);
+}
 
-/* The colour comes from the config, or from the Customize page while it is
- * open. What the page showed last stays until the config itself changes: it
- * is saved on leaving the page and read back a moment later. */
+/* The colours come from the config, or from the Customize pages while
+ * they are open. What a page showed last stays until the config itself changes:
+ * it is saved on leaving the page and read back a moment later. */
 static void colour_tick(void) {
-    static int saved[3] = { -1, -1, -1 };
+    static const char* const KEY[SPYRO_MP_COLOURS] = { NULL, "player.belly", "player.wings", "player.horns", "player.crest",
+                                                       "player.tail", "player.flame", "player.name_colour" };
+    static int saved[SPYRO_MP_COLOURS][3];
     static unsigned n;
-    int c[3];
-    if (g_mp_api->menu_colour(g_self, c)) { set_colour(c); return; }
+    int c[SPYRO_MP_COLOURS][3];
+    if (g_mp_api->menu_part_colour(g_self, 0, c[0])) {
+        for (int i = 0; i < SPYRO_MP_COLOURS; i++)
+            if (g_mp_api->menu_part_colour(g_self, i, c[i])) set_colour(i, c[i]);
+        return;
+    }
     if (n++ % 30u) return;
-    c[0] = (int)g_mp_api->config_int(g_self, "player.hue", 0);
-    c[1] = (int)g_mp_api->config_int(g_self, "player.saturation", 100);
-    c[2] = (int)g_mp_api->config_int(g_self, "player.brightness", 100);
-    const char* e = getenv("SPYRO_MP_COLOUR");   /* tests: "hue,saturation,brightness" */
-    if (e) sscanf(e, "%d,%d,%d", &c[0], &c[1], &c[2]);
+    const char* e = getenv("SPYRO_MP_COLOUR");   /* tests: "hue,saturation,brightness" per part, with '/' between them */
+    for (int i = 0; i < SPYRO_MP_COLOURS; i++) {
+        char text[24];
+        c[i][0] = 0; c[i][1] = i == OPENPETE_PCOL_NAME ? 0 : 100; c[i][2] = 100;
+        if (KEY[i]) {
+            g_mp_api->config_str(g_self, KEY[i], "", text, sizeof text);
+            sscanf(text, "%d,%d,%d", &c[i][0], &c[i][1], &c[i][2]);
+        } else {
+            c[i][0] = (int)g_mp_api->config_int(g_self, "player.hue", 0);
+            c[i][1] = (int)g_mp_api->config_int(g_self, "player.saturation", 100);
+            c[i][2] = (int)g_mp_api->config_int(g_self, "player.brightness", 100);
+        }
+        if (!e) continue;
+        sscanf(e, "%d,%d,%d", &c[i][0], &c[i][1], &c[i][2]);
+        if ((e = strchr(e, '/'))) e++;
+    }
     if (memcmp(c, saved, sizeof c) == 0) return;
     memcpy(saved, c, sizeof c);
-    set_colour(c);
+    for (int i = 0; i < SPYRO_MP_COLOURS; i++) set_colour(i, c[i]);
 }
 
 static int s_others_drawn;
 static void draw_others(CPUState* cpu);
 
+/* The engine's own DrawSpyro hook dispatches the address again, so this runs
+ * inside itself. Only the outer call may draw the others: a second copy hides
+ * behind the first, but its flame and shadow add up. */
 static void on_draw_spyro(CPUState* cpu) {
+    static int running;
+    if (running) { g_mp_api->base(cpu); return; }
     const uint32_t ra = cpu->ra;
     const int roll = !s_inside && ra == SPYRO_MP_DRAW_RA ? spyro_mp_interaction_roll() : 0;
     const uint32_t roll_addr = SPYRO_MP_BLOCK_ADDR + 0x10;
     const uint8_t original = roll ? psx_mod_read_byte(roll_addr) : 0;
     if (roll) psx_mod_write_byte(roll_addr, (uint8_t)(original + roll));
+    running = 1;
     g_mp_api->base(cpu);
+    running = 0;
     if (roll) psx_mod_write_byte(roll_addr, original);
     if (s_inside || ra != SPYRO_MP_DRAW_RA) return;
     draw_others(cpu);
 }
 
-/* While our Spyro is hidden the pass skips him, and the others with him. */
+/* While our Spyro is hidden the pass skips him, and the others with him. The
+ * update that follows collect_ghosts can start a load. The ghosts then belong to
+ * the level before it. */
+static int spyro_visible(uint32_t state);
 static void on_object_pass(CPUState* cpu) {
     s_others_drawn = 0;
+    if (!spyro_visible(psx_mod_read_word(SPYRO_MP_STATE_ADDR)) || psx_mod_read_word(SPYRO_MP_LEVEL_ADDR) != s_draw_level)
+        s_draw_count = 0;
+    if (!s_inside) tail_append();
     g_mp_api->base(cpu);
     if (!s_inside && !s_others_drawn && psx_mod_read_word(SPYRO_MP_HIDDEN)) draw_others(cpu);
 }
@@ -423,17 +505,17 @@ static void draw_others(CPUState* cpu) {
             g_mp_api->player_draw_far(g_self, 1);
             draw_in(s_draw[i].colour);
             g_mp_api->call(cpu, SPYRO_MP_DRAW_SPYRO);
-            draw_in(s_colour);
             g_mp_api->player_draw_far(g_self, 0);
         }
         if (project_spyro(cpu, &effects[n_effects])) {
-            if (s_draw_tags) mark_tag(&effects[n_effects], s_draw[i].name);
+            if (s_draw_tags) mark_tag(&effects[n_effects], s_draw[i].name, s_draw[i].colour[OPENPETE_PCOL_NAME]);
             if (s_draw[i].effect) effects[n_effects++].effect = s_draw[i].effect;
         }
         if (s_draw[i].hidden) continue;
         g_mp_api->call(cpu, SPYRO_MP_DRAW_SHADOW);
         g_mp_api->call(cpu, SPYRO_MP_DRAW_FLAME);
     }
+    draw_in(s_colour);
     write_ram(SPYRO_MP_BLOCK_ADDR, saved, SPYRO_MP_BLOCK);
     write_ram(SPYRO_MP_SHADOW_ADDR, saved_shadow, SPYRO_MP_SHADOW);
     write_flame(saved_flame);
@@ -790,7 +872,6 @@ int spyro_mp_title_options(void) {
 
 #define MOUTH_MOBY   0x8006A138u /* the object being bitten, carried or spat */
 #define MOUTH_STATE  0x8006A15Cu /* 1 and 2 bite, 3 carries, 4 spits */
-#define MOBYS_SPAWNED 0x800670BCu /* where the spawned mobys start */
 enum { ITEM_TICKS = 300, ITEM_STILL = 20 };
 
 static uint32_t moby_index(uint32_t m) { return (m - psx_mod_read_word(SPYRO_MP_MOBYS_PTR)) / SPYRO_MP_SPARX; }
@@ -825,12 +906,53 @@ static void publish_ride(SpyroMpSnapshot* me) {
     if (ride && psx_mod_read_byte(ride + 0x4C)) publish_ride_moby(me, ride);
 }
 
+/* What an NPC gives at the end of a dialogue, an orb or a talisman, is spawned
+ * by the talk state (0x80016BF8, 0x80016FB8) on this client alone: show it to the
+ * others. Its parent is the NPC, or 0xFF from moby 255 on. An orb ends as a second
+ * one in state 0, which only the local camera frames. Before a talisman appears,
+ * trails close in on the spot: send it with their type (0x80016DD0). */
+#define TALK_GIFT  0x80066F94u  /* type it gives, 0 = nothing */
+#define TALK_NPC   0x80066F78u
+#define TALK_PHASE 0x80067134u  /* 3 = orb, 4 = talisman */
+#define TALK_TIMER 0x80067130u
+#define TYPE_ORB   0x71u
+#define TYPE_TRAIL 0x81u
+static int publish_gift(SpyroMpSnapshot* me) {
+    const uint32_t gift = psx_mod_read_word(TALK_GIFT);
+    const uint32_t array = psx_mod_read_word(SPYRO_MP_MOBYS_PTR);
+    uint32_t m = psx_mod_read_word(MOBYS_SPAWNED);
+    const uint32_t npc = psx_mod_read_word(TALK_NPC), phase = psx_mod_read_word(TALK_PHASE);
+    if (me->game_state != 1 || !me->visible || !gift || array < 0x80000000u || m < array || npc < array) return 0;
+    if (phase != 3 && phase != 4) return 0;
+    const uint32_t n = (npc - array) / SPYRO_MP_SPARX, parent = n < 0xFF ? n : 0xFF;
+    const uint32_t timer = psx_mod_read_word(TALK_TIMER);
+    if (phase == 4 && timer >= 0x14 && timer < 0x51) {
+        for (uint32_t k = 0; k < 2; ++k)
+            wr32(me->item, 4 * k, ((int32_t)psx_mod_read_word(npc + 0x0C + 4 * k) * 7 + rd32(me->block, 4 * k) * 9) >> 4);
+        wr32(me->item, 8, rd32(me->block, 8) + 0x1C0);
+        wr32(me->item, 0x28, (int32_t)(TYPE_TRAIL << 16));
+        me->item[0x3C] = timer >= 0x48;   /* the last ones are on their way: no more */
+        me->item_index = 0xFFFF;
+        return 1;
+    }
+    for (int i = 0; i < 0x100 && psx_mod_read_byte(m + 0x48) != 0xFF; ++i, m += SPYRO_MP_SPARX) {
+        const uint32_t state = psx_mod_read_byte(m + 0x48);
+        if (moby_kind(m) != gift || state >= 0x80 || (gift == TYPE_ORB && state != 1) ||
+            psx_mod_read_byte(m + 0x3A) != parent || !psx_mod_read_byte(m + 0x4C)) continue;
+        read_ram(m + 0x0C, me->item, SPYRO_MP_ITEM);
+        me->item_index = (uint16_t)moby_index(m);
+        return 1;
+    }
+    return 0;
+}
+
 /* Follow the object from the mouth until it lands, breaks or stops. */
 static void publish_item(SpyroMpSnapshot* me) {
     static uint32_t item, type, pos[3];
     static int ticks, still;
     const uint32_t array = psx_mod_read_word(SPYRO_MP_MOBYS_PTR), mouth = psx_mod_read_word(MOUTH_STATE);
     const uint32_t held = psx_mod_read_word(MOUTH_MOBY);
+    if (publish_gift(me)) return;
     if (me->level == LEVEL_ICY || me->level == LEVEL_CANYON) { item = 0; publish_ride(me); return; }
     const uint32_t car = me->level == LEVEL_SHORES && me->visible ? spyro_mp_world_shores_ride() : 0;
     if (car) {
@@ -888,17 +1010,20 @@ static int item_shown(const SpyroMpSnapshot* s) {
 /* Whether Spyro stands in the level's own space. Talking (1), a scene (2),
  * a respawn (3) and the pause menu (4) keep him there. A portal (7) flies him
  * out in step 0 and in again in step 4; the steps between load the level and
- * show another scene with his state block. */
+ * show another scene with his state block. The way into a boss (8) uses the same
+ * steps. A whirlwind pad between homeworlds (12) spins him in the air when he
+ * leaves and when he arrives; the load itself is state 5. */
 static int spyro_visible(uint32_t state) {
     const uint32_t step = psx_mod_read_word(SPYRO_MP_SUBSTATE);
     if (state == 3) return step != 1;
-    if (state == 7) return step == 0 || (step == 4 && psx_mod_read_word(SPYRO_MP_SUBTIMER) != 0);
-    return state <= 2 || state == 4;
+    if (state == 7 || state == 8) return step == 0 || (step == 4 && psx_mod_read_word(SPYRO_MP_SUBTIMER) != 0);
+    return state <= 2 || state == 4 || state == 12;
 }
 
 static void collect_ghosts(const SpyroMpSnapshot* me, uint32_t state, uint32_t level) {
     s_draw_count = 0;
-    s_draw_tags = state == 0 || state == 7;
+    s_draw_level = level;
+    s_draw_tags = state == 0 || state == 7 || state == 8 || state == 12;
     if (!me->visible || level == 0) { s_tag_count = 0; return; }
 
     static SpyroMpPeer peers[SPYRO_MP_MAX_PLAYERS];
@@ -965,7 +1090,7 @@ static void collect_ghosts(const SpyroMpSnapshot* me, uint32_t state, uint32_t l
         wr32(g->flame, 0, rd32(me->flame, 0) + s_fake_dx);
         g->slot = -1;
         memcpy(g->colour, me->colour, sizeof g->colour);
-        g->colour[0] = (uint8_t)((g->colour[0] + 36) % 72);   /* the opposite hue, to tell them apart */
+        for (int k = 0; k < SPYRO_MP_COLOURS; k++) g->colour[k][0] = (uint8_t)((g->colour[k][0] + 36) % 72);   /* the opposite hues, to tell them apart */
         g->has_item = rd32(me->item, 0x28) != 0;
         memset(g->item, 0, 0x0C);
         memcpy(g->item + 0x0C, me->item, SPYRO_MP_ITEM);
@@ -977,7 +1102,92 @@ static void collect_ghosts(const SpyroMpSnapshot* me, uint32_t state, uint32_t l
     }
 }
 
+/* The effects around what an NPC gives, which its own update leaves on the client
+ * that receives it: the sparkles of an orb when it appears and on each bounce
+ * (0x80071E90 in Summer Forest), the trails and the sparkles of a talisman
+ * (0x80016E70, 0x80016FF4), and the burst that ends both (0x80071FD4). */
+#define SPARKLES   0x800670FCu  /* function: kind, effect, moby, count */
+#define SPAWN_MOBY 0x800670B4u  /* function: type, parent */
+#define BURST      0x8003CA00u  /* moby, kind */
+#define PLACE_MOBY 0x80041438u  /* model, collision bucket and matrix */
+#define ADD_TRAIL  0x800502FCu  /* position, width, length, colour: its handle, 0 = none free */
+#define DROP_MOBY  0x8004132Cu
+
+static uint32_t call_with(CPUState* cpu, uint32_t f, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
+    if (f < 0x80000000u || f >= 0x80200000u) return 0;
+    const CPUState saved = *cpu;
+    cpu->a0 = a0;
+    cpu->a1 = a1;
+    cpu->a2 = a2;
+    cpu->a3 = a3;
+    g_mp_api->call(cpu, f);
+    const uint32_t result = cpu->v0;
+    *cpu = saved;
+    return result;
+}
+
+static void gift_trail(CPUState* cpu, const uint8_t* item) {
+    const uint32_t m = call_with(cpu, psx_mod_read_word(SPAWN_MOBY), TYPE_TRAIL, psx_mod_read_word(SPYRO_MP_MOBYS_PTR), 0, 0);
+    if (m < 0x80000000u || m >= 0x80200000u) return;
+    const uint32_t ai = psx_mod_read_word(m);
+    const int32_t from[3] = { ((rand() & 0x1FF) + 0x80) * (rand() & 1 ? 1 : -1), ((rand() & 0x7FF) + 0x80) * (rand() & 1 ? 1 : -1), -0x364 };
+    for (uint32_t k = 0; k < 3; ++k) {
+        psx_mod_write_word(m + 0x0C + 4 * k, (uint32_t)(rd32(item, 0x0C + 4 * (int)k) + from[k]));
+        psx_mod_write_word(ai + 8 + 4 * k, (uint32_t)(-from[k] / 16));
+    }
+    call_with(cpu, PLACE_MOBY, m, 0, 0, 0);
+    const uint32_t trail = call_with(cpu, ADD_TRAIL, m + 0x0C, 3, 6, 0x40E0E0);
+    psx_mod_write_word(ai + 4, trail);
+    psx_mod_write_word(ai, 0x10);
+    if (!trail) call_with(cpu, DROP_MOBY, m, 0, 0, 0);
+}
+
+static void gift_effects(CPUState* cpu) {
+    static struct { uint32_t type; int gift, falling; int32_t z; uint8_t item[SPYRO_MP_SPARX]; } was[SPYRO_MP_MAX_PLAYERS];
+    int seen[SPYRO_MP_MAX_PLAYERS] = { 0 };
+    const uint32_t sparkles = psx_mod_read_word(SPARKLES);
+    if (!s_sparx_array) return;
+    for (int i = 0; i < s_draw_count; ++i) {
+        const int slot = s_draw[i].slot;
+        if (!s_draw[i].has_item || slot < 0 || slot >= SPYRO_MP_MAX_PLAYERS) continue;
+        const uint32_t type = (uint32_t)rd32(s_draw[i].item, 0x34) >> 16, before = was[slot].type;
+        const int32_t z = rd32(s_draw[i].item, 0x14);
+        if (type == TYPE_TRAIL) {
+            if (!s_draw[i].item[0x48]) gift_trail(cpu, s_draw[i].item);
+            s_draw[i].has_item = 0;
+        } else if (type == TYPE_ORB) {
+            const int32_t step = before == TYPE_ORB ? z - was[slot].z : 1;
+            const int bounce = before != TYPE_ORB || (was[slot].falling && step > 0);
+            if (step) was[slot].falling = step < 0;
+            if (bounce) {
+                write_ram(s_sparx_array, s_draw[i].item, SPYRO_MP_SPARX);
+                call_with(cpu, sparkles, 4, 0x0C, s_sparx_array, 3);
+            }
+        } else if (before == TYPE_TRAIL) {
+            write_ram(s_sparx_array, s_draw[i].item, SPYRO_MP_SPARX);
+            call_with(cpu, sparkles, 0x0C, 0x0C, s_sparx_array, 3);
+        }
+        was[slot].gift = type == TYPE_ORB || before == TYPE_TRAIL || (was[slot].gift && type == before);
+        was[slot].type = type;
+        was[slot].z = z;
+        memcpy(was[slot].item, s_draw[i].item, SPYRO_MP_SPARX);
+        seen[slot] = 1;
+    }
+    for (int i = 0; i < SPYRO_MP_MAX_PLAYERS; ++i) {
+        if (seen[i]) continue;
+        int here = 0;
+        for (int k = 0; k < s_draw_count; ++k) here |= s_draw[k].slot == i;
+        if (was[i].gift && was[i].type != TYPE_TRAIL && here) {
+            write_ram(s_sparx_array, was[i].item, SPYRO_MP_SPARX);
+            call_with(cpu, BURST, s_sparx_array, 4, 0, 0);
+        }
+        was[i].type = 0;
+        was[i].gift = 0;
+    }
+}
+
 static void on_update(CPUState* cpu) {
+    tail_restore();
     spyro_mp_world_update_game(cpu);
     spyro_mp_net_card_tick(on_title(), spyro_mp_save_active_slot());
     const uint32_t state = psx_mod_read_word(SPYRO_MP_STATE_ADDR);
@@ -1009,6 +1219,7 @@ static void on_update(CPUState* cpu) {
     me.block[0x10] += spyro_mp_interaction_roll();
     spyro_mp_net_publish(&me);
     collect_ghosts(&me, network_state, level);
+    gift_effects(cpu);
     spyro_mp_world_tick(cpu);
     spyro_mp_menu_tick(cpu);
     spyro_mp_room_names();
@@ -1085,7 +1296,8 @@ static void on_camera_move(CPUState* cpu) {
 /* The game is quitting, or the mod reloads after its settings were applied:
  * close the session and hand the player's own card back. */
 static void on_shutdown(void) {
-    g_mp_api->player_colour(g_self, 0, 100, 100);
+    tail_restore();
+    for (int i = 0; i < OPENPETE_PCOL_PARTS; i++) g_mp_api->player_part_colour(g_self, i, 0, 100, 100);
     g_mp_api->player_colour_class(g_self, -1);
     spyro_mp_net_stop();
     /* Keep the guest image isolated if a live game unloads this mod. */

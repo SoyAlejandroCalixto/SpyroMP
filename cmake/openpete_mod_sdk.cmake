@@ -48,6 +48,7 @@ set(OPENPETE_MOD_SDK_ROOT_FILES
     ${OPENPETE_MOD_SDK_DISPATCHERS}
     ${CMAKE_SOURCE_DIR}/core/include/openpete_mod_api.h
     ${CMAKE_SOURCE_DIR}/core/include/openpete_mod_ui.h
+    ${CMAKE_SOURCE_DIR}/core/include/openpete_player_colour.h
     ${CMAKE_SOURCE_DIR}/core/include/psxrt/psx_runtime.h
     ${CMAKE_SOURCE_DIR}/core/mods/sdk/openpete_mod_abi.c
     ${CMAKE_SOURCE_DIR}/core/include/openpete_imgui.h

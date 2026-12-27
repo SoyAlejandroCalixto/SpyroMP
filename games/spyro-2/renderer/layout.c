@@ -24,6 +24,23 @@
 /* The guidebook overlay's id word, matched the same way. */
 #define OVL_GUIDEBOOK 36u
 
+/* The palettes of Spyro that hold a part besides the purple body: the player
+ * model's first, then those of the title screen's Spyro, a moby with the same
+ * palettes in another place. The rest hold the body, the eyes and the mouth.
+ * There the tail tip's texture also covers a bit of the chest, whose vertex
+ * colours are greys. */
+static const openpete_palette_part_t k_palette_part[] = {
+    { 960, 257, OPENPETE_PCOL_TAIL,  0 }, { 960, 259, OPENPETE_PCOL_BELLY, 0 }, { 960, 260, OPENPETE_PCOL_WINGS, 0 },
+    { 960, 261, OPENPETE_PCOL_BELLY, 0 }, { 976, 257, OPENPETE_PCOL_WINGS, 0 }, { 976, 258, OPENPETE_PCOL_BELLY, 0 },
+    { 976, 259, OPENPETE_PCOL_WINGS, 0 }, { 976, 260, OPENPETE_PCOL_WINGS, 0 }, { 992, 259, OPENPETE_PCOL_WINGS, 0 },
+    { 992, 260, OPENPETE_PCOL_HORNS, 0 }, { 1008, 260, OPENPETE_PCOL_CREST, 0 }, { 1008, 261, OPENPETE_PCOL_BELLY, 0 },
+    { 624, 96, OPENPETE_PCOL_TAIL, OPENPETE_PCOL_BELLY },
+    { 640, 96, OPENPETE_PCOL_WINGS, 0 }, { 704, 96, OPENPETE_PCOL_BELLY, 0 }, { 752, 96, OPENPETE_PCOL_BELLY, 0 },
+    { 768, 96, OPENPETE_PCOL_WINGS, 0 }, { 784, 96, OPENPETE_PCOL_WINGS, 0 }, { 848, 0, OPENPETE_PCOL_BELLY, 0 },
+    { 928, 264, OPENPETE_PCOL_WINGS, 0 }, { 928, 272, OPENPETE_PCOL_WINGS, 0 }, { 928, 280, OPENPETE_PCOL_HORNS, 0 },
+    { 944, 264, OPENPETE_PCOL_CREST, 0 }, { 944, 272, OPENPETE_PCOL_BELLY, 0 },
+};
+
 const game_layout_t spyro2_game_layout = {
     .display = {
         /* func_80011BBC: SetDefDrawEnv(a2=0xC, a3=0x200, sp+0x10=0xD8) and
@@ -605,6 +622,8 @@ const game_layout_t spyro2_game_layout = {
      * render differently from the same word 0x00008494 (spyrodraw.s:1198). Every
      * offset below is therefore read at a Spyro 2 site with the same meaning. */
     .player = {
+        .palette_part   = k_palette_part,
+        .palette_part_n = (int)(sizeof k_palette_part / sizeof k_palette_part[0]),
         .base    = G_SPYRO,
         /* The struct's own length, read off the routine that clears it:
          * memset(g_Spyro, 0, 0x2C4) (spyroupdate/func_80030A6C.s:48-49 forms the

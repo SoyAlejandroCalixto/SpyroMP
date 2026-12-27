@@ -252,9 +252,10 @@ void openpete_menu_tick(void);
 /* Pages of the menu: the settings list, Room Setup (the online mod's
  * session settings, opened from the title screen), Controls (the PSX
  * buttons' keys), Advanced (free camera, save states, dev overlay) and
- * Customize (the player's name and colour in the online mod). */
+ * Customize (the player's name and colours in the online mod) and the sliders of
+ * one of those colours. */
 enum { MENU_PAGE_SETTINGS = 0, MENU_PAGE_ROOM = 1, MENU_PAGE_CONTROLS = 2, MENU_PAGE_ADVANCED = 3,
-       MENU_PAGE_VISUAL = 4, MENU_PAGE_PREFS = 5, MENU_PAGE_CUSTOMIZE = 6 };
+       MENU_PAGE_VISUAL = 4, MENU_PAGE_PREFS = 5, MENU_PAGE_CUSTOMIZE = 6, MENU_PAGE_COLOUR = 7 };
 
 /** @brief Open the menu on a page (MENU_PAGE_SETTINGS or MENU_PAGE_ROOM), closing it first if open. Host loop. */
 void openpete_menu_open_page(int page);
@@ -266,10 +267,11 @@ void openpete_menu_request_page(int page);
  * @return 1 when a page was opened. */
 int  openpete_menu_take_page_request(void);
 
-/** @brief Read the colour being chosen on the Customize page.
+/** @brief Read a colour being chosen on the Customize pages.
+ * @param part A part (openpete_player_colour.h), the name's included.
  * @param out Receives hue in degrees, saturation and brightness in percent.
- * @return 1 while the page is open, else 0. */
-int  openpete_menu_player_colour(int out[3]);
+ * @return 1 while one of those pages is open, else 0. */
+int  openpete_menu_part_colour(int part, int out[3]);
 
 /** @brief Report whether the cursor is on a slider, whose value repeats while Left or Right is held. */
 int  openpete_menu_on_slider(void);
@@ -303,6 +305,7 @@ typedef struct {
     float swatch_y0, swatch_y1;
     struct { int row; float at; uint32_t ramp[OPENPETE_MENU_RAMP]; } slider[3];  /* at: the knob, 0..1; ramp: 0xRRGGBB along the bar */
     uint32_t swatch[4];      /* the chosen colour, dark to light */
+    uint32_t chip[24];       /* a colour shown as a row's value, 0xFFRRGGBB; 0 none */
 } openpete_menu_text_t;
 
 /** @brief Fill the text of the open menu, in mixed case; n is 0 when it is closed.

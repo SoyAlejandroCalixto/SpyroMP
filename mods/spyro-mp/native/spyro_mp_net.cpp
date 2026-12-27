@@ -81,10 +81,10 @@ typedef int sock_t;
 namespace {
 
 constexpr uint32_t kMagic = 0x504D3253u;   /* "S2MP" */
-constexpr uint8_t kVersion = 12;  /* each player's own colour */
+constexpr uint8_t kVersion = 13;  /* a colour for each part, the flame and the name */
 constexpr double kTimeout = 5.0;
 constexpr double kSendInterval = 1.0 / 30.0;
-constexpr int kWorldPerPacket = 4;         /* 4 entries fit in one 1375-byte WORLD datagram. */
+constexpr int kWorldPerPacket = 3;         /* entries in one WORLD datagram, checked below kSnapBytes */
 
 enum : uint8_t { HELLO = 1, WELCOME, REJECT, STATE, WORLD, NAMES, BYE, PUNCH, MSG, CARDREQ, CARD };
 
@@ -338,10 +338,11 @@ struct Buf {
         u16(s.level); u16(s.game_state); raw(s.block, SPYRO_MP_BLOCK); raw(s.shadow, SPYRO_MP_SHADOW);
         raw(s.sparx, SPYRO_MP_SPARX); raw(s.flame, SPYRO_MP_FLAME); u32(s.frame); u32(s.attack_id);
         u8(s.attack); u8(s.in_water); u8(s.can_hit); u8(s.interactions); u8(s.effect); u8(s.cheats); u8(s.visible);
-        raw(s.item, SPYRO_MP_ITEM); u16(s.item_index); raw(s.colour, 3);
+        raw(s.item, SPYRO_MP_ITEM); u16(s.item_index); raw(s.colour, sizeof s.colour);
     }
 };
-constexpr size_t kSnapBytes = 24 + SPYRO_MP_ITEM + SPYRO_MP_BLOCK + SPYRO_MP_SHADOW + SPYRO_MP_SPARX + SPYRO_MP_FLAME;
+constexpr size_t kSnapBytes = 21 + 3 * SPYRO_MP_COLOURS + SPYRO_MP_ITEM + SPYRO_MP_BLOCK + SPYRO_MP_SHADOW + SPYRO_MP_SPARX + SPYRO_MP_FLAME;
+static_assert(11 + kWorldPerPacket * (1 + kSnapBytes) <= 1400, "a WORLD datagram would be split on the way");
 
 struct Reader {
     const uint8_t* d;
@@ -355,7 +356,7 @@ struct Reader {
         s.level = u16(); s.game_state = u16(); raw(s.block, SPYRO_MP_BLOCK); raw(s.shadow, SPYRO_MP_SHADOW);
         raw(s.sparx, SPYRO_MP_SPARX); raw(s.flame, SPYRO_MP_FLAME); s.frame = u32(); s.attack_id = u32();
         s.attack = u8(); s.in_water = u8(); s.can_hit = u8(); s.interactions = u8(); s.effect = u8(); s.cheats = u8(); s.visible = u8();
-        raw(s.item, SPYRO_MP_ITEM); s.item_index = u16(); raw(s.colour, 3);
+        raw(s.item, SPYRO_MP_ITEM); s.item_index = u16(); raw(s.colour, sizeof s.colour);
     }
 };
 

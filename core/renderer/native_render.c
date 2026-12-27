@@ -9546,7 +9546,7 @@ static void freeze_bd_vram_keep_owed(void);
 
 /* --- the player's own colours ---------------------------------------------
  * The left half of the rows below the PSX ones, columns 0 to 511, holds the
- * player model's palettes recoloured, two rows of 32 per colour. They follow
+ * player model's palettes recoloured, two rows of 32 per pair of colours. They follow
  * the composed VRAM image, so a level load or a kept backdrop refreshes them.
  * Under the VRAM mutex: the feeder names palettes, the upload derives them. */
 #define PCLUT_SRC   64
@@ -9554,7 +9554,7 @@ static void freeze_bd_vram_keep_owed(void);
 #define PCLUT_ROW_W 512
 static struct { int x, y, read; uint16_t tex[16]; } s_pclut_src[PCLUT_SRC];
 static int s_pclut_nsrc;
-static struct { uint32_t colour, used; uint64_t done; } s_pclut_look[PCLUT_LOOKS];
+static struct { uint32_t body, other, used; uint64_t done; } s_pclut_look[PCLUT_LOOKS];
 static uint16_t s_pclut_px[PCLUT_LOOKS][2 * PCLUT_ROW_W];
 static uint32_t s_pclut_clock;
 
@@ -9571,10 +9571,10 @@ static void pclut_refresh(void)
     }
     const uint64_t all = s_pclut_nsrc >= 64 ? ~0ull : (1ull << s_pclut_nsrc) - 1u;
     for (int k = 0; k < PCLUT_LOOKS; k++) {
-        if (!s_pclut_look[k].colour || s_pclut_look[k].done == all) continue;
+        if (!(s_pclut_look[k].body | s_pclut_look[k].other) || s_pclut_look[k].done == all) continue;
         for (int i = 0; i < s_pclut_nsrc; i++)
             for (int t = 0; t < 16; t++)
-                s_pclut_px[k][i * 16 + t] = openpete_pcol_rgb555(s_pclut_look[k].colour, s_pclut_src[i].tex[t]);
+                s_pclut_px[k][i * 16 + t] = openpete_pcol_rgb555(s_pclut_look[k].body, s_pclut_look[k].other, s_pclut_src[i].tex[t]);
         s_pclut_look[k].done = all;
         const rhi_rect r = { 0, NR_VRAM_H + 2 * k, PCLUT_ROW_W, 2 };
         rhi_update_vram_rects_packed(s_nr.dev, s_nr.vram_tex, (const uint8_t *)s_pclut_px[k], sizeof s_pclut_px[k], &r, 1);
@@ -9918,18 +9918,19 @@ static void vram_kept_end(uint16_t *displaced)
     free(displaced);
 }
 
-int openpete_native_player_clut(uint32_t colour, int* clut_x, int* clut_y)
+int openpete_native_player_clut(uint32_t body, uint32_t other, int* clut_x, int* clut_y)
 {
     const int x = *clut_x, y = *clut_y;
-    if (!colour || x < 0 || y < 0 || x + 16 > NR_VRAM_W || y >= NR_VRAM_H) return 0;
+    if (!(body | other) || x < 0 || y < 0 || x + 16 > NR_VRAM_W || y >= NR_VRAM_H) return 0;
     SDL_LockMutex(vram_mx());
     int look = 0, src = 0;
-    while (look < PCLUT_LOOKS && s_pclut_look[look].colour != colour) look++;
+    while (look < PCLUT_LOOKS && (s_pclut_look[look].body != body || s_pclut_look[look].other != other)) look++;
     if (look == PCLUT_LOOKS) {   /* the colour drawn longest ago gives up its rows */
         look = 0;
         for (int k = 1; k < PCLUT_LOOKS; k++)
             if (s_pclut_clock - s_pclut_look[k].used > s_pclut_clock - s_pclut_look[look].used) look = k;
-        s_pclut_look[look].colour = colour;
+        s_pclut_look[look].body = body;
+        s_pclut_look[look].other = other;
         s_pclut_look[look].done = 0;
         s_pclut_clock++;
     }

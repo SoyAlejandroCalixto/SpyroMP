@@ -26,6 +26,7 @@ extern "C" {
 #define SPYRO_MP_ITEM        0x4C   /* moby +0x0C..+0x57 of what Spyro carries or has spat */
 #define SPYRO_MP_FLAME       0x44   /* flame state: 0x8006AA1C +0..+0x2F, +0xB0..+0xC3 */
 #define SPYRO_MP_NAME_LEN    16
+#define SPYRO_MP_COLOURS     8      /* OPENPETE_PCOL_MENU_PARTS: seven of the model and the flame, then the name */
 #define SPYRO_MP_CHAT_CAP    801
 #define SPYRO_MP_CHAT_LINES  50
 
@@ -46,7 +47,7 @@ typedef struct SpyroMpSnapshot {
     uint8_t attack, in_water, can_hit, interactions, effect, cheats;
     uint8_t item[SPYRO_MP_ITEM];     /* its type is 0 when there is none */
     uint16_t item_index;             /* its place in the moby array */
-    uint8_t colour[3];               /* his body: hue / 5, saturation %, brightness % (Customize) */
+    uint8_t colour[SPYRO_MP_COLOURS][3];   /* his parts, flame and name: hue / 5, saturation %, brightness % (Customize) */
     uint8_t visible;                 /* Spyro stands in the level: others draw him in any game state. 2: there, but hidden */
 } SpyroMpSnapshot;
 

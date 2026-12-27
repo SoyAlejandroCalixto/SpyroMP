@@ -3,7 +3,7 @@ id       = "spyro-mp"
 name     = "Spyro online"
 version  = "0.1.0"
 game     = "spyro-2"
-api      = 19
+api      = 20
 sim_mutative = true
 # state and runahead are left undeclared on purpose: the network makes every
 # tick depend on other players, so rewind and runahead stay off while the mod
@@ -115,6 +115,62 @@ min     = 40
 max     = 160
 label   = "Brightness"
 group   = "Customize"
+
+[[config]]
+key     = "player.belly"
+type    = "string"
+default = "0,100,100"
+label   = "Belly color"
+group   = "Customize"
+help    = "Hue turn, saturation and brightness, as in Settings > Customize."
+
+[[config]]
+key     = "player.wings"
+type    = "string"
+default = "0,100,100"
+label   = "Wings color"
+group   = "Customize"
+help    = "Hue turn, saturation and brightness, as in Settings > Customize."
+
+[[config]]
+key     = "player.horns"
+type    = "string"
+default = "0,100,100"
+label   = "Horns color"
+group   = "Customize"
+help    = "Hue turn, saturation and brightness, as in Settings > Customize."
+
+[[config]]
+key     = "player.crest"
+type    = "string"
+default = "0,100,100"
+label   = "Crest color"
+group   = "Customize"
+help    = "Hue turn, saturation and brightness, as in Settings > Customize."
+
+[[config]]
+key     = "player.tail"
+type    = "string"
+default = "0,100,100"
+label   = "Tail tip color"
+group   = "Customize"
+help    = "Hue turn, saturation and brightness, as in Settings > Customize."
+
+[[config]]
+key     = "player.flame"
+type    = "string"
+default = "0,100,100"
+label   = "Flame color"
+group   = "Customize"
+help    = "Hue turn, saturation and brightness, as in Settings > Customize."
+
+[[config]]
+key     = "player.name_colour"
+type    = "string"
+default = "0,0,100"
+label   = "Name color"
+group   = "Customize"
+help    = "Hue, saturation and brightness of the name over your Spyro."
 
 [[config]]
 key     = "session.room"

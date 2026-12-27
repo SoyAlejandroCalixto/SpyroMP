@@ -27,6 +27,7 @@
 #include "openpete_env_rows.h"
 #include "psx_runtime_internal.h"   /* full CPUState (gte_ctrl, read_word, a0..) */
 #include "openpete_native_render.h"
+#include "openpete_mods.h"           /* openpete_mods_player_look */
 #include "openpete_log.h"  /* OPL_ERROR_F - ABR/blend FIXME runtime alarms */
 #include "game_layout.h"
 #include "renderer/render_paths.h"  /* --render-paths isolation */
@@ -753,8 +754,9 @@ static void flame_census_line(const char* src, int slot, int tris) {
  * hidden (player_hide_active).
  * @param cpu The guest CPU state, read only.
  * @param slot The model record the ribbon renders under; negative is 0.
+ * @param colour The player's own flame colour (openpete_player_colour.h), 0 for the game's.
  * @param src The caller's label in the census line. */
-static void flame_feed_native(CPUState* cpu, int slot, const char* src) OP_REQUIRES(sim) {
+static void flame_feed_native(CPUState* cpu, int slot, uint32_t colour, const char* src) OP_REQUIRES(sim) {
     flame_build_strip(cpu);                  /* fills s_fquad (strip) + s_fcap (caps) */
     const int cen = flame_census_on();
     if (s_fquad_n <= 0 && s_fcap_n <= 0) {
@@ -773,6 +775,7 @@ static void flame_feed_native(CPUState* cpu, int slot, const char* src) OP_REQUI
         fquad* q = &s_fquad[i];
         /* GT4 -> two tris: (v0,v1,v2) + (v1,v3,v2) */
         int split[2][3] = { {0,1,2}, {1,3,2} };
+        if (colour && q->bpp == 4) (void)openpete_native_player_clut(colour, colour, &q->clx, &q->cly);
         for (int s = 0; s < 2; s++) {
             openpete_scene_tri st = {0};
             for (int k = 0; k < 3; k++) {
@@ -797,7 +800,7 @@ static void flame_feed_native(CPUState* cpu, int slot, const char* src) OP_REQUI
             st.v[k].z  = openpete_native_scene_viewz(openpete_worldvz_full(c->sz[k]));
             st.v[k].pvz = st.v[k].z;   /* unshifted: true view-Z */
             st.v[k].u = 0.0f; st.v[k].v = 0.0f;
-            st.v[k].rgba = (c->rgb[k] & 0xFFFFFFu) | 0xFF000000u;
+            st.v[k].rgba = openpete_pcol_rgb8(colour, colour, c->rgb[k] & 0xFFFFFFu) | 0xFF000000u;
         }
         st.textured = 0; st.tpage_x = st.tpage_y = st.clut_x = st.clut_y = st.bpp = 0;
         st.blend = 0;                       /* G3 caps are opaque (code 0x30, ABE clear) */
@@ -861,7 +864,7 @@ static int on_flame_draw(CPUState* cpu, uint32_t addr) {
     if ((feed || verify) && endp > startp) capture_prims(cpu, startp, endp);
 
     if (feed && endp > startp && render_path_enabled(RP_FLAME)) {
-        flame_feed_native(cpu, slot, "hook");     /* native gamestate walk */
+        flame_feed_native(cpu, slot, openpete_mods_player_look.part[OPENPETE_PCOL_FLAME], "hook");   /* native gamestate walk */
     }
 
     if (verify && endp > startp && openpete_frame >= flame_verify_frame()) {
@@ -882,7 +885,8 @@ void flame_reextract(CPUState* cpu, int slot) OP_REQUIRES(sim) {
      * cut shows tick N-1's flame records, whose own drawing decides instead. */
     if (!hook_reextract_ready_held(RP_FLAME, player_records_held_pick())) return;
     if (cpu->read_word(FL_STATE + FL_ACTIVE) == 0) return;   /* not breathing fire */
-    flame_feed_native(cpu, slot, "rx");
+    const player_model_rec_t* rec = player_records_curr(slot);
+    flame_feed_native(cpu, slot, rec ? rec->look.part[OPENPETE_PCOL_FLAME] : 0u, "rx");
 }
 
 /* ---- the sub-tick bracket over one prev/curr pair; documented in flame.h ---- */

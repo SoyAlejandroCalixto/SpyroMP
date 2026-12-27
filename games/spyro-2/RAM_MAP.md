@@ -2693,3 +2693,53 @@ carries the round of the dunk tank and whether the sender has the turn in the tu
   No freeze, nobody moved, same tokens. Later rounds won: gallery 2 and 3, three dunks and coaster 3, the last
   with an injected score. Coaster 2 was not won: without a player's input it crashes, alone as well as in pairs.
 - Balloons and gallery targets stay personal, so a partner does not see them pop.
+
+## Warps between homeworlds and the orb an NPC gives (2026-12-27)
+
+- Game state 0xC, whirlwind warp: entry 0x8001AC40 (a0 = 0 leaves, 1 arrives), update 0x8001AF18. Substep 0x800698F0 is 0
+  while the pad spins Spyro (88 ticks, `g_Spyro +0x260` hides him from tick 60), then state 5 loads. Substep 1 is the
+  arrival: 33 ticks spinning up, then a glide to the landing point, then state 3 with substep 2. **Seen**, both ways.
+- The pad is type 0x23B, update 0x8007540C in Summer Forest. AI +4 = level index it leads to. It despawns on load when
+  0x8006B084 + index is 0 (homeworld not visited yet). Moby 204 leads to Winter Tundra.
+- Game state 8, way into a boss: entry 0x8001A290, update 0x8001A2FC. Type 0x415, Summer Forest 206. Same substeps as a
+  portal (7): 0 sinks into the pad for 17 ticks, 1 to 3 load, 4 falls in at the boss. Ghost falling in **Seen**.
+- NPC gift: the talk state spawns a moby of type 0x80066F94 (0x71 = orb) at tick 30 of phase 3 (0x80067134), at
+  0x80016BF8, state 1. Its parent byte (+0x3A) is the index of the NPC, or 0xFF from moby 255 on (0xB3 for 179 in Glimmer,
+  0xFF for Elora 264). It bounces to Spyro in about 100 ticks and exists on that client only. Near tick 100 a second one in
+  state 0 appears for the local camera. The end is a burst, 0x8003CA00(moby, 4), 32 trails of type 0x81. **Seen**
+- Talisman: any gift other than 0x71 runs phase 4. Ticks 20 to 71 spawn a trail (0x81: AI +0 ticks left, +4 trail handle
+  from 0x800502FC, +8 velocity) that closes in on (7 * NPC + 9 * Spyro) / 16, 0x1C0 above Spyro. At tick 80 the talisman
+  appears there in state 0, with `[0x800670FC](12, 12, moby, 3)`, and bursts near tick 160. **Seen**
+- Dialogue text header: a length byte, then pairs. 0x23 to 0x2D are options, 1 + type gives the talisman, 2 to 9 + type set
+  orb bit 0 to 7. Idol Springs moby 209 gives type 0xD9 at the first talk.
+- Orb update 0x80071AE8 in Summer Forest. Sparkles on each bounce: `[0x800670FC](4, 0xC, moby, 3)`.
+- Mobys with a fixed model (table 0x80068C94 + 4 * type positive: orbs, gems, rocks) go to a second list, drawn by
+  0x80046FD8. Animated ones (negative) are drawn by 0x80044504. The native renderer keeps only the last list of 0x80046FD8
+  and reads the mobys again when it presents the frame.
+- Pairs in both roles: the warp from its pad natively, the talisman of Idol Springs from its real dialogue, the orb with
+  0x80066F94 written during a real talk with Elora (264) and with 179 in Glimmer. Captures of the watching client show the spin, the orb, its sparkles and the level's gems.
+- The warp logs eight "reached no device" reads from 0x80044504 while it loads. The game does it alone too, and with the mod
+  as it was before partners could see the warp. **Seen**
+
+### Spyro's palettes by body part (player colours)
+
+Found by drawing his faces in false colour from several angles and checked in play and at the title (2026-12-27).
+VRAM positions of the 4-bit palettes. The purple of the body (hues 170 to 340) also appears in most of them,
+so the palette names the other part and the hue separates it from the body. `k_palette_part` in
+`games/spyro-2/renderer/layout.c` holds this table.
+
+| Part | Player model (`DrawSpyro`) | Title screen Spyro (moby class 0) |
+|---|---|---|
+| Belly, chest, under the tail | 960,259 / 960,261 / 976,258 / 1008,261 | 752,96 / 848,0 / 944,272 / 704,96 |
+| Wings | 960,260 / 976,257 / 976,259 / 976,260 / 992,259 | 768,96 / 784,96 / 928,264 / 928,272 / 640,96 |
+| Horns | 992,260 | 928,280 |
+| Crest | 1008,260 | 944,264 |
+| Tail tip | 960,257 | 624,96 |
+| Eyes, mouth | 960,258 / 976,261 / 992,261 | 688,96 / 944,280 / 832,0 |
+| Body only | 992,257 / 992,258 / 1008,257 to 1008,259 | 656,96 / 672,96 / 720,96 / 736,96 / 800,96 |
+
+- At the title, 624,96 also covers a small bit of the chest. Its vertex colours are pure greys and the tail tip's are tinted.
+- The flame ribbon (0x80048F04) uses 4-bit palettes named by its texture words at 0x8006AA1C +0x10 and +0x14, and is additive.
+  Its caps have no texture, only vertex colours.
+- The engine's DrawSpyro hook dispatches 0x80041DBC again, so a mod override on it runs inside itself. Ghosts were
+  drawn twice a frame for that reason. The body hid it, but flame and shadow added up.

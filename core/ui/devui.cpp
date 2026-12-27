@@ -3981,6 +3981,11 @@ static void draw_menu_text(void)
             dl->AddRect(ImVec2(kx - kw, y - h * 1.6f), ImVec2(kx + kw, y + h * 1.6f), IM_COL32(20, 10, 32, 255), kw);
             vx = b1 + pad;
         }
+        if (t.chip[i]) {
+            const ImVec2 a(vx, y - t.row_h * 0.30f * H), b(vx + t.row_h * 1.8f * H, y + t.row_h * 0.30f * H);
+            dl->AddRectFilled(a, b, menu_rgb(t.chip[i]));
+            dl->AddRect(a, b, sel ? on : IM_COL32(200, 160, 60, 200));
+        }
         menu_line(dl, t.value[i], (int)strlen(t.value[i]), vx, y, size, x1 - vx - pad * 0.5f, 0.0f, col);
     }
     if (t.sliders) {

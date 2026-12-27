@@ -121,6 +121,10 @@ The save-state keys act only while their cheat is on. OpenPete had them on `1`, 
   gamepad backends. Export `SDL_JOYSTICK_GAMEINPUT=0 SDL_JOYSTICK_WGI=0
   SDL_JOYSTICK_DIRECTINPUT=0` before launching. The virtual pad still works.
   Measured on 2026-12-25: 30 seconds down to 0.2.
+- `build-engine.sh` copies only the files that differ from HEAD. A file put back
+  to its committed version stays modified in `~/openpete`: copy it there by hand.
+- Boot delays in exact steps of 5 s come from SDL's gamepad search, not from
+  loading. The game leaves DirectInput out unless a connected pad needs it.
 - Mod settings: the in-game Apply writes `openpete.toml`, but a prebuilt mod
   (DLL, no `src/`) is never hot-reloaded; only its config is re-parsed. The
   mod polls its settings every 30 ticks (`poll_settings` in `spyro_mp.c`)

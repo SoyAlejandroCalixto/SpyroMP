@@ -332,9 +332,21 @@ static void menu_open_input(void)
     } else {
         if (openpete_key_pressed(OPK_MENU_UP))    openpete_menu_nav(-1);
         if (openpete_key_pressed(OPK_MENU_DOWN))  openpete_menu_nav(+1);
-        if (openpete_key_pressed(OPK_MENU_LEFT))  openpete_menu_adjust(-1);
-        if (openpete_key_pressed(OPK_MENU_RIGHT)) openpete_menu_adjust(+1);
-        if (openpete_key_pressed(OPK_MENU_SELECT)) openpete_menu_activate();
+        const int left = openpete_key_pressed(OPK_MENU_LEFT), right = openpete_key_pressed(OPK_MENU_RIGHT);
+        const int select = openpete_key_pressed(OPK_MENU_SELECT);
+        if (left)  openpete_menu_adjust(-1);
+        /* Cross is Right and Select at once. On the back arrow Right would move
+         * to the X first, and Select would close the menu instead of going back. */
+        if (right && !(select && openpete_menu_on_back())) openpete_menu_adjust(+1);
+        /* A slider keeps moving while its key is held. */
+        static op_time_t slide_at;
+        const op_time_t now = op_now();
+        if (left || right) slide_at = now + STEP_REPEAT_DELAY_NS;
+        else if (openpete_menu_on_slider() && now >= slide_at) {
+            const int dir = openpete_key_down(OPK_MENU_RIGHT) - openpete_key_down(OPK_MENU_LEFT);
+            if (dir) { openpete_menu_adjust(dir); slide_at = now + (op_time_t)40 * 1000 * 1000; }
+        }
+        if (select) openpete_menu_activate();
         /* Pointer: hover, click, wheel, the X glyph. After the
          * keys so a key and a click in one iteration apply in
          * a fixed order. */

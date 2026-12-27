@@ -251,9 +251,10 @@ void openpete_menu_tick(void);
 
 /* Pages of the menu: the settings list, Room Setup (the online mod's
  * session settings, opened from the title screen), Controls (the PSX
- * buttons' keys) and Advanced (free camera, save states, dev overlay). */
+ * buttons' keys), Advanced (free camera, save states, dev overlay) and
+ * Customize (the player's name and colour in the online mod). */
 enum { MENU_PAGE_SETTINGS = 0, MENU_PAGE_ROOM = 1, MENU_PAGE_CONTROLS = 2, MENU_PAGE_ADVANCED = 3,
-       MENU_PAGE_VISUAL = 4, MENU_PAGE_PREFS = 5 };
+       MENU_PAGE_VISUAL = 4, MENU_PAGE_PREFS = 5, MENU_PAGE_CUSTOMIZE = 6 };
 
 /** @brief Open the menu on a page (MENU_PAGE_SETTINGS or MENU_PAGE_ROOM), closing it first if open. Host loop. */
 void openpete_menu_open_page(int page);
@@ -265,6 +266,17 @@ void openpete_menu_request_page(int page);
  * @return 1 when a page was opened. */
 int  openpete_menu_take_page_request(void);
 
+/** @brief Read the colour being chosen on the Customize page.
+ * @param out Receives hue in degrees, saturation and brightness in percent.
+ * @return 1 while the page is open, else 0. */
+int  openpete_menu_player_colour(int out[3]);
+
+/** @brief Report whether the cursor is on a slider, whose value repeats while Left or Right is held. */
+int  openpete_menu_on_slider(void);
+
+/** @brief Report whether the cursor is on the arrow that leaves a subpage. */
+int  openpete_menu_on_back(void);
+
 /** @brief Report whether a text row of the Room Setup page is being typed (the pump then starts text input). */
 int  openpete_menu_text_editing(void);
 
@@ -275,6 +287,7 @@ int  openpete_menu_text_event(int ch);
 /** @brief The rows and the hint of the open menu, for the overlay that writes them in the online mod's body font.
  *
  * The title, the frame and the corner glyphs stay with the 3D text builder. */
+#define OPENPETE_MENU_RAMP 13
 typedef struct {
     int   n;                 /* 0: the menu is closed */
     int   header_back_row;   /* drawn as the corner arrow, not as a row; -1 none */
@@ -285,6 +298,11 @@ typedef struct {
     unsigned char centered[24];
     char  label[24][32], value[24][48];
     char  hint[256];
+    int   sliders;           /* the Customize page's bars; 0 on another page */
+    float bar_x0, bar_x1;    /* their ends, in window heights */
+    float swatch_y0, swatch_y1;
+    struct { int row; float at; uint32_t ramp[OPENPETE_MENU_RAMP]; } slider[3];  /* at: the knob, 0..1; ramp: 0xRRGGBB along the bar */
+    uint32_t swatch[4];      /* the chosen colour, dark to light */
 } openpete_menu_text_t;
 
 /** @brief Fill the text of the open menu, in mixed case; n is 0 when it is closed.

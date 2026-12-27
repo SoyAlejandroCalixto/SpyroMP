@@ -210,16 +210,11 @@ function(_openpete_game_exe_link EXE)
         target_link_options(${EXE} PRIVATE -rdynamic)
     endif()
     if(MINGW)
-        # A distribution build links the GUI subsystem, so no console window
-        # opens for a player (main.cpp reattaches stdout/stderr to the parent
-        # console when launched from a terminal); a dev build links the
-        # console subsystem, so stdout/stderr reach the parent terminal (WSL2
-        # interop included).
-        if(OPENPETE_DIST_PRESET)
-            target_link_options(${EXE} PRIVATE -mwindows)
-        else()
-            target_link_options(${EXE} PRIVATE -mconsole)
-        endif()
+        # The GUI subsystem, so no console window opens for a player.
+        # game_entry.cpp reattaches stdout and stderr to the parent console
+        # when the game is launched from a terminal, and the log file always
+        # holds the same lines.
+        target_link_options(${EXE} PRIVATE -mwindows)
     endif()
     set_target_properties(${EXE} PROPERTIES
         C_STANDARD 99

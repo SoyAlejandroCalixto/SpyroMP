@@ -17,12 +17,13 @@ mods/spyro-mp/build.sh <build>/sdk <game dir>/mods
 
 `<build>/sdk` is the SDK the engine build stages beside `SpyroMP2.exe`; the
 script writes the DLL and `mod.toml` into `<game dir>/mods/spyro-mp/`. Add
-`spyro-mp` to `mods/enabled.txt`. The mod needs mod API 15: the memory card
+`spyro-mp` to `mods/enabled.txt`. The mod needs mod API 19: the memory card
 entries (`card_image_copy`, `card_bind`), the menu pages (`menu_open`), the
 pad filter (`pad_filter`, `pad_unfiltered`) and `moby_cull_append`, which
 lets the remote Sparx join the frame's moby list.
+The Customize page needs `player_colour`, `player_colour_class` and `menu_colour`.
 Use the matching engine build for room controls and text input. All players
-in a room need protocol v7.
+in a room need protocol v12.
 
 ## Title screen
 
@@ -33,13 +34,22 @@ down and cross open the settings menu on that page.
 ## Room Setup
 
 The ROOM SETUP page of the settings menu shows the mod's settings: mode (off,
-host, join), player name, room key, max players and the host address for a
+host, join), room key, max players and the host address for a
 direct connection. Text rows are typed after Enter or cross. Apply saves them;
 within a second the mod sees the change, closes the session and starts the new one. The Mods tab
 of the overlay (M) shows the same settings and the UDP port. Environment variables override the settings for one run:
 `SPYRO_MP_MODE`, `SPYRO_MP_NAME`, `SPYRO_MP_ROOM`, `SPYRO_MP_ADDR`,
 `SPYRO_MP_PORT`, `SPYRO_MP_MAX`. The host can turn **Player Hits** off
 for the room.
+
+## Customize
+
+**Settings > Customize** holds the player name and the colour of your Spyro:
+hue, saturation and brightness. Only the purple changes; belly, horns and wings
+keep their colours. The Spyro of the title screen previews it. Everyone in the room sees it, also while you move a slider.
+The colour is saved on leaving the page and never restarts the session. A new
+name does, like the settings of Room Setup. `SPYRO_MP_COLOUR=hue,saturation,brightness`
+sets the colour for one run.
 
 ## In a room
 

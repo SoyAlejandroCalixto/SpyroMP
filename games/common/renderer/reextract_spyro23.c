@@ -425,6 +425,7 @@ static void player_records_replay(CPUState* cpu, int paired, double alpha) OP_RE
         player_native_set_anim_interp(rec_alpha, lerp && paired);
         player_native_set_anim_pair((lerp && prv->drawn) ? prv->seg : NULL, rec->seg);
         player_native_set_player_slot(k);
+        player_native_set_colour(rec->colour);
         player_reextract_record(cpu, !rec->is_player);
         player_record_shadow(cpu, k, shb, rec_alpha);
         player_records_present_note(k, (const int32_t*)sb);

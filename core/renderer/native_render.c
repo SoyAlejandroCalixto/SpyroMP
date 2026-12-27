@@ -19,6 +19,7 @@
 #include "openpete_str.h"      /* op_appendf: census lines built whole */
 #include "openpete_psx.h"    /* openpete_loop_anchor_ticks: the game tick a scene's render belongs to */
 #include "openpete_native_render.h"
+#include "openpete_player_colour.h"
 #include "openpete_present_thread.h"
 #include "openpete_pace_log.h"
 #include "openpete_perf_stats.h"
@@ -9542,6 +9543,44 @@ static void vram_journal_pop(void)
     s_vj_head = (s_vj_head + 1) % VRAM_JOURNAL; s_vj_n--;
 }
 static void freeze_bd_vram_keep_owed(void);
+
+/* --- the player's own colours ---------------------------------------------
+ * The left half of the rows below the PSX ones, columns 0 to 511, holds the
+ * player model's palettes recoloured, two rows of 32 per colour. They follow
+ * the composed VRAM image, so a level load or a kept backdrop refreshes them.
+ * Under the VRAM mutex: the feeder names palettes, the upload derives them. */
+#define PCLUT_SRC   64
+#define PCLUT_LOOKS 64
+#define PCLUT_ROW_W 512
+static struct { int x, y, read; uint16_t tex[16]; } s_pclut_src[PCLUT_SRC];
+static int s_pclut_nsrc;
+static struct { uint32_t colour, used; uint64_t done; } s_pclut_look[PCLUT_LOOKS];
+static uint16_t s_pclut_px[PCLUT_LOOKS][2 * PCLUT_ROW_W];
+static uint32_t s_pclut_clock;
+
+/** @brief Record the upload of every recoloured palette whose source or colour changed. The caller holds the VRAM mutex. */
+static void pclut_refresh(void)
+{
+    const uint16_t *comp = openpete_vram_composed();
+    for (int i = 0; i < s_pclut_nsrc; i++) {
+        const uint16_t *src = comp + (size_t)s_pclut_src[i].y * NR_VRAM_W + s_pclut_src[i].x;
+        if (s_pclut_src[i].read && memcmp(src, s_pclut_src[i].tex, sizeof s_pclut_src[i].tex) == 0) continue;
+        memcpy(s_pclut_src[i].tex, src, sizeof s_pclut_src[i].tex);
+        s_pclut_src[i].read = 1;
+        for (int k = 0; k < PCLUT_LOOKS; k++) s_pclut_look[k].done &= ~(1ull << i);
+    }
+    const uint64_t all = s_pclut_nsrc >= 64 ? ~0ull : (1ull << s_pclut_nsrc) - 1u;
+    for (int k = 0; k < PCLUT_LOOKS; k++) {
+        if (!s_pclut_look[k].colour || s_pclut_look[k].done == all) continue;
+        for (int i = 0; i < s_pclut_nsrc; i++)
+            for (int t = 0; t < 16; t++)
+                s_pclut_px[k][i * 16 + t] = openpete_pcol_rgb555(s_pclut_look[k].colour, s_pclut_src[i].tex[t]);
+        s_pclut_look[k].done = all;
+        const rhi_rect r = { 0, NR_VRAM_H + 2 * k, PCLUT_ROW_W, 2 };
+        rhi_update_vram_rects_packed(s_nr.dev, s_nr.vram_tex, (const uint8_t *)s_pclut_px[k], sizeof s_pclut_px[k], &r, 1);
+    }
+}
+
 /** @brief Record one VRAM journal entry's upload into the current frame's command buffer and write it into the composed VRAM image.
  *
  * A full entry uploads its whole-VRAM copy, or the mirror when it holds
@@ -9834,6 +9873,7 @@ static void upload_synced_textures(void)
                                      sizeof(uint16_t) * (size_t)r.w * (size_t)r.h, &r, 1);
         s_vram_aux_pending = false;
     }
+    pclut_refresh();
     SDL_UnlockMutex(vram_mx());
 }
 
@@ -9857,6 +9897,7 @@ static uint16_t *vram_kept_begin(const uint16_t *vram)
     memcpy(comp, vram, bytes);
     rhi_update_vram_rects(s_nr.dev, s_nr.vram_tex, comp, &all, 1);
     openpete_vram_composed_bump();
+    pclut_refresh();
     SDL_UnlockMutex(vram_mx());
     return displaced;
 }
@@ -9872,8 +9913,40 @@ static void vram_kept_end(uint16_t *displaced)
     memcpy(comp, displaced, (size_t)NR_VRAM_W * NR_VRAM_H * sizeof *comp);
     rhi_update_vram_rects(s_nr.dev, s_nr.vram_tex, comp, &all, 1);
     openpete_vram_composed_bump();
+    pclut_refresh();
     SDL_UnlockMutex(vram_mx());
     free(displaced);
+}
+
+int openpete_native_player_clut(uint32_t colour, int* clut_x, int* clut_y)
+{
+    const int x = *clut_x, y = *clut_y;
+    if (!colour || x < 0 || y < 0 || x + 16 > NR_VRAM_W || y >= NR_VRAM_H) return 0;
+    SDL_LockMutex(vram_mx());
+    int look = 0, src = 0;
+    while (look < PCLUT_LOOKS && s_pclut_look[look].colour != colour) look++;
+    if (look == PCLUT_LOOKS) {   /* the colour drawn longest ago gives up its rows */
+        look = 0;
+        for (int k = 1; k < PCLUT_LOOKS; k++)
+            if (s_pclut_clock - s_pclut_look[k].used > s_pclut_clock - s_pclut_look[look].used) look = k;
+        s_pclut_look[look].colour = colour;
+        s_pclut_look[look].done = 0;
+        s_pclut_clock++;
+    }
+    s_pclut_look[look].used = s_pclut_clock;
+    while (src < s_pclut_nsrc && (s_pclut_src[src].x != x || s_pclut_src[src].y != y)) src++;
+    if (src == PCLUT_SRC) {   /* full of palettes from scenes gone by: start over */
+        src = s_pclut_nsrc = 0;
+        for (int k = 0; k < PCLUT_LOOKS; k++) s_pclut_look[k].done = 0;
+    }
+    if (src == s_pclut_nsrc) {
+        s_pclut_src[src].x = x; s_pclut_src[src].y = y; s_pclut_src[src].read = 0;
+        s_pclut_nsrc++;
+    }
+    SDL_UnlockMutex(vram_mx());
+    *clut_x = (src & 31) * 16;
+    *clut_y = NR_VRAM_H + 2 * look + (src >> 5);
+    return 1;
 }
 
 void openpete_native_vram_aux_set(const uint8_t* image, size_t bytes)
@@ -15398,6 +15471,8 @@ static int tp_tri_match(const scene_tri_t* st, const psx_material* m,
     }
     const int cly = (m->clut_y - (st->fog_delta & TP_FOG_DELTA_RUNG)) & 0x1FF;
     *cly_out = cly; *u0_out = u0; *v0_out = v0;
+    /* A player's own colour has no art in a pack. */
+    if (m->clut_y >= NR_VRAM_H && m->clut_x < NR_VRAM_AUX_X) return 0;
     int hit = texture_pack_resolve(m->tpage_x, m->tpage_y, m->clut_x, cly,
                                    m->bpp, (int)u0, (int)v0, (int)u1, (int)v1, id);
     if (hit) texture_pack_cat_census(id, st->category, st->tag);

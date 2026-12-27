@@ -772,6 +772,15 @@ extern int openpete_mods_moby_cull_append;
  * for its distance. Sim thread. */
 extern int openpete_mods_player_draw_far;
 
+/* Set by a mod (openpete_mod_api::player_colour) around a player draw: the
+ * packed colour (openpete_player_colour.h) the model is drawn in, 0 for its
+ * own. Sim thread. */
+extern uint32_t openpete_mods_player_colour;
+
+/* Set by a mod (openpete_mod_api::player_colour_class): the moby class drawn
+ * in that colour too, -1 for none. Sim thread. */
+extern int openpete_mods_player_colour_class;
+
 /* ── Config schema ([[config]] rows in mod.toml) ─────────────────────
  * The author declares what is configurable; the ENGINE renders each
  * mod's settings section in the Mods panel from these rows. Values

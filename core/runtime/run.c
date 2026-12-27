@@ -1887,6 +1887,7 @@ static void osd_demo_seed(void) {
  * @return 0 on success, else an OPENPETE_EXIT_* code for the caller to
  *         return. */
 static int run_host_init(const openpete_options_t* opts) {
+    openpete_host_input_choose_pad_search();   /* before PsyCross starts SDL's gamepads */
     memset(&g_game, 0, sizeof(g_game));
     openpete_psx_runtime_init(&g_game.cpu);
     openpete_psx_set_diag_cpu(&g_game.cpu);

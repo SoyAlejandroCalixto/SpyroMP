@@ -63,6 +63,9 @@
 #include "openpete_fatal.h"
 #include "openpete_input_lock.h"
 #include "openpete_launcher_fit.h"
+extern "C" {
+#include "openpete_host_input.h"
+}
 #include "openpete_log.h"
 #include "openpete_native_render.h"
 #include "openpete_time.h"
@@ -903,6 +906,7 @@ int launcher_open(const openpete_options_t* opts, int continues) {
         return -1;
     }
     if (!opts) return -1;
+    openpete_host_input_choose_pad_search();
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         open_failed(std::string("The video system could not start (") + SDL_GetError() + ").",
                     continues);

@@ -3,7 +3,7 @@ id       = "spyro-mp"
 name     = "Spyro online"
 version  = "0.1.0"
 game     = "spyro-2"
-api      = 17
+api      = 19
 sim_mutative = true
 # state and runahead are left undeclared on purpose: the network makes every
 # tick depend on other players, so rewind and runahead stay off while the mod
@@ -86,7 +86,35 @@ key     = "session.name"
 type    = "string"
 default = "Spyro"
 label   = "Player name"
-group   = "Room Setup"
+group   = "Customize"
+
+[[config]]
+key     = "player.hue"
+type    = "int"
+default = 0
+min     = 0
+max     = 355
+label   = "Hue"
+group   = "Customize"
+help    = "Degrees the purple of your Spyro is turned by."
+
+[[config]]
+key     = "player.saturation"
+type    = "int"
+default = 100
+min     = 0
+max     = 200
+label   = "Saturation"
+group   = "Customize"
+
+[[config]]
+key     = "player.brightness"
+type    = "int"
+default = 100
+min     = 40
+max     = 160
+label   = "Brightness"
+group   = "Customize"
 
 [[config]]
 key     = "session.room"

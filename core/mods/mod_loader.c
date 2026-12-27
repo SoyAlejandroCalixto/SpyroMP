@@ -45,7 +45,8 @@
 #include "mod_vec.h"
 #include "mod_bus.h"          /* bus table, snapshot, key table */
 #include "openpete_memcard.h"   /* card_image_copy, card_bind */
-#include "openpete_menu.h"      /* menu_open */
+#include "openpete_menu.h"
+#include "openpete_player_colour.h"      /* menu_open */
 #include "openpete_pad_inject.h" /* pad_filter */
 #include "mod_host_control.h"  /* host-control entries, host hooks, restore */
 #include "mod_prepare.h"       /* the off-thread prepare of a live enable */
@@ -3845,6 +3846,29 @@ static int api_player_draw_far(openpete_mod_t* self, int on) {
     return 0;
 }
 
+uint32_t openpete_mods_player_colour;
+int openpete_mods_player_colour_class = -1;
+
+/* Documented at openpete_mod_api::player_colour. */
+static int api_player_colour(openpete_mod_t* self, int hue, int saturation, int brightness) {
+    (void)self;
+    openpete_mods_player_colour = openpete_pcol_pack(hue, saturation, brightness);
+    return 0;
+}
+
+/* Documented at openpete_mod_api::player_colour_class. */
+static int api_player_colour_class(openpete_mod_t* self, int cls) {
+    (void)self;
+    openpete_mods_player_colour_class = cls;
+    return 0;
+}
+
+/* Documented at openpete_mod_api::menu_colour. */
+static int api_menu_colour(openpete_mod_t* self, int out[3]) {
+    (void)self;
+    return out ? openpete_menu_player_colour(out) : 0;
+}
+
 /* Documented at openpete_mod_api::menu_open. */
 static int api_menu_open(openpete_mod_t* self, const char* page) {
     (void)self;
@@ -3926,6 +3950,9 @@ static int api_menu_open(openpete_mod_t* self, const char* page) {
     X(uint32_t, pad_unfiltered, api_pad_unfiltered, 0xFFFFu, (openpete_mod_t* self), (self)) \
     X(int, moby_cull_append, api_moby_cull_append, -1, (openpete_mod_t* self, int on), (self, on)) \
     X(int, player_draw_far, api_player_draw_far, -1, (openpete_mod_t* self, int on), (self, on)) \
+    X(int, player_colour, api_player_colour, -1, (openpete_mod_t* self, int hue, int saturation, int brightness), (self, hue, saturation, brightness)) \
+    X(int, menu_colour, api_menu_colour, 0, (openpete_mod_t* self, int out[3]), (self, out)) \
+    X(int, player_colour_class, api_player_colour_class, -1, (openpete_mod_t* self, int cls), (self, cls)) \
     X(int, card_block_read, api_card_block_read, -1, (openpete_mod_t* self, int slot, const char* name, void* dst, uint32_t bytes), (self, slot, name, dst, bytes)) \
     X(int, card_block_store, api_card_block_store, -1, (openpete_mod_t* self, int slot, const char* name, const void* src, const void* expected, uint32_t bytes), (self, slot, name, src, expected, bytes))
 

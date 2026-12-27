@@ -3936,6 +3936,8 @@ static void menu_line(ImDrawList *dl, const char *s, int n, float x, float y, fl
     dl->AddText(s_menu_font, size, p, col, s, s + n);
 }
 
+static ImU32 menu_rgb(uint32_t c) { return IM_COL32((c >> 16) & 255u, (c >> 8) & 255u, c & 255u, 255); }
+
 /** @brief Draw the settings menu's rows and, in a box under them, the wrapped hint of the row under the cursor. */
 static void draw_menu_text(void)
 {
@@ -3964,7 +3966,28 @@ static void draw_menu_text(void)
             continue;
         }
         menu_line(dl, t.label[i], (int)strlen(t.label[i]), t.label_x * H, y, size, t.label_x * H - x0 - pad * 0.5f, 1.0f, col);
-        menu_line(dl, t.value[i], (int)strlen(t.value[i]), t.value_x * H, y, size, x1 - t.value_x * H - pad * 0.5f, 0.0f, col);
+        float vx = t.value_x * H;
+        for (int k = 0; k < t.sliders; k++) {
+            if (t.slider[k].row != i) continue;
+            const float b0 = t.bar_x0 * H, b1 = t.bar_x1 * H, h = t.row_h * 0.22f * H;
+            const float cell = (b1 - b0) / (float)(OPENPETE_MENU_RAMP - 1);
+            for (int c = 0; c + 1 < OPENPETE_MENU_RAMP; c++) {
+                const ImU32 l = menu_rgb(t.slider[k].ramp[c]), r = menu_rgb(t.slider[k].ramp[c + 1]);
+                dl->AddRectFilledMultiColor(ImVec2(b0 + cell * (float)c, y - h), ImVec2(b0 + cell * (float)(c + 1), y + h), l, r, r, l);
+            }
+            dl->AddRect(ImVec2(b0, y - h), ImVec2(b1, y + h), IM_COL32(20, 10, 32, 230));
+            const float kx = b0 + (b1 - b0) * t.slider[k].at, kw = 0.004f * H;
+            dl->AddRectFilled(ImVec2(kx - kw, y - h * 1.6f), ImVec2(kx + kw, y + h * 1.6f), on, kw);
+            dl->AddRect(ImVec2(kx - kw, y - h * 1.6f), ImVec2(kx + kw, y + h * 1.6f), IM_COL32(20, 10, 32, 255), kw);
+            vx = b1 + pad;
+        }
+        menu_line(dl, t.value[i], (int)strlen(t.value[i]), vx, y, size, x1 - vx - pad * 0.5f, 0.0f, col);
+    }
+    if (t.sliders) {
+        const float w = (t.bar_x1 - t.bar_x0) * H / 4.0f, sx = mid - 2.0f * w;
+        for (int c = 0; c < 4; c++)
+            dl->AddRectFilled(ImVec2(sx + w * (float)c, t.swatch_y0 * H), ImVec2(sx + w * (float)(c + 1), t.swatch_y1 * H), menu_rgb(t.swatch[c]));
+        dl->AddRect(ImVec2(sx, t.swatch_y0 * H), ImVec2(sx + 4.0f * w, t.swatch_y1 * H), IM_COL32(200, 160, 60, 200));
     }
 
     if (!t.hint[0]) return;

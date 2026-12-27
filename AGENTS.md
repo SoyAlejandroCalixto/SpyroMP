@@ -373,6 +373,10 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - When a copy of a lift or door can be blocked by the local player, keep the wanted position until
   the copy reaches it. A single order that is refused leaves both clients on different floors.
 
+- The engine can read what a mod sets for a draw before the mod's override of that draw runs.
+  Set it before calling the draw, not inside the override. Compare how each player sees
+  themselves as well as the partner, since only one of the two may fail.
+
 ## Owner rules
 
 - Everyone plays in the same world. Any state that matters stays identical on every

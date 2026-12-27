@@ -12,6 +12,7 @@
 // builder, both reading the layout and row strings defined here.
 
 #include "openpete_menu.h"
+#include "openpete_player_colour.h"
 #include "openpete.h"                /* openpete_options_t, openpete_set_render_fps */
 #include "openpete_native_render.h"  /* set_aspect / set_ssaa / set_vsync */
 #include "openpete_log.h"
@@ -39,7 +40,7 @@
 /* --- rows ---------------------------------------------------------------- */
 enum { ROW_DISPLAY, ROW_ASPECT, ROW_FPS, ROW_FOV, ROW_SHOWFPS, ROW_VSYNC, ROW_SSAA,
        ROW_WOBBLE, ROW_PIXEL, ROW_TEXMAP, ROW_DITHER, ROW_LOD, ROW_FOG,
-       ROW_VISUAL, ROW_PREFS, ROW_CONTROLS, ROW_ADVANCED, ROW_QUIT,
+       ROW_VISUAL, ROW_PREFS, ROW_CUSTOMIZE, ROW_CONTROLS, ROW_ADVANCED, ROW_QUIT,
        ROW_COUNT,
        /* MODSEL/MODEN are parked past ROW_COUNT: hidden from display +
         * navigation, but their plumbing stays live and compiled - the case
@@ -49,8 +50,9 @@ enum { ROW_DISPLAY, ROW_ASPECT, ROW_FPS, ROW_FOV, ROW_SHOWFPS, ROW_VSYNC, ROW_SS
        ROW_MODSEL, ROW_MODEN, ROW_FREECAM };
 
 static const char* const ROW_LABEL[ROW_COUNT] = {
-    "DISPLAY", "ASPECT", "FPS LIMIT", "FOV", "SHOW FPS", "VSYNC", "SSAA", "WOBBLE",
-    "PIXELATION", "TEXTURES", "DITHER", "LOD", "FOG", "VISUAL", "PREFERENCES",
+    "WINDOW MODE", "ASPECT", "FPS LIMIT", "FOV", "SHOW FPS", "VSYNC", "SSAA", "WOBBLE",
+    "PIXELATION", "TEXTURES", "DITHER", "LOD", "FOG", "DISPLAY", "PREFERENCES",
+    "CUSTOMIZE",
     "CONTROLS", "CHEATS", "EXIT GAME",
 };
 
@@ -83,6 +85,7 @@ ROW_SURFACE[ROW_FREECAM + 1] = {
     [ROW_FOG]     = { "menu.fog",        "fog",              "Fade distant scenery like the original game.",                            1 },
     [ROW_VISUAL]  = { "menu.visual",     NULL,               "Screen, picture quality and the original PlayStation look.",                    0 },
     [ROW_PREFS]   = { "menu.prefs",      NULL,               "Frame rate and camera view.",             0 },
+    [ROW_CUSTOMIZE] = { "menu.customize", NULL,              "Your name and the colour of your Spyro. Everyone in the room sees them.",  0 },
     [ROW_CONTROLS] = { "menu.controls",  NULL,               "Choose the key and the controller button of each action.",                 0 },
     [ROW_ADVANCED] = { "menu.advanced",  NULL,               "Extra commands for your room, abilities and testing tools.",     0 },
     [ROW_QUIT]    = { "menu.quit",       NULL,               "Close the game and go back to your desktop.",                           0 },
@@ -308,6 +311,7 @@ static const char* value_str(int row, char* buf, int buflen) {
     case ROW_CONTROLS: return "";
     case ROW_VISUAL:   return "";
     case ROW_PREFS:    return "";
+    case ROW_CUSTOMIZE: return "";
     case ROW_QUIT:     return "";   /* centered: the label IS the row */
     case ROW_MODSEL: {
         const char* id = openpete_mods_id(s_modsel_idx);
@@ -360,8 +364,9 @@ static int s_page;   /* MENU_PAGE_*; the sub-pages are defined further down */
  * sections, VISUAL and PREFERENCES list the value rows. Each table maps a
  * page's visible index to its ROW_* row; -1 is the page's BACK row. */
 static const int SET_MAIN[] = { ROW_VISUAL, ROW_PREFS, ROW_CONTROLS, ROW_ADVANCED, ROW_QUIT };
-/* With the online mod, CHEATS is a section of Room Setup instead. */
-static const int SET_MAIN_MOD[] = { ROW_VISUAL, ROW_PREFS, ROW_CONTROLS, ROW_QUIT };
+/* With the online mod, CHEATS is a section of Room Setup instead, and the
+ * player has a name and a colour. */
+static const int SET_MAIN_MOD[] = { ROW_CUSTOMIZE, ROW_VISUAL, ROW_PREFS, ROW_CONTROLS, ROW_QUIT };
 static const int SET_VIS[]  = { ROW_DISPLAY, ROW_ASPECT, ROW_VSYNC, ROW_SSAA, ROW_WOBBLE, ROW_PIXEL,
                                 ROW_TEXMAP, ROW_DITHER, ROW_LOD, ROW_FOG, -1 };
 static const int SET_PREF[] = { ROW_FPS, ROW_SHOWFPS, ROW_FOV, -1 };
@@ -388,8 +393,10 @@ static int set_row(int i) {
 
 /** @brief The visible index of a ROW_* row on the main settings page. */
 static int set_main_index(int row) {
-    for (int i = 0; i < N_OF(SET_MAIN); i++)
-        if (SET_MAIN[i] == row) return i;
+    const int mod = openpete_mods_is_enabled("spyro-mp");
+    const int* t = mod ? SET_MAIN_MOD : SET_MAIN;
+    for (int i = 0; i < (mod ? N_OF(SET_MAIN_MOD) : N_OF(SET_MAIN)); i++)
+        if (t[i] == row) return i;
     return 0;
 }
 
@@ -493,6 +500,7 @@ static void apply_row(int row, int step) {
     case ROW_VISUAL:   openpete_menu_open_page(MENU_PAGE_VISUAL);   return;
     case ROW_PREFS:    openpete_menu_open_page(MENU_PAGE_PREFS);    return;
     case ROW_ADVANCED: openpete_menu_open_page(MENU_PAGE_ADVANCED); return;
+    case ROW_CUSTOMIZE: openpete_menu_open_page(MENU_PAGE_CUSTOMIZE); return;
     case ROW_CONTROLS: openpete_menu_open_page(MENU_PAGE_CONTROLS); return;
     case ROW_QUIT:     exit_game();     return;
     default:           return;
@@ -606,21 +614,21 @@ static int64_t wheel_notches(int64_t total) {
  * A second page of this menu: the online mod's (spyro-mp) session settings,
  * opened from the title screen's Room Setup entry (openpete_menu_open_page).
  * Its values are the mod's [[config]] rows; APPLY writes them and the mod
- * reloads, which restarts its session. Text rows (name, room key, host
+ * reloads, which restarts its session. Text rows (room key, host
  * address) are typed: Enter or a click starts, Enter keeps, Escape drops.
  * Typed characters come from the event pump (openpete_menu_text_event). */
-enum { RR_MODE, RR_NAME, RR_KEY, RR_MAX, RR_ADDR, RR_INTERACTIONS, RR_CHEATS, RR_APPLY, RR_BACK, RR_COUNT };
+enum { RR_MODE, RR_KEY, RR_MAX, RR_ADDR, RR_INTERACTIONS, RR_CHEATS, RR_APPLY, RR_BACK, RR_COUNT };
 static const char* const RR_LABEL[RR_COUNT] = {
-    "MODE", "NAME", "ROOM KEY", "MAX PLAYERS", "HOST ADDRESS", "PLAYER HITS", "CHEATS", "APPLY", "BACK",
+    "MODE", "ROOM KEY", "MAX PLAYERS", "HOST ADDRESS", "PLAYER HITS", "CHEATS", "APPLY", "BACK",
 };
 static const char* const RR_HINT[RR_COUNT] = {
-    "Off plays alone. Host opens a room for your friends. Join enters the room of a friend.", "The name other players see over your Spyro.",
+    "Off plays alone. Host opens a room for your friends. Join enters the room of a friend.",
     "A secret word for your room. Everyone who types the same key plays together.", "How many players fit in your room, counting you. Only matters when you host.",
     "Only needed to join without a room key. Type the IP address of the host.", "Let players push each other with their attacks. The host decides for the whole room.",
     "Extra commands for your room, abilities and testing tools.", "Save these settings and use them from now on.", "Return to the title screen. Changes you did not apply are lost.",
 };
 static const char* const RR_KEY_NAME[RR_COUNT] = {
-    "session.mode", "session.name", "session.room", "session.max_players", "direct.address",
+    "session.mode", "session.room", "session.max_players", "direct.address",
     "session.interactions", NULL, NULL, NULL,
 };
 #define ROOM_MOD_ID "spyro-mp"
@@ -650,7 +658,7 @@ static int room_mod_index(void) {
     return -1;
 }
 
-static int room_text_row(int row) { return row == RR_NAME || row == RR_KEY || row == RR_ADDR; }
+static int room_text_row(int row) { return row == RR_KEY || row == RR_ADDR; }
 
 static int room_action_only(int row) { return room_text_row(row) || row == RR_CHEATS || row == RR_APPLY || row == RR_BACK; }
 
@@ -683,31 +691,43 @@ static void room_apply(void) {
         openpete_osd_notify("host", "menu.room", 0, "The online mod is not installed");
         return;
     }
-    openpete_mods_cfg_edit_t e[6];
+    openpete_mods_cfg_edit_t e[5];
     memset(e, 0, sizeof e);
     e[0].key = RR_KEY_NAME[RR_MODE]; e[0].type = 's'; e[0].sval = ROOM_MODES[s_room_mode];
-    e[1].key = RR_KEY_NAME[RR_NAME]; e[1].type = 's'; e[1].sval = s_room_text[RR_NAME];
-    e[2].key = RR_KEY_NAME[RR_KEY];  e[2].type = 's'; e[2].sval = s_room_text[RR_KEY];
-    e[3].key = RR_KEY_NAME[RR_MAX];  e[3].type = 'i'; e[3].ival = s_room_max;
-    e[4].key = RR_KEY_NAME[RR_ADDR]; e[4].type = 's'; e[4].sval = s_room_text[RR_ADDR];
-    e[5].key = RR_KEY_NAME[RR_INTERACTIONS]; e[5].type = 'b'; e[5].ival = s_room_interactions;
-    const int rc = openpete_mods_cfg_apply(mi, 6, e);
+    e[1].key = RR_KEY_NAME[RR_KEY];  e[1].type = 's'; e[1].sval = s_room_text[RR_KEY];
+    e[2].key = RR_KEY_NAME[RR_MAX];  e[2].type = 'i'; e[2].ival = s_room_max;
+    e[3].key = RR_KEY_NAME[RR_ADDR]; e[3].type = 's'; e[3].sval = s_room_text[RR_ADDR];
+    e[4].key = RR_KEY_NAME[RR_INTERACTIONS]; e[4].type = 'b'; e[4].ival = s_room_interactions;
+    const int rc = openpete_mods_cfg_apply(mi, 5, e);
     OPL_INFO_F("menu", "room setup: apply mode=%s -> %d", ROOM_MODES[s_room_mode], rc);
     openpete_osd_notify("host", "menu.room", 0,
                         rc != 0 ? "Couldn't save the room settings" : s_room_mode == 0 ? "Playing alone"
                                 : s_room_mode == 1 ? "Saved. Your room opens when you start playing" : "Looking for the host...");
 }
 
+/* The Customize page's rows; its NAME is typed like Room Setup's text. */
+#define CU_NAME_MAX 15   /* the mod's names hold 15 letters */
+enum { CU_NAME, CU_HUE, CU_SAT, CU_VAL, CU_RESET, CU_BACK, CU_COUNT };
+static char s_cu_name[ROOM_TEXT_CAP];
+
+/** @brief The stored text of a typed row on the current page. */
+static char* edit_text(int row) { return s_page == MENU_PAGE_CUSTOMIZE ? s_cu_name : s_room_text[row]; }
+
+/** @brief Report whether a row of the current page is typed. */
+static int page_text_row(int row) {
+    return (s_page == MENU_PAGE_ROOM && room_text_row(row)) || (s_page == MENU_PAGE_CUSTOMIZE && row == CU_NAME);
+}
+
 static void room_edit_begin(int row) {
     s_edit_row = row;
-    snprintf(s_edit_buf, sizeof s_edit_buf, "%s", s_room_text[row]);
+    snprintf(s_edit_buf, sizeof s_edit_buf, "%s", edit_text(row));
     SDL_LockSpinlock(&s_typed_lock);
     s_typed_n = 0;
     SDL_UnlockSpinlock(&s_typed_lock);
 }
 
 static void room_edit_end(int keep) {
-    if (s_edit_row >= 0 && keep) snprintf(s_room_text[s_edit_row], ROOM_TEXT_CAP, "%s", s_edit_buf);
+    if (s_edit_row >= 0 && keep) snprintf(edit_text(s_edit_row), ROOM_TEXT_CAP, "%s", s_edit_buf);
     s_edit_row = -1;
 }
 
@@ -726,11 +746,11 @@ static void room_take_typed(void) {
         if (c == '\b') { if (len) s_edit_buf[len - 1] = 0; }
         else if (c == '\r') room_edit_end(1);
         else if (c == 27) room_edit_end(0);
-        else if (len + 1 < sizeof s_edit_buf && len < 20) { s_edit_buf[len] = c; s_edit_buf[len + 1] = 0; }
+        else if (len + 1 < sizeof s_edit_buf && len < (s_page == MENU_PAGE_CUSTOMIZE ? CU_NAME_MAX : 20)) { s_edit_buf[len] = c; s_edit_buf[len + 1] = 0; }
     }
 }
 
-int openpete_menu_text_editing(void) { return s_open && s_page == MENU_PAGE_ROOM && s_edit_row >= 0; }
+int openpete_menu_text_editing(void) { return s_open && s_edit_row >= 0; }
 
 int openpete_menu_text_event(int ch) {
     if (!openpete_menu_text_editing()) return 0;
@@ -752,7 +772,6 @@ static const char* room_value(int row, char* buf, int buflen) {
     case RR_MAX:  snprintf(buf, (size_t)buflen, "%d", s_room_max); return buf;
     case RR_INTERACTIONS: return s_room_interactions ? "ON" : "OFF";
     case RR_KEY:  return s_room_text[RR_KEY][0] ? "HIDDEN" : "NONE";
-    case RR_NAME:
     case RR_ADDR:
         snprintf(buf, (size_t)buflen, "%s", s_room_text[row]);
         for (char* p = buf; *p; p++) if (*p >= 'a' && *p <= 'z') *p -= 32;
@@ -787,6 +806,141 @@ static void room_activate(void) {
     } else if (s_cursor == RR_BACK) {
         openpete_menu_toggle();
     }
+}
+
+/* --- CUSTOMIZE page -------------------------------------------------------
+ * The player's name and colour in the online mod. The colour is seen at once
+ * (the mod reads openpete_menu_player_colour while the page is open) and
+ * leaving the page saves what changed to the mod's [[config]] rows. */
+static const char* const CU_LABEL[CU_COUNT] = { "NAME", "HUE", "SATURATION", "BRIGHTNESS", "ORIGINAL COLOUR", "BACK" };
+static const char* const CU_HINT[CU_COUNT] = {
+    "The name other players see over your Spyro.",
+    "Turn the purple of your Spyro into another colour. Belly, horns and wings keep theirs.",
+    "How strong the colour is. At 0 your Spyro is grey.",
+    "How light or dark the colour is.",
+    "Give your Spyro his purple back.",
+    "Return to the settings.",
+};
+static const char* const CU_KEY[4] = { "session.name", "player.hue", "player.saturation", "player.brightness" };
+static const struct { int lo, hi, normal; } CU_RANGE[3] = {
+    { 0, 360 - OPENPETE_PCOL_HUE_STEP, 0 }, { 0, OPENPETE_PCOL_SAT_MAX, 100 },
+    { OPENPETE_PCOL_VAL_MIN, OPENPETE_PCOL_VAL_MAX, 100 },
+};
+static int  s_cu_colour[3] = { 0, 100, 100 };
+static int  s_cu_saved[3];
+static char s_cu_saved_name[ROOM_TEXT_CAP];
+static int  s_cu_drag = -1;               /* the slider the mouse holds */
+#define CU_BAR_X0 0.340f
+#define CU_BAR_X1 0.455f
+
+static int cu_slider(int row) { return row >= CU_HUE && row <= CU_VAL ? row - CU_HUE : -1; }
+
+static void cu_load(void) {
+    const int mi = room_mod_index();
+    const int rows = mi < 0 ? 0 : openpete_mods_cfg_row_count(mi);
+    s_cu_drag = -1;
+    for (int r = 0; r < rows; r++) {
+        openpete_mods_cfg_row_t row;
+        if (!openpete_mods_cfg_row(mi, r, &row) || !row.key) continue;
+        if (strcmp(row.key, CU_KEY[0]) == 0)
+            snprintf(s_cu_name, sizeof s_cu_name, "%.*s", CU_NAME_MAX, row.sval ? row.sval : "");
+        for (int k = 0; k < 3; k++)
+            if (strcmp(row.key, CU_KEY[k + 1]) == 0)
+                s_cu_colour[k] = openpete_pcol_clamp((int)row.ival, CU_RANGE[k].lo, CU_RANGE[k].hi);
+    }
+    memcpy(s_cu_saved, s_cu_colour, sizeof s_cu_saved);
+    memcpy(s_cu_saved_name, s_cu_name, sizeof s_cu_saved_name);
+}
+
+/** @brief Write the rows that changed into the mod's config. */
+static void cu_save(void) {
+    openpete_mods_cfg_edit_t e[4];
+    int n = 0;
+    memset(e, 0, sizeof e);
+    if (!s_cu_name[0]) snprintf(s_cu_name, sizeof s_cu_name, "SPYRO");
+    if (strcmp(s_cu_name, s_cu_saved_name) != 0) { e[n].key = CU_KEY[0]; e[n].type = 's'; e[n++].sval = s_cu_name; }
+    for (int k = 0; k < 3; k++)
+        if (s_cu_colour[k] != s_cu_saved[k]) { e[n].key = CU_KEY[k + 1]; e[n].type = 'i'; e[n++].ival = s_cu_colour[k]; }
+    if (!n) return;
+    const int rc = openpete_mods_cfg_apply(room_mod_index(), n, e);   /* host-control: exempt: mod config */
+    OPL_INFO_F("menu", "customize: hue=%d saturation=%d brightness=%d -> %d",
+               s_cu_colour[0], s_cu_colour[1], s_cu_colour[2], rc);
+    if (rc != 0) openpete_osd_notify("host", "menu.customize", 0, "Couldn't save your Spyro");
+}
+
+int openpete_menu_player_colour(int out[3]) {
+    if (!s_open || s_page != MENU_PAGE_CUSTOMIZE) return 0;
+    memcpy(out, s_cu_colour, sizeof s_cu_colour);
+    return 1;
+}
+
+int openpete_menu_on_slider(void) {
+    return s_open && s_page == MENU_PAGE_CUSTOMIZE && s_edit_row < 0 && cu_slider(s_cursor) >= 0;
+}
+
+static void cu_adjust(int step) {
+    const int k = cu_slider(s_cursor);
+    if (k < 0) return;
+    s_cu_colour[k] += step * 5;
+    if (k == 0) s_cu_colour[0] = (s_cu_colour[0] + 360) % 360;
+    else s_cu_colour[k] = openpete_pcol_clamp(s_cu_colour[k], CU_RANGE[k].lo, CU_RANGE[k].hi);
+}
+
+/** @brief Move a slider to a point of its bar.
+ * @param k The slider.
+ * @param x The pointer, in window heights. */
+static void cu_point(int k, float x) {
+    float at = (x - CU_BAR_X0) / (CU_BAR_X1 - CU_BAR_X0);
+    at = at < 0.0f ? 0.0f : at > 1.0f ? 1.0f : at;
+    s_cu_colour[k] = CU_RANGE[k].lo + 5 * (int)(at * (float)((CU_RANGE[k].hi - CU_RANGE[k].lo) / 5) + 0.5f);
+}
+
+static void cu_activate(void) {
+    if (s_cursor == CU_NAME) {
+        if (s_edit_row == CU_NAME) room_edit_end(1);
+        else room_edit_begin(CU_NAME);
+    } else if (s_cursor == CU_RESET) {
+        for (int k = 0; k < 3; k++) s_cu_colour[k] = CU_RANGE[k].normal;
+    } else if (s_cursor == CU_BACK) {
+        openpete_menu_open_page(MENU_PAGE_SETTINGS);
+        s_cursor = set_main_index(ROW_CUSTOMIZE);
+    }
+}
+
+static const char* cu_value(int row, char* buf, int buflen) {
+    if (row == CU_NAME && s_edit_row == CU_NAME) snprintf(buf, (size_t)buflen, "%s-", s_edit_buf);
+    else if (row == CU_NAME) {
+        snprintf(buf, (size_t)buflen, "%s", s_cu_name[0] ? s_cu_name : "SPYRO");
+        for (char* p = buf; *p; p++) if (*p >= 'a' && *p <= 'z') *p -= 32;
+    } else if (cu_slider(row) >= 0) snprintf(buf, (size_t)buflen, row == CU_HUE ? "%d" : "%d%%", s_cu_colour[cu_slider(row)]);
+    else return "";
+    return buf;
+}
+
+/** @brief The body's purple at a brightness, in a colour of the page, as 0xRRGGBB. */
+static uint32_t cu_shade(const int c[3], float light) {
+    float rgb[3] = { 0.60f * light, 0.44f * light, 0.86f * light };
+    openpete_pcol_apply(openpete_pcol_pack(c[0], c[1], c[2]), rgb);
+    return (uint32_t)(rgb[0] * 255.0f) << 16 | (uint32_t)(rgb[1] * 255.0f) << 8 | (uint32_t)(rgb[2] * 255.0f);
+}
+
+static void cu_text(openpete_menu_text_t* out) {
+    out->sliders = 3;
+    out->bar_x0 = CU_BAR_X0; out->bar_x1 = CU_BAR_X1;
+    for (int k = 0; k < 3; k++) {
+        const int lo = CU_RANGE[k].lo, hi = CU_RANGE[k].hi;
+        out->slider[k].row = CU_HUE + k;
+        out->slider[k].at = (float)(s_cu_colour[k] - lo) / (float)(hi - lo);
+        for (int i = 0; i < OPENPETE_MENU_RAMP; i++) {
+            int c[3] = { s_cu_colour[0], s_cu_colour[1], s_cu_colour[2] };
+            c[k] = lo + (hi - lo) * i / (OPENPETE_MENU_RAMP - 1);
+            out->slider[k].ramp[i] = cu_shade(c, 1.0f);
+        }
+    }
+    for (int i = 0; i < 4; i++) out->swatch[i] = cu_shade(s_cu_colour, 0.46f + 0.18f * (float)i);
+    out->swatch_y0 = out->row_y[CU_RESET] + out->row_h * 1.0f;
+    out->swatch_y1 = out->swatch_y0 + out->row_h * 1.6f;
+    out->hint_y0 = out->swatch_y1 + out->row_h * 0.4f;
 }
 
 /* --- CONTROLS page -------------------------------------------------------
@@ -1009,6 +1163,7 @@ static void ad_activate(void) {
 static int page_rows(void) {
     switch (s_page) {
     case MENU_PAGE_ROOM:     return RR_COUNT;
+    case MENU_PAGE_CUSTOMIZE: return CU_COUNT;
     case MENU_PAGE_CONTROLS: return CT_COUNT;
     case MENU_PAGE_ADVANCED: return ad_back_row() + 1;
     default: { int n; (void)set_table(&n); return n; }
@@ -1018,6 +1173,7 @@ static int page_rows(void) {
 static int page_back_row(void) {
     switch (s_page) {
     case MENU_PAGE_ROOM:     return RR_BACK;
+    case MENU_PAGE_CUSTOMIZE: return CU_BACK;
     case MENU_PAGE_CONTROLS: return CT_BACK;
     case MENU_PAGE_ADVANCED: return ad_back_row();
     default: { int n; (void)set_table(&n); return n - 1; }   /* EXIT or BACK, the last row */
@@ -1038,11 +1194,12 @@ static void log_page_state(const char* what) {
  * @return Non-zero for DISPLAY, ADVANCED and EXIT. */
 static int row_action_only(int row) {
     if (s_page == MENU_PAGE_ROOM) return room_action_only(row);
+    if (s_page == MENU_PAGE_CUSTOMIZE) return cu_slider(row) < 0;
     if (s_page == MENU_PAGE_CONTROLS) return 1;
     if (s_page == MENU_PAGE_ADVANCED) return row == ad_back_row();
     row = set_row(row);
     return row < 0 || row == ROW_DISPLAY || row == ROW_VISUAL || row == ROW_PREFS ||
-           row == ROW_CONTROLS || row == ROW_ADVANCED || row == ROW_QUIT;
+           row == ROW_CUSTOMIZE || row == ROW_CONTROLS || row == ROW_ADVANCED || row == ROW_QUIT;
 }
 
 /* The close glyph's drawn ink, in overlay units, as the text builder emitted
@@ -1058,6 +1215,10 @@ static float s_row_cap_drawn;
 static int s_close_sel;
 
 int openpete_menu_close_hovered(void) { return s_open && s_close_sel; }
+
+int openpete_menu_on_back(void) {
+    return s_open && !s_close_sel && s_page != MENU_PAGE_SETTINGS && s_page != MENU_PAGE_ROOM && s_cursor == page_back_row();
+}
 
 void openpete_menu_note_row_cap(float cap_h) {
     s_row_cap_drawn = cap_h > 0.0f ? cap_h : 0.0f;
@@ -1103,7 +1264,7 @@ void openpete_menu_mouse_poll(void) {
     for (int b = 0; b < OPENPETE_MOUSE_BUTTONS; b++)
         press[b] = openpete_host_mouse_press_total(b);
     const int64_t wheel = openpete_host_mouse_wheel_total();
-    const int64_t left  = (int64_t)(press[OPENPETE_MOUSE_BTN_LEFT]  - s_m_press[OPENPETE_MOUSE_BTN_LEFT]);
+    int64_t left        = (int64_t)(press[OPENPETE_MOUSE_BTN_LEFT]  - s_m_press[OPENPETE_MOUSE_BTN_LEFT]);
     const int64_t right = (int64_t)(press[OPENPETE_MOUSE_BTN_RIGHT] - s_m_press[OPENPETE_MOUSE_BTN_RIGHT]);
     const int64_t notch = wheel_notches(wheel) - wheel_notches(s_m_wheel);
     memcpy(s_m_press, press, sizeof press);
@@ -1142,6 +1303,17 @@ void openpete_menu_mouse_poll(void) {
         }
     }
 
+    if (s_page == MENU_PAGE_CUSTOMIZE) {
+        const int k = hit >= 0 ? cu_slider(hit) : -1;
+        if (left > 0 && k >= 0 && !in_close) {
+            if (hit != s_cursor) openpete_menu_set_cursor(hit);
+            s_cu_drag = x >= CU_BAR_X0 - 0.015f && x <= CU_BAR_X1 + 0.015f ? k : -1;
+            if (s_cu_drag >= 0) cu_point(k, x);
+            left = 0;
+        } else if (s_cu_drag >= 0 && (st.buttons & OPENPETE_MOUSE_LEFT)) cu_point(s_cu_drag, x);
+        else s_cu_drag = -1;
+    }
+
     for (int64_t n = 0; n < left; n++) {
         if (in_close) {
             openpete_host_mouse_probe_log("menu", "click X -> close");
@@ -1153,7 +1325,7 @@ void openpete_menu_mouse_poll(void) {
             continue;
         }
         if (hit != s_cursor) openpete_menu_set_cursor(hit);
-        if (openpete_menu_row_centered(hit) || (s_page == MENU_PAGE_ROOM && room_text_row(hit)) ||
+        if (openpete_menu_row_centered(hit) || page_text_row(hit) ||
             s_page == MENU_PAGE_CONTROLS) {
             openpete_host_mouse_probe_log("menu", "click row=%d -> activate", hit);
             openpete_menu_activate();
@@ -1207,6 +1379,7 @@ int openpete_menu_toggle(void) {
             if (!s_room_draft) room_load();
             s_room_draft = 0;
         }
+        if (s_page == MENU_PAGE_CUSTOMIZE) cu_load();
         menu_mouse_snap();   /* a press before this open is not a click */
         log_state("opened");
     } else {
@@ -1215,6 +1388,7 @@ int openpete_menu_toggle(void) {
         openpete_host_input_withhold();
         for (int b = KM_MOUSE_LEFT; b <= KM_MOUSE_X2; b++) openpete_keymap_consume_input(KM_SRC_MOUSEBTN, b);
         room_edit_end(0);
+        if (s_page == MENU_PAGE_CUSTOMIZE) cu_save();
         s_room_draft = 0;
         if (s_ct_pending >= 0) { openpete_rebind_request_cancel("menu"); s_ct_pending = -1; }   /* host-control: exempt: key bindings */
         if (s_page != MENU_PAGE_SETTINGS) { s_page = MENU_PAGE_SETTINGS; s_cursor = 0; }
@@ -1295,7 +1469,7 @@ void openpete_menu_get_layout(openpete_menu_layout_t* out) {
     out->close_x     = out->panel_x1 - close_pad - close_cap;
     out->close_y     = out->panel_y0 + close_pad;
     const int subpage = s_page == MENU_PAGE_CONTROLS || s_page == MENU_PAGE_ADVANCED ||
-                        s_page == MENU_PAGE_VISUAL || s_page == MENU_PAGE_PREFS;
+                        s_page == MENU_PAGE_VISUAL || s_page == MENU_PAGE_PREFS || s_page == MENU_PAGE_CUSTOMIZE;
     out->header_back_row = subpage ? quit : -1;
     out->header_back_w = close_cap * OPENPETE_MENU_BACK_ASPECT;
     out->header_back_x = out->close_x - out->header_back_w - 0.014f;
@@ -1307,8 +1481,9 @@ const char* openpete_menu_title(void) {
     case MENU_PAGE_ROOM:     return "ROOM SETUP";
     case MENU_PAGE_CONTROLS: return "CONTROLS";
     case MENU_PAGE_ADVANCED: return "CHEATS";
-    case MENU_PAGE_VISUAL:   return "VISUAL";
+    case MENU_PAGE_VISUAL:   return "DISPLAY";
     case MENU_PAGE_PREFS:    return "PREFS";
+    case MENU_PAGE_CUSTOMIZE: return "CUSTOMIZE";
     default:                 return "SETTINGS";
     }
 }
@@ -1329,7 +1504,7 @@ void openpete_menu_open_page(int page) {
     if (s_open) openpete_menu_toggle();
     s_room_draft = draft;
     s_page = (page == MENU_PAGE_ROOM || page == MENU_PAGE_CONTROLS || page == MENU_PAGE_ADVANCED ||
-              page == MENU_PAGE_VISUAL || page == MENU_PAGE_PREFS)
+              page == MENU_PAGE_VISUAL || page == MENU_PAGE_PREFS || page == MENU_PAGE_CUSTOMIZE)
                  ? page : MENU_PAGE_SETTINGS;
     s_cursor = 0;
     if (s_page == MENU_PAGE_ADVANCED) ad_load();
@@ -1341,6 +1516,7 @@ const char* openpete_menu_row_label(int row) {
         if (!s_room_found && row == RR_MODE) return "NOT INSTALLED";
         return (row >= 0 && row < RR_COUNT) ? RR_LABEL[row] : "";
     }
+    if (s_page == MENU_PAGE_CUSTOMIZE) return (row >= 0 && row < CU_COUNT) ? CU_LABEL[row] : "";
     if (s_page == MENU_PAGE_CONTROLS) {
         if (row == CT_RESET) return "RESET ALL";
         if (row == CT_BACK) return "BACK";
@@ -1356,8 +1532,9 @@ const char* openpete_menu_row_label(int row) {
 const char* openpete_menu_row_hint(int row) {
     if (s_close_sel && row < 0) return "Close the menu.";
     if (s_page == MENU_PAGE_CONTROLS) return "";
+    if (s_edit_row >= 0) return "Type the new text and press Enter to keep it, or Escape to cancel.";
+    if (s_page == MENU_PAGE_CUSTOMIZE) return (row >= 0 && row < CU_COUNT) ? CU_HINT[row] : "";
     if (s_page == MENU_PAGE_ROOM) {
-        if (s_edit_row >= 0) return "Type the new text and press Enter to keep it, or Escape to cancel.";
         return (row >= 0 && row < RR_COUNT) ? RR_HINT[row] : "";
     }
     if (s_page == MENU_PAGE_CONTROLS) {
@@ -1425,24 +1602,28 @@ void openpete_menu_text(openpete_menu_text_t* out) {
         menu_mixed_case(openpete_menu_row_label(i), out->label[i], sizeof out->label[i]);
         const char* value = openpete_menu_row_value(i, buf, (int)sizeof buf);
         /* What the player types or presses is shown as it is. */
-        if ((s_page == MENU_PAGE_ROOM && (i == RR_NAME || i == RR_ADDR || i == s_edit_row)) || s_page == MENU_PAGE_CONTROLS)
+        if ((s_page == MENU_PAGE_ROOM && (i == RR_ADDR || i == s_edit_row)) || s_page == MENU_PAGE_CONTROLS ||
+            page_text_row(i))
             snprintf(out->value[i], sizeof out->value[i], "%s", value);
         else menu_mixed_case(value, out->value[i], sizeof out->value[i]);
     }
+    if (s_page == MENU_PAGE_CUSTOMIZE) cu_text(out);
     snprintf(out->hint, sizeof out->hint, "%s", openpete_menu_row_hint(openpete_menu_cursor()));
 }
 
 int openpete_menu_row_centered(int row) {
     if (s_page == MENU_PAGE_ROOM) return row == RR_CHEATS || row == RR_APPLY || row == RR_BACK;
+    if (s_page == MENU_PAGE_CUSTOMIZE) return row == CU_RESET || row == CU_BACK;
     if (s_page == MENU_PAGE_CONTROLS) return row == CT_RESET || row == CT_BACK;
     if (s_page == MENU_PAGE_ADVANCED) return row == ad_back_row();
     row = set_row(row);
-    return row == -1 || row == ROW_VISUAL || row == ROW_PREFS || row == ROW_CONTROLS ||
+    return row == -1 || row == ROW_VISUAL || row == ROW_PREFS || row == ROW_CUSTOMIZE || row == ROW_CONTROLS ||
            row == ROW_ADVANCED || row == ROW_QUIT;
 }
 
 const char* openpete_menu_row_value(int row, char* buf, int buflen) {
     if (s_page == MENU_PAGE_ROOM) return (row >= 0 && row < RR_COUNT) ? room_value(row, buf, buflen) : "";
+    if (s_page == MENU_PAGE_CUSTOMIZE) return cu_value(row, buf, buflen);
     if (s_page == MENU_PAGE_CONTROLS) return (row >= 0 && row < CT_COUNT) ? ct_value(row, buf, buflen) : "";
     if (s_page == MENU_PAGE_ADVANCED) return (row >= 0 && row < AD_COUNT) ? ad_value(row) : "";
     row = set_row(row);
@@ -1490,6 +1671,7 @@ void openpete_menu_adjust(int dx) {
         return;
     }
     if (s_page == MENU_PAGE_ROOM) { if (s_edit_row < 0) room_adjust(step); return; }
+    if (s_page == MENU_PAGE_CUSTOMIZE) { if (s_edit_row < 0) cu_adjust(step); return; }
     if (s_page == MENU_PAGE_CONTROLS) return;
     if (s_page == MENU_PAGE_ADVANCED) { ad_adjust(step); log_state("set"); return; }
     const int cur = set_row(s_cursor);
@@ -1536,6 +1718,7 @@ void openpete_menu_adjust(int dx) {
      * under it and the overlay opens. */
     case ROW_ADVANCED:
     case ROW_CONTROLS:
+    case ROW_CUSTOMIZE:
     case ROW_VISUAL:
     case ROW_PREFS:
         return;   /* sub-pages open on activate only */
@@ -1555,6 +1738,7 @@ void openpete_menu_activate(void) {
     if (!s_open) return;
     if (s_close_sel) { openpete_menu_toggle(); return; }
     if (s_page == MENU_PAGE_ROOM) { room_activate(); log_state("activate"); return; }
+    if (s_page == MENU_PAGE_CUSTOMIZE) { cu_activate(); log_state("activate"); return; }
     if (s_page == MENU_PAGE_CONTROLS) { log_state("activate"); ct_activate(); return; }
     if (s_page == MENU_PAGE_ADVANCED) { log_state("activate"); ad_activate(); return; }
     if (!openpete_menu_row_centered(s_cursor)) return;   /* value rows: no-op */
@@ -1586,7 +1770,7 @@ void openpete_menu_back(void) {
 
 void openpete_menu_tick(void) {
     s_tick++;
-    if (s_open && s_page == MENU_PAGE_ROOM) room_take_typed();
+    if (s_open && (s_page == MENU_PAGE_ROOM || s_page == MENU_PAGE_CUSTOMIZE)) room_take_typed();
     if (s_open && s_page == MENU_PAGE_CONTROLS) ct_tick();
 }
 

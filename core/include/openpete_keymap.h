@@ -205,9 +205,9 @@ typedef enum {
         "Up,pad:dpup,pad:-lefty",    "settings menu: previous row")            \
   X(MENU_DOWN, "menu_down", KM_DIGITAL, KM_CTX_MENU, KM_REQUIRED, NULL, KM_OP_UI_NAV, \
         "Down,pad:dpdown,pad:lefty", "settings menu: next row")                \
-  X(MENU_LEFT, "menu_left", KM_DIGITAL, KM_CTX_MENU, KM_REQUIRED, NULL, KM_OP_UI_NAV, \
+  X(MENU_LEFT, "menu_left", KM_DIGITAL, KM_CTX_MENU, KM_REQUIRED|KM_LEVEL, NULL, KM_OP_UI_NAV, \
         "Left,pad:dpleft,pad:-leftx", "settings menu: decrease value")         \
-  X(MENU_RIGHT, "menu_right", KM_DIGITAL, KM_CTX_MENU, KM_REQUIRED, NULL, KM_OP_UI_NAV, \
+  X(MENU_RIGHT, "menu_right", KM_DIGITAL, KM_CTX_MENU, KM_REQUIRED|KM_LEVEL, NULL, KM_OP_UI_NAV, \
         "Right,pad:dpright,pad:leftx,pad:south",                               \
         "settings menu: increase value")                                       \
   X(MENU_CLOSE, "menu_close", KM_DIGITAL, KM_CTX_MENU, KM_LEVEL, NULL, KM_OP_UI_NAV, \

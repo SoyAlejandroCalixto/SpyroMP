@@ -58,6 +58,7 @@ typedef struct {
     uint8_t  is_player;          /* 1 = the call the gameplay drives; 0 = a duplicate copy */
     int8_t   pair;               /* index in the previous list, -1 unpaired */
     int8_t   pair2;              /* index in the list before that (via pair), -1 */
+    uint32_t colour;             /* the player's own colour the call drew with, 0 = the model's */
 } player_model_rec_t;
 
 /* A record of an auxiliary feeder (shadow, flame): its state block bound to
@@ -93,6 +94,10 @@ void player_native_set_anim_pair(const uint8_t* prev_seg, const uint8_t* curr_se
  *
  * @param k The record index; a negative value (a refused append) is stored as 0. */
 void player_native_set_player_slot(int k);
+/** @brief Sets the player's own colour the walk draws with.
+ *
+ * @param packed A packed colour (openpete_player_colour.h), 0 for the model's. */
+void player_native_set_colour(uint32_t packed);
 /** @brief Rotates the avatar record's camera-relative position into view space as the avatar draws' ordering MVMVA does.
  *
  * The deltas are (x - cam.x, cam.y - y, cam.z - z) from the record at

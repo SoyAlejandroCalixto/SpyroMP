@@ -781,7 +781,7 @@ typedef struct openpete_mod_cam_pose {
 typedef void (*openpete_mod_host_fn)(openpete_mod_t* self);
 
 /** @brief The api version this header describes. */
-#define OPENPETE_MOD_API_VERSION 18u
+#define OPENPETE_MOD_API_VERSION 19u
 
 /**
  * @brief Return value of an api entry whose surface the running game does not serve.
@@ -2402,6 +2402,39 @@ typedef struct openpete_mod_api {
      * @since api 18
      */
     int (*player_draw_far)(openpete_mod_t* self, int on);
+    /**
+     * @brief Draw the player model in another colour.
+     *
+     * It stays until the next call; (0, 100, 100) is the original. The
+     * renderer reads it before an override of the draw runs: to draw one
+     * player in another colour, set it before calling the draw, not inside
+     * the override. Only the purple body changes; the belly, horns and wings
+     * keep their colour. Native renderer only. Tick context.
+     * @param hue Rotation in degrees, in steps of 5.
+     * @param saturation Percent of the original, 0 to 200.
+     * @param brightness Percent of the original, 40 to 160.
+     * @return 0.
+     * @since api 19
+     */
+    int (*player_colour)(openpete_mod_t* self, int hue, int saturation, int brightness);
+    /**
+     * @brief Read the colour being chosen on the settings menu's Customize page, before it is saved.
+     * @param out Receives hue, saturation and brightness as player_colour takes them.
+     * @return 1 while that page is open, else 0 and @p out is untouched.
+     * @since api 19
+     */
+    int (*menu_colour)(openpete_mod_t* self, int out[3]);
+    /**
+     * @brief Draw the mobys of a class in the colour of player_colour too.
+     *
+     * For scenes that show the player as an ordinary moby, such as the title
+     * screen. Classes are numbered per level, so put -1 back on leaving it.
+     * Tick context.
+     * @param cls The moby class, or -1 for none.
+     * @return 0.
+     * @since api 19
+     */
+    int (*player_colour_class)(openpete_mod_t* self, int cls);
     /** @} */
 } openpete_mod_api_t;
 

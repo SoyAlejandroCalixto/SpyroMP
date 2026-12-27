@@ -79,6 +79,8 @@
 #include "openpete_profile.h"   /* OP_PROF_ACCUM_SCOPE - fiber-hook cost split */
 #include "openpete_pace_log.h"   /* OP_PACE_SPLIT_SCOPE - per-tick CPU split */
 #include "openpete_thread_roles.h"
+#include "openpete_mods.h"            /* openpete_mods_player_colour, openpete_mods_player_colour_class */
+#include "openpete_player_colour.h"
 
 static int moby_lift_tier(void);
 static void moby_fade_census_skip(void);
@@ -6115,6 +6117,23 @@ static void mnear_store(uint32_t moby, uint32_t fkey, const proj_xy* const p[3],
     if (isfinite(e) && e > r->err) r->err = e;
 }
 
+/** @brief Put a stored triangle in the player's own colour: its vertex colours and its 4-bit palette.
+ *
+ * Worker walks call it too; each thread remembers the last palette it swapped.
+ * @param t The triangle.
+ * @param colour The packed colour, not 0. */
+static void emit_player_colour(ntri_t* t, uint32_t colour) {
+    static _Thread_local struct { uint32_t colour; int from[2], to[2]; } last;
+    for (int k = 0; k < 3; k++) t->v[k].rgb = (t->v[k].rgb & 0xFF000000u) | openpete_pcol_rgb8(colour, t->v[k].rgb);
+    if (!t->textured || t->bpp != 4) return;
+    if (last.colour != colour || last.from[0] != t->clut_x || last.from[1] != t->clut_y) {
+        last.colour = colour;
+        last.from[0] = last.to[0] = t->clut_x; last.from[1] = last.to[1] = t->clut_y;
+        (void)openpete_native_player_clut(colour, &last.to[0], &last.to[1]);
+    }
+    t->clut_x = last.to[0]; t->clut_y = last.to[1];
+}
+
 /** @brief Append one float triangle to an emit context's target as it stands.
  *
  * The target is the global s_gout arrays for the sim thread's context or a
@@ -6167,6 +6186,8 @@ static void emit_wtri_store(mn_emit* E, const mn_tag* g, const proj_xy* const p[
     t->textured = m->tex; t->tpage_x = m->tpx; t->tpage_y = m->tpy;
     t->clut_x = m->clx; t->clut_y = m->cly; t->bpp = m->bpp; t->blend = m->blend;
     t->tmix = g->tmix;
+    if (openpete_mods_player_colour && E->cls == openpete_mods_player_colour_class)
+        emit_player_colour(t, openpete_mods_player_colour);
     mn_cut* oc = cs ? mn_out_cut(O) : NULL;
     t->cut = oc != NULL;
     if (oc) oc[i] = *cs;

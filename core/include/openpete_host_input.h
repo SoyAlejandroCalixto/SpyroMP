@@ -195,6 +195,16 @@ int      openpete_host_input_pad_connected(int slot);
  *        out of range. */
 int      openpete_host_input_pad_type(int slot);
 
+/** @brief Leave DirectInput out of SDL's gamepad search when no connected device needs it.
+ *
+ * Windows' DirectInput search waits 5 s for each HID device that does not
+ * answer, before the first window: a keyboard or a light controller can hold
+ * the boot for 30 s. SDL reads Xbox, PlayStation, Nintendo and Steam pads
+ * without it. Only when another gamepad or joystick is connected does the
+ * search stay on. SDL_JOYSTICK_DIRECTINPUT in the environment outranks this.
+ * Call before SDL's gamepad subsystem starts. No effect off Windows. */
+void     openpete_host_input_choose_pad_search(void);
+
 /** @brief Accept or refuse gamepad input while the window does not have focus (--pad-unfocused).
  *
  * Sets SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS at override priority, so

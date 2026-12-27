@@ -107,7 +107,7 @@ typedef struct {
     uint8_t block[SPYRO_MP_BLOCK], shadow[SPYRO_MP_SHADOW], sparx[SPYRO_MP_SPARX], flame[SPYRO_MP_FLAME];
     uint8_t item[SPYRO_MP_SPARX];
     int has_sparx, has_item, item_index, slot, hidden;
-    uint8_t effect;
+    uint8_t effect, colour[3];
     char name[SPYRO_MP_NAME_LEN];
 } Ghost;
 
@@ -338,6 +338,38 @@ static uint32_t others_prims(void) {
     return s_prims + (half ? PRIM_HALF : 0u);
 }
 
+/* Our own body colour as the network carries it: hue / 5, saturation, brightness. */
+static uint8_t s_colour[3] = { 0, 100, 100 };
+
+static void set_colour(const int c[3]) {
+    s_colour[0] = (uint8_t)(c[0] / 5);
+    s_colour[1] = (uint8_t)c[1];
+    s_colour[2] = (uint8_t)c[2];
+}
+
+/* The engine reads the colour before our DrawSpyro override runs, so our own
+ * stays set and only a ghost's draw changes it. */
+static void draw_in(const uint8_t c[3]) { g_mp_api->player_colour(g_self, c[0] * 5, c[1], c[2]); }
+
+/* The colour comes from the config, or from the Customize page while it is
+ * open. What the page showed last stays until the config itself changes: it
+ * is saved on leaving the page and read back a moment later. */
+static void colour_tick(void) {
+    static int saved[3] = { -1, -1, -1 };
+    static unsigned n;
+    int c[3];
+    if (g_mp_api->menu_colour(g_self, c)) { set_colour(c); return; }
+    if (n++ % 30u) return;
+    c[0] = (int)g_mp_api->config_int(g_self, "player.hue", 0);
+    c[1] = (int)g_mp_api->config_int(g_self, "player.saturation", 100);
+    c[2] = (int)g_mp_api->config_int(g_self, "player.brightness", 100);
+    const char* e = getenv("SPYRO_MP_COLOUR");   /* tests: "hue,saturation,brightness" */
+    if (e) sscanf(e, "%d,%d,%d", &c[0], &c[1], &c[2]);
+    if (memcmp(c, saved, sizeof c) == 0) return;
+    memcpy(saved, c, sizeof c);
+    set_colour(c);
+}
+
 static int s_others_drawn;
 static void draw_others(CPUState* cpu);
 
@@ -389,7 +421,9 @@ static void draw_others(CPUState* cpu) {
         write_flame_active(s_draw[i].flame);
         if (!s_draw[i].hidden) {
             g_mp_api->player_draw_far(g_self, 1);
+            draw_in(s_draw[i].colour);
             g_mp_api->call(cpu, SPYRO_MP_DRAW_SPYRO);
+            draw_in(s_colour);
             g_mp_api->player_draw_far(g_self, 0);
         }
         if (project_spyro(cpu, &effects[n_effects])) {
@@ -472,6 +506,7 @@ void spyro_mp_freecam_set(int on) {
     if (g_mp_api->host_control_set_num(g_self, h, on) == 0) spyro_mp_freecam = on;
 }
 
+#define TITLE_SPYRO_CLASS 0   /* the title scene numbers its own classes: 0 is Spyro */
 static int on_title(void) { return psx_mod_read_word(SPYRO_MP_STATE_ADDR) == SPYRO_MP_STATE_TITLE; }
 
 static void title_select(int retry) {
@@ -874,6 +909,7 @@ static void collect_ghosts(const SpyroMpSnapshot* me, uint32_t state, uint32_t l
         if (p->cur.level != level || !p->cur.visible) continue;
         Ghost* g = &s_draw[s_draw_count++];
         g->hidden = p->cur.visible == 2;
+        memcpy(g->colour, p->cur.colour, sizeof g->colour);
         memcpy(g->block, p->cur.block, SPYRO_MP_BLOCK);
         memcpy(g->shadow, p->cur.shadow, SPYRO_MP_SHADOW);
         memcpy(g->sparx, p->cur.sparx, SPYRO_MP_SPARX);
@@ -928,6 +964,8 @@ static void collect_ghosts(const SpyroMpSnapshot* me, uint32_t state, uint32_t l
         wr32(g->shadow, 4, rd32(me->shadow, 4) + s_fake_dx);
         wr32(g->flame, 0, rd32(me->flame, 0) + s_fake_dx);
         g->slot = -1;
+        memcpy(g->colour, me->colour, sizeof g->colour);
+        g->colour[0] = (uint8_t)((g->colour[0] + 36) % 72);   /* the opposite hue, to tell them apart */
         g->has_item = rd32(me->item, 0x28) != 0;
         memset(g->item, 0, 0x0C);
         memcpy(g->item + 0x0C, me->item, SPYRO_MP_ITEM);
@@ -947,8 +985,12 @@ static void on_update(CPUState* cpu) {
     const uint32_t network_state = psx_mod_read_word(SPYRO_MP_DEMO_ADDR)
         ? SPYRO_MP_STATE_TITLE : state;
 
+    colour_tick();
+    draw_in(s_colour);
+    g_mp_api->player_colour_class(g_self, on_title() ? TITLE_SPYRO_CLASS : -1);
     SpyroMpSnapshot me;
     memset(&me, 0, sizeof(me));
+    memcpy(me.colour, s_colour, sizeof me.colour);
     me.level = (uint16_t)level;
     me.game_state = (uint16_t)network_state;
     read_ram(SPYRO_MP_BLOCK_ADDR, me.block, SPYRO_MP_BLOCK);
@@ -1043,12 +1085,14 @@ static void on_camera_move(CPUState* cpu) {
 /* The game is quitting, or the mod reloads after its settings were applied:
  * close the session and hand the player's own card back. */
 static void on_shutdown(void) {
+    g_mp_api->player_colour(g_self, 0, 100, 100);
+    g_mp_api->player_colour_class(g_self, -1);
     spyro_mp_net_stop();
     /* Keep the guest image isolated if a live game unloads this mod. */
 }
 
-/* Room Setup: the [[config]] rows of mod.toml, written by the in-game
- * Room Setup page. Returns 1 when they differ from the last read. */
+/* The [[config]] rows of mod.toml that make a session, written by the in-game
+ * Room Setup page and, for the name, Customize. Returns 1 when they differ from the last read. */
 static int read_settings(int polling) {
     char mode[16], name[SPYRO_MP_NAME_LEN], room[64], address[128];
     /* A poll needs the mode key present: a missing file or a refused read
@@ -1108,8 +1152,8 @@ static void poll_settings(void) {
 int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
     g_mp_api = api;
     g_self = self;
-    if (api->api_version < 18u) {
-        api->log(self, OP_MOD_LOG_ERROR, "needs mod api 18; this engine has %u", api->api_version);
+    if (api->api_version < 19u) {
+        api->log(self, OP_MOD_LOG_ERROR, "needs mod api 19; this engine has %u", api->api_version);
         return 1;
     }
     const char* e = getenv("SPYRO_MP_FAKE");

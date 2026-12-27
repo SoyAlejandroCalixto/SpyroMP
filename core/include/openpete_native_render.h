@@ -3217,6 +3217,16 @@ void     openpete_native_vram_sync(void);
  * @param image The texels.
  * @param bytes The image's byte count; at least 512 * 512 * 2. */
 void     openpete_native_vram_aux_set(const uint8_t* image, size_t bytes);
+/** @brief Swap a 4-bit palette of the player model for its copy in a player's own colour.
+ *
+ * The copies live in the VRAM texture below the PSX rows, beside the auxiliary
+ * bank, and follow the palette they were made from. The guest's VRAM is not
+ * touched. Any thread.
+ * @param colour A packed colour (openpete_player_colour.h); 0 changes nothing.
+ * @param clut_x The palette's VRAM column; receives the copy's.
+ * @param clut_y The palette's VRAM row; receives the copy's.
+ * @return 1 when swapped, 0 when the palette stays as it is. */
+int      openpete_native_player_clut(uint32_t colour, int* clut_x, int* clut_y);
 
 /* --- sub-tick re-feed spine ------------------------------------------------ */
 /// @brief Game callback that rebuilds the native scene for one present against interpolated gamestate.

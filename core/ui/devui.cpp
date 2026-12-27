@@ -2158,6 +2158,17 @@ static bool mod_row_matches(const ImGuiTextFilter &f,
 static bool mod_owns_custom_levels(const char *mod_id);
 static void draw_custom_level_rows(const char *mod_id);
 
+/** @brief Count the loaded mods the player installed, which leaves out the game's own multiplayer. */
+static int listed_mods(void)
+{
+    int listed = 0;
+    for (int i = 0; i < openpete_mods_count(); i++) {
+        openpete_mods_menu_info_t mi;
+        if (openpete_mods_menu_info(i, &mi) && !mi.builtin) listed++;
+    }
+    return listed;
+}
+
 /** @brief Draw the Open folder button at the right end of the line just submitted.
  *
  * Disabled when no mods root resolved; the tooltip names the folder.
@@ -2376,19 +2387,20 @@ static void draw_mods_section(const ImGuiTextFilter &filter)
     int shown = 0, enabled = 0;
     for (int i = 0; i < n; i++) {
         openpete_mods_menu_info_t mi;
-        if (!openpete_mods_menu_info(i, &mi)) continue;
+        if (!openpete_mods_menu_info(i, &mi) || mi.builtin) continue;
         if (mi.enabled) enabled++;
         if (mod_row_matches(filter, &mi)) shown++;
     }
 
-    const bool none = n == 0 && openpete_mods_refused_count() == 0;
+    const int listed = listed_mods();
+    const bool none = listed == 0 && openpete_mods_refused_count() == 0;
     const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
     if (none)
         ImGui::TextDisabled("No mods installed. Open folder shows where they go.");
     else if (shown == 0 && filter.IsActive())
         ImGui::TextDisabled("No mod matches the search.");
     else
-        ImGui::TextDisabled("%d loaded, %d enabled", n, enabled);
+        ImGui::TextDisabled("%d loaded, %d enabled", listed, enabled);
     draw_mods_folder_button(right);
     if (none) return;
     ImGui::Separator();
@@ -2398,7 +2410,7 @@ static void draw_mods_section(const ImGuiTextFilter &filter)
     const openpete_mods_snap_t *snap = openpete_mods_snap_current();
     for (int i = 0; i < n; i++) {
         openpete_mods_menu_info_t mi;
-        if (!openpete_mods_menu_info(i, &mi)) continue;
+        if (!openpete_mods_menu_info(i, &mi) || mi.builtin) continue;
         if (!mod_row_matches(filter, &mi)) continue;
         ImGui::PushID(mi.id);
         draw_mod_row(i, mi, snap);
@@ -3587,7 +3599,7 @@ static void draw_panel(void)
     }
 
     lay_tab pick = LAY_TAB_COUNT;
-    if (s_boot_reveal && openpete_mods_count() > 0) pick = LAY_TAB_MODS;
+    if (s_boot_reveal && listed_mods() > 0) pick = LAY_TAB_MODS;
     if (to_top) {
         SDL_SetAtomicInt(&s_top_req, 0);
         ImGui::SetScrollY(0.0f);
@@ -4076,13 +4088,13 @@ void openpete_devui_render(struct rhi_device *dev)
     if (s_open) io.ConfigFlags &= ~ImGuiConfigFlags_NoMouseCursorChange;
     else        io.ConfigFlags |=  ImGuiConfigFlags_NoMouseCursorChange;
 
-    /* The game owns atlas changes. Load the mod's body font before NewFrame,
+    /* The game owns atlas changes. Load the multiplayer's body font before NewFrame,
      * so its UI can select it without mutating the shared atlas mid-frame. */
     static ImGuiContext* spyro_font_context = nullptr;
-    if (spyro_font_context != ImGui::GetCurrentContext() && openpete_mods_is_enabled("spyro-mp")) {
+    if (spyro_font_context != ImGui::GetCurrentContext() && openpete_mods_builtin_dir()) {
         spyro_font_context = ImGui::GetCurrentContext();
         char path[1200];
-        openpete_paths_join(path, sizeof(path), openpete_mods_root_dir(), "spyro-mp/fonts/SPYRO_2.ttf");
+        openpete_paths_join(path, sizeof(path), openpete_mods_builtin_dir(), "SPYRO_2.ttf");
         if (FILE* file = std::fopen(path, "rb")) {
             std::fclose(file);
             if (io.Fonts->Fonts.empty()) io.FontDefault = io.Fonts->AddFontDefault();

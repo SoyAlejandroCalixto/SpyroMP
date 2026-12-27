@@ -761,8 +761,8 @@ int openpete_paths_within(const char* path, const char* dir) {
  * @return The number of paths written. */
 static int sandbox_real_dirs(char dirs[OPP_REAL_MAX][OPP_PATH_MAX]) {
     static const char* const k_exe_leaves[] = {
-        "cards", "states", "logs", "cache", "library", "modules", "mods", "assets",
-        "bk2", "screenshots", "bugreports", "openpete.toml", "openpete-devui.ini"};
+        "cards", "states", "logs", "cache", "library", "modules", "mods", "multiplayer",
+        "assets", "bk2", "screenshots", "bugreports", "openpete.toml", "openpete-devui.ini"};
     int n = 0;
     for (int cls = 0; cls < 3; cls++)
         if (user_openpete_dir(dirs[n], OPP_PATH_MAX, 0, cls, 1) == 0) n++;
@@ -806,8 +806,8 @@ static int sandbox_refuse_if_real(const char* path, const char* what,
  * @return 1 refused, 0 clear. */
 static int sandbox_check_resolved(char dirs[OPP_REAL_MAX][OPP_PATH_MAX], int n) {
     static const char* const k_state[] = {"cards", "states", "logs", "cache"};
-    static const char* const k_data[] = {"library", "modules", "mods", "assets",
-                                         "bk2", "screenshots", "bugreports"};
+    static const char* const k_data[] = {"library", "modules", "mods", "multiplayer",
+                                         "assets", "bk2", "screenshots", "bugreports"};
     char p[OPP_PATH_MAX];
     for (int cls = 0; cls < 3; cls++)
         if (user_openpete_dir(p, sizeof p, 0, cls, 0) == 0 &&

@@ -2743,3 +2743,21 @@ so the palette names the other part and the hue separates it from the body. `k_p
   Its caps have no texture, only vertex colours.
 - The engine's DrawSpyro hook dispatches 0x80041DBC again, so a mod override on it runs inside itself. Ghosts were
   drawn twice a frame for that reason. The body hid it, but flame and shadow added up.
+
+## Enemies that squash the local Spyro without a distance check, 2026-12-27
+
+NTSC-U. All moby updates were scanned statically for writes to the damage flags of the local Spyro
+(g_Spyro +0x24, value 0x16 is the squash, which starts action 0x1A). Two enemies tested only their own state,
+so a streamed copy squashed every player whose copy was inside its update radius.
+
+| Actor | Native behaviour | Between clients |
+|---|---|---|
+| Colossus bull, type 0x118 | A hit within 0x500 units sets its moby +0x08 to 0 (0x800811C8, 0x80081420). The check at 0x80080864 squashes the local Spyro while it is 0. | A zero +0x08 is never applied from a snapshot. |
+| Mystic Marsh brute, type 0x1F2 | Sub-state (+0x49) 1 at 0x8007D984 tests 0x800 units, then sub-state 2 at 0x8007DBBC squashes on every tick while AI +0x00 counts down. Sub-state 3 at 0x8007DD24 recovers. | A received sub-state 2 is applied as 3 with the timer at 0x78. |
+
+- Moby +0x08 is the collision pointer. 0 means not solid, and the relink at 0x80041538 restores it.
+- Seen in isolated pairs, both roles. Before: the bystander was squashed 2618 to 8390 units away in Colossus and
+  4900 to 7400 in the marsh. After: only players inside the native range. Positions were injected in both levels, and
+  the choice of attack in the marsh. The hits ran natively. How the copy looks has not been checked by eye.
+- Crush 0x8F, Gulp 0x191 and the Fracture Hills plant 0x60 already had their own handling. The other enemies found
+  test distance or contact with the local Spyro.

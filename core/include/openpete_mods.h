@@ -110,6 +110,13 @@ int openpete_mods_init(const openpete_options_t* opts);
  * @return The path, or NULL before discovery ran or when no root resolved. */
 const char* openpete_mods_root_dir(void);
 
+/** @brief The directory of the game's own multiplayer, multiplayer/ beside the executable.
+ *
+ * It holds the object, its manifest, its font and its config.toml. The
+ * loader always loads it and no mod list shows it.
+ * @return The path, or NULL before discovery ran or in a build without it. */
+const char* openpete_mods_builtin_dir(void);
+
 /** @brief Open the mods root directory in the platform's file manager, creating it first when it is missing.
  *
  * The directory is the one mods_root resolves from @p opts (--mods-dir,
@@ -649,6 +656,7 @@ typedef struct {
                           * RAM? Declared, or derived by the engine. */
     int has_ui;          /* a UI section (register_ui / section descriptor)
                           * or a live ui_status block */
+    int builtin;         /* the game's own multiplayer: always on, never listed */
     int ui_always;       /* the section carries OPENPETE_MOD_UI_ALWAYS: its
                           * body draws from the overlay's top-level pass on
                           * every present, not inside this mod's node */

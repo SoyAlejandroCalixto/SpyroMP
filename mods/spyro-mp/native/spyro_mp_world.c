@@ -141,6 +141,8 @@
 #define W_YETI_DEFEATED 0x80066F44u
 #define W_YETI_TERRAIN 2u
 #define W_COLOSSUS_MONK 0x10Fu
+#define W_BULL        0x118u  /* +0x08 = 0 while it squashes Spyro */
+#define W_MARSH_BRUTE 0x1F2u  /* Mystic Marsh; +0x49 = 2 while it squashes Spyro */
 #define W_HOCKEY_OPPONENT 0x113u
 #define W_HOCKEY_GOALIE 0x117u
 #define W_HOCKEY_PUCK  0x153u
@@ -4935,6 +4937,9 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
             if (d2 > 0) { ++s_snap_n; s_snap_sum += (uint64_t)d2; if (d2 > s_snap_max) s_snap_max = d2; if (d2 > 200 * 200) ++s_snap_big; }
         }
         s_gone_applied += gone;
+        /* Its victim's copy is on top of them (sub-state 2). Ours skips to what it
+         * does next, walking away, with the same timer the game gives it. */
+        const int squashing = !gone && level == W_MARSH && type == W_MARSH_BRUTE && src[0x49] == 2;
         /* Never the bucket link: +0x04 (next moby in the bucket list) and the
          * word at +0x34 (bucket index; +0x36 is the type, the same on both).
          * They describe OUR lists; the sender's values leave the moby in a
@@ -4959,12 +4964,16 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
             if (off == 0x48) w = (w & ~0xFFu) | plant_state(idx, type, (uint8_t)w);
             /* State 1 would fire a second, real cannonball from here. */
             if (type == W_CANNON && cannon_level(level) && off == 0x48 && src[0x48] == 1) w = (w & ~0xFFu) | 2;
+            /* Both hold the local Spyro down from any distance while these last. */
+            if (level == W_COLOSSUS && type == W_BULL && off == 0x08 && !w) continue;
+            if (squashing && off == 0x48) w = (w & ~0xFF00u) | 0x300u;
             psx_mod_write_word(m + off, w);
         }
         if (!gone)
             for (int off = 0; off < ai; off += 4) {
                 uint32_t w; memcpy(&w, src + W_MOBY + off, 4);
                 if (boss && (off == 0x24 || off == 0x40)) continue;
+                if (squashing && !off) w = 0x78;
                 /* +0x34: time left hurting the local Spyro after a hit. +0x44: how long
                  * they have been in mode 4. The other half of each word is Crush's. */
                 if (boss && (off == 0x34 || off == 0x44))

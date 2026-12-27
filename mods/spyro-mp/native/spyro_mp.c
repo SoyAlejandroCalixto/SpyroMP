@@ -215,7 +215,9 @@ static void mark_tag(const SpyroMpEffect* point, const char* name, const uint8_t
 
 static void draw_title_entries(const openpete_present_ctx_t* ctx);
 static void poll_settings(void);
+static int read_settings(int polling);
 static int s_hosting;
+static int s_joined;   /* a guest: from Join to Server until the title is back */
 
 void spyro_mp_host_exit_game(void) {
     if (!s_hosting) return;
@@ -608,9 +610,17 @@ static void title_launch(CPUState* cpu, int slot) {
     s_title_view = TITLE_LAUNCH;
 }
 
+static void leave_server(void) {
+    if (s_joined) spyro_mp_net_close_room();
+    s_joined = 0;
+}
+
 static void title_request_join(void) {
+    read_settings(1);   /* applied a moment ago */
+    s_joined = 1;
+    spyro_mp_net_restart();
     spyro_mp_net_request_card();
-    s_join_deadline = spyro_mp_net_now() + 15.0;
+    s_join_deadline = spyro_mp_net_now() + 30.0;   /* finding the room and its host included */
     s_title_view = TITLE_WAIT;
 }
 
@@ -666,6 +676,8 @@ static void on_read_pad(CPUState* cpu) {
     }
 
     spyro_mp_freecam_set(0);
+    uint32_t room_block = 0;
+    spyro_mp_room_input(g_self, &room_block);   /* closes the chat here */
     const uint32_t raw = ~g_mp_api->pad_unfiltered(g_self) & 0xFFFFu;
     static uint32_t prev;
     const uint32_t edge = raw & ~prev;
@@ -710,7 +722,7 @@ static void on_read_pad(CPUState* cpu) {
             s_title_view = TITLE_HOME;
         } else if (s_title_view == TITLE_WAIT) {
             if (back || spyro_mp_net_now() >= s_join_deadline) {
-                spyro_mp_net_cancel_card();
+                leave_server();
                 s_title_view = back ? TITLE_HOME : TITLE_TIMEOUT;
             } else if (spyro_mp_net_card_ready()) title_join(cpu);
         } else if (s_title_view == TITLE_ERROR || s_title_view == TITLE_TIMEOUT) {
@@ -1290,7 +1302,8 @@ static void on_shutdown(void) {
 }
 
 /* The [[config]] rows of mod.toml that make a session, written by the in-game
- * Room Setup page and, for the name, Customize. Returns 1 when they differ from the last read. */
+ * Room Setup page and, for the name, Customize. Returns 0 when they equal the
+ * last read, 1 when only the name differs and 2 when the room does. */
 static int read_settings(int polling) {
     char mode[16], name[SPYRO_MP_NAME_LEN], room[64], address[128];
     /* A poll needs the mode key present: a missing file or a refused read
@@ -1301,13 +1314,15 @@ static int read_settings(int polling) {
     g_mp_api->config_str(g_self, "direct.address", "127.0.0.1", address, sizeof address);
     const int port = (int)g_mp_api->config_int(g_self, "direct.port", 27542);
     const int max_players = (int)g_mp_api->config_int(g_self, "session.max_players", 8);
-    static char last[320];
+    static char last[320], last_name[SPYRO_MP_NAME_LEN];
     char sig[320];
-    snprintf(sig, sizeof sig, "%s|%s|%s|%s|%d|%d", mode, name, room, address, port, max_players);
-    if (strcmp(sig, last) == 0) return 0;
+    snprintf(sig, sizeof sig, "%s|%s|%s|%d|%d", mode, room, address, port, max_players);
+    const int changed = strcmp(sig, last) ? 2 : strcmp(name, last_name) ? 1 : 0;
+    if (!changed) return 0;
     snprintf(last, sizeof last, "%s", sig);
+    snprintf(last_name, sizeof last_name, "%s", name);
     spyro_mp_net_configure(mode, name, room, address, port, max_players);
-    return 1;
+    return changed;
 }
 
 /* The abilities cheat of a player without a room. A joiner waits for the host's. */
@@ -1317,23 +1332,47 @@ int spyro_mp_solo_abilities(void) {
 
 /* Apply on the Room Setup page rewrites config.toml and the engine re-reads
  * it, but it reloads only mods built from source: this prebuilt mod is not
- * entered again. So the settings are polled here and a change restarts the
- * session on them. */
-static void poll_settings(void) {
-    static unsigned n;
-    const int changed = (n++ % 30u) == 0u && read_settings(1);
-    if (!spyro_mp_net_is_host()) {
-        s_hosting = 0;
-        if (changed) {
-            g_mp_api->log(g_self, OP_MOD_LOG_INFO, "room settings changed: restarting the session");
-            spyro_mp_net_restart();
-        }
+ * entered again. So the settings are polled here. A guest connects only through
+ * Join to Server: here it can only leave. */
+static void poll_guest(int changed, int gameplay) {
+    if (!spyro_mp_net_is_join()) {
+        if (s_joined || changed) spyro_mp_net_close_room();
+        s_joined = 0;
         return;
     }
+    const int title = on_title();
+    if (!s_joined) {
+        if (changed) spyro_mp_net_close_room();   /* it may have been hosting */
+        if (gameplay && getenv("SPYRO_MP_MODE")) {   /* tests that start in a level */
+            s_joined = 1;
+            spyro_mp_net_restart();
+        }
+    } else if (title && s_title_view != TITLE_WAIT && s_title_view != TITLE_LAUNCH) {
+        leave_server();
+    } else if (changed && title) {
+        leave_server();
+        s_title_view = TITLE_HOME;
+    } else if (changed == 2) {
+        g_mp_api->log(g_self, OP_MOD_LOG_INFO, "another room was set: back to the title");
+        spyro_mp_net_leave_game();
+    } else if (changed) {
+        g_mp_api->log(g_self, OP_MOD_LOG_INFO, "the name changed: restarting the session");
+        spyro_mp_net_restart();
+    }
+}
 
+static void poll_settings(void) {
+    static unsigned n;
+    const int changed = (n++ % 30u) == 0u ? read_settings(1) : 0;
     const uint32_t state = psx_mod_read_word(SPYRO_MP_STATE_ADDR);
     const int gameplay = state == 0 && psx_mod_read_word(SPYRO_MP_LEVEL_ADDR) &&
                          !psx_mod_read_word(SPYRO_MP_DEMO_ADDR);
+    if (!spyro_mp_net_is_host()) {
+        s_hosting = 0;
+        poll_guest(changed, gameplay);
+        return;
+    }
+    s_joined = 0;
     if (state == SPYRO_MP_STATE_TITLE || spyro_mp_net_guest_card()) {
         if (s_hosting || changed) spyro_mp_net_close_room();
         s_hosting = 0;
@@ -1390,6 +1429,5 @@ int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
     read_settings(0);
     /* Install the guest cards before the game's initial card probe. */
     spyro_mp_net_card_tick(0, -1);
-    if (!spyro_mp_net_is_host()) spyro_mp_net_start();
     return 0;
 }

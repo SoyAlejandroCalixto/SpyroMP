@@ -15,7 +15,7 @@ The scripts copy this checkout's changes into that clone.
   After a merge, pull or checkout the clone does not have the new commits:
   pass the commit to copy from, `SYNC_BASE=HEAD~1 bash scripts/dev/build-engine.sh`
   (any commit the clone already matches).
-- Mod only (seconds, no WSL): `bash scripts/dev/build-mod.sh`. A mod-only
+- Multiplayer only (seconds, no WSL): `bash scripts/dev/build-mod.sh`. A multiplayer-only
   change needs only this; a mod API change needs both.
 - First-time WSL setup: `scripts/dev/decomp-wsl.sh <disc .bin>` (run in WSL)
   extracts the game sources; it needs the PsyQ headers at `~/psyq/include47`.

@@ -269,6 +269,10 @@ typedef struct {
 } mod_level_row_t;
 
 #define MOD_PATH_MAX      1024
+/* The game's own multiplayer (mods_builtin_ref): its id, and the name of its
+ * folder and of its object. */
+#define MODS_BUILTIN_ID   "spyro-mp"
+#define MODS_BUILTIN_LEAF "multiplayer"
 /* One src/<n>.c path. The list is heap-held and has no fixed count: the
  * sources reach the compiler through a response file, so the cmd.exe
  * line-length limit does not bound it. */
@@ -378,6 +382,8 @@ struct openpete_mod {
      * compose thread read it on every present while the tick boundary
      * writes it. */
     _Atomic int enabled;
+    int   builtin;       /* the game's own multiplayer (mods_builtin_ref):
+                          * always on and not listed as a mod */
     int   boot_on;       /* in the boot enabled set (vs a deferred-entry
                           * load-all row, which starts disabled) */
     int   entered;       /* openpete_mod_entry has run; load-all rows
@@ -2314,6 +2320,7 @@ int openpete_mods_menu_info(int i, openpete_mods_menu_info_t* out) {
     out->name        = m->name[0] ? m->name : m->id;
     out->version     = m->version;
     out->enabled     = m->enabled;
+    out->builtin     = m->builtin;
     out->entered     = m->entered;
     out->sim_mutative = mod_is_mutative(m);
     out->has_ui      = m->ui_body != NULL || m->status_n > 0;
@@ -2485,6 +2492,8 @@ int openpete_mods_ui_refuse_section(int i, const char* why) {
 
 int openpete_mods_set_mod_enabled(const char* id, int on) {
     if (!id || !id[0]) return -1;
+    for (int i = 0; i < mod_count(); i++)
+        if (mod_at(i)->builtin && strcmp(mod_at(i)->id, id) == 0) return -1;
     if (!s_toggle_q.elem_size)
         mod_fvec_init(&s_toggle_q, sizeof(toggle_req_t), TOGGLE_Q_INIT,
                       "toggle_queue", TOGGLE_Q_INIT);
@@ -5960,7 +5969,7 @@ static void mod_register_levels(struct openpete_mod* mod) {
 static int load_mod(struct openpete_mod* mod, const char* sdk_dir,
                     int run_entry) {
     char so_path[MOD_PATH_MAX];
-    {
+    if (!mod->builtin) {
         char src_dir[MOD_PATH_MAX + 8];
         snprintf(src_dir, sizeof src_dir, "%s/src", mod->dir);
         struct stat st;
@@ -5968,7 +5977,11 @@ static int load_mod(struct openpete_mod* mod, const char* sdk_dir,
     }
     mod_select_assets(mod);
     mod_register_levels(mod);
-    if (!mod->has_src) {
+    if (mod->builtin) {
+        snprintf(so_path, sizeof so_path, "%.*s/" MODS_BUILTIN_LEAF MOD_DL_EXT,
+                 (int)(sizeof so_path - 32), mod->dir);
+        mod->obj_kind = MOD_OBJ_GAME;
+    } else if (!mod->has_src) {
         const int kind = mod_find_prebuilt(mod->dir, mod->id, so_path,
                                            sizeof so_path);
         mod->obj_kind = kind;
@@ -6527,11 +6540,15 @@ static int mod_unpack_zip(const char* mods_dir, const char* id) {
 
 /* ---- discovery (shared by prepare + init) ---------------------------- */
 
+static int mod_targets_this_game(const char* mod_dir, char* want,
+                                 size_t want_cap, int* implied);
+
 typedef struct {
     char id[MOD_ID_MAX];
     char dir[MOD_PATH_MAX]; /* folder, or .unpacked/<id> for zip mods */
     int  boot_on;           /* in the enabled set (vs a deferred-entry
                              * load-all row) */
+    int  builtin;           /* the game's own multiplayer */
 } mod_ref_t;
 
 /** @brief Return row i of a mod_ref_t vec, or NULL at or past the count.
@@ -6547,6 +6564,52 @@ static char s_mods_root_dir[MOD_PATH_MAX];
 
 const char* openpete_mods_root_dir(void) {
     return s_mods_root_dir[0] ? s_mods_root_dir : NULL;
+}
+
+/* Where discovery found the game's own multiplayer; empty without one. */
+static char s_builtin_dir[MOD_PATH_MAX];
+
+const char* openpete_mods_builtin_dir(void) {
+    return s_builtin_dir[0] ? s_builtin_dir : NULL;
+}
+
+/** @brief Test whether @p dir holds a mod.toml. */
+static int has_manifest(const char* dir) {
+    char probe[MOD_PATH_MAX + 12];
+    snprintf(probe, sizeof probe, "%s/mod.toml", dir);
+    return file_mtime(probe) != (time_t)-1;
+}
+
+/** @brief Find the game's own multiplayer and describe it as a ref that is always on.
+ *
+ * It ships in multiplayer/ beside the executable and loads through the mod
+ * loader, but it is part of the game: the mods folder, --mods and
+ * enabled.txt do not affect it and no mod list shows it. The data location
+ * wins, so a sandboxed run uses its own copy and settings; the executable's
+ * directory covers an install that is not writable. Sets s_builtin_dir.
+ * @param out Receives the ref.
+ * @return 1 when found, 0 for a build that ships none. */
+static int mods_builtin_ref(mod_ref_t* out) {
+    char dir[MOD_PATH_MAX - 16];
+    s_builtin_dir[0] = 0;
+    if (openpete_paths_data_dir(MODS_BUILTIN_LEAF, dir, sizeof dir, 0) != 0 ||
+        !has_manifest(dir)) {
+        char exe[MOD_PATH_MAX - 64];
+        if (openpete_paths_sandbox() || openpete_exe_dir(exe, sizeof exe) != 0)
+            return 0;
+        openpete_paths_join(dir, sizeof dir, exe, MODS_BUILTIN_LEAF);
+        if (!has_manifest(dir)) return 0;
+    }
+    char want[96] = "";
+    int implied = 0;
+    if (!mod_targets_this_game(dir, want, sizeof want, &implied)) return 0;
+    memset(out, 0, sizeof *out);
+    snprintf(out->id, sizeof out->id, "%s", MODS_BUILTIN_ID);
+    snprintf(out->dir, sizeof out->dir, "%s", dir);
+    out->boot_on = 1;
+    out->builtin = 1;
+    snprintf(s_builtin_dir, sizeof s_builtin_dir, "%s", dir);
+    return 1;
 }
 
 /** @brief Resolve the mods root directory.
@@ -6926,17 +6989,28 @@ static int order_from_scan(mod_fvec* ids, int n_ids, mod_fvec* order) {
  * enabled.txt and the run is not headless, every other scanned mod is
  * appended with boot_on = 0 (loaded, entry deferred to its first enable),
  * so the Mods panel can list and enable it. Sets s_order_src for the
- * warnings.
+ * warnings. The game's own multiplayer (mods_builtin_ref) comes first
+ * whatever the set is, and a copy of it in the mods root is ignored.
  * @param opts Parsed options, or NULL.
  * @param mods_dir Receives the mods root.
  * @param mods_dir_cap Size of @p mods_dir.
  * @param out Vector of mod_ref_t appended to.
- * @return The number of refs appended; 0 when no root resolves, no mod is
- *         scanned, or the --mods list names none. */
+ * @return The number of refs appended; without the built-in one, 0 when no
+ *         root resolves, no mod is scanned, or the --mods list names none. */
 static int mods_discover(const openpete_options_t* opts,
                          char* mods_dir, size_t mods_dir_cap,
                          mod_fvec* out) {
-    if (mods_root(opts, mods_dir, mods_dir_cap) != 0) return 0;
+    mod_ref_t own;
+    int n_out = 0;
+    if (mods_builtin_ref(&own)) {
+        mod_ref_t* slot = (mod_ref_t*)mod_fvec_push(out);
+        if (slot) { *slot = own; n_out++; }
+    }
+    const int n_own = n_out;
+    if (mods_root(opts, mods_dir, mods_dir_cap) != 0) {
+        mods_dir[0] = 0;
+        return n_out;
+    }
     snprintf(s_mods_root_dir, sizeof s_mods_root_dir, "%s", mods_dir);
 
     /* --mods (env OPENPETE_MODS) replaces enabled.txt wholesale: a
@@ -6949,11 +7023,11 @@ static int mods_discover(const openpete_options_t* opts,
     s_order_src = enabled_override ? "--mods" : "enabled.txt";
 
     mod_fvec ids, order;
-    int n_ids, n_order, n_out = 0;
+    int n_ids, n_order;
     mod_fvec_init(&ids, sizeof(mod_id_row_t), 64, NULL, 0);
     mod_fvec_init(&order, sizeof(mod_id_row_t), 64, NULL, 0);
     n_ids = mods_scan(mods_dir, &ids);
-    if (n_ids == 0) { mod_fvec_free(&ids); mod_fvec_free(&order); return 0; }
+    if (n_ids == 0) { mod_fvec_free(&ids); mod_fvec_free(&order); return n_out; }
 
     /* enabled.txt (one id per line) fixes the order; the order IS the
      * priority (later = higher). Fallback: lexicographic. */
@@ -6969,12 +7043,13 @@ static int mods_discover(const openpete_options_t* opts,
         OPL_INFO_F("mods", "--mods lists no mods - none enabled "
                    "(mods dir: %s)", mods_dir);
         mod_fvec_free(&ids); mod_fvec_free(&order);
-        return 0;
+        return n_out;
     }
 
     for (int i = 0; i < n_order; i++) {
         mod_ref_t* slot;
         int known = 0;
+        if (n_own && strcmp(id_row(&order, i), MODS_BUILTIN_ID) == 0) continue;
         for (int j = 0; j < n_ids; j++)
             if (strcmp(id_row(&order, i), id_row(&ids, j)) == 0) known = 1;
         if (!known) {
@@ -6998,6 +7073,7 @@ static int mods_discover(const openpete_options_t* opts,
         if (!slot) break;
         mod_ref_resolve(mods_dir, id_row(&order, i), slot);
         slot->boot_on = 1;
+        slot->builtin = 0;
         n_out++;
     }
 
@@ -7021,6 +7097,7 @@ static int mods_discover(const openpete_options_t* opts,
             if (!slot) break;
             mod_ref_resolve(mods_dir, id_row(&ids, i), slot);
             slot->boot_on = 0;
+            slot->builtin = 0;
             n_out++;
         }
     }
@@ -7556,6 +7633,7 @@ int openpete_mods_init(const openpete_options_t* opts) {
             continue;
         }
         mod->boot_on = ref_at(&refs, i)->boot_on;
+        mod->builtin = ref_at(&refs, i)->builtin;
         mod_register_key_defaults(mod, mod->boot_on);
         n_pending++;
     }

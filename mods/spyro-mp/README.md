@@ -7,17 +7,21 @@ the host's save without touching their own memory card.
 
 ## Build
 
-The mod is part C++ and links Winsock and WinHTTP, so it ships as a
-prebuilt DLL (a mod with no `src/` loads `.build/spyro-2/spyro-mp.dll` as
-it is). With llvm-mingw on `PATH`:
+The multiplayer is part of the game, not a mod the player manages. It is
+written against the mod SDK and the engine always loads it from
+`multiplayer/` beside the executable. The Mods tab does not list it, and
+`mods/`, `enabled.txt` and `--mods` do not affect it. An older copy in
+`mods/spyro-mp/` is ignored. With llvm-mingw on `PATH`:
 
 ```bash
-mods/spyro-mp/build.sh <build>/sdk <game dir>/mods
+mods/spyro-mp/build.sh <build>/sdk <game dir>
 ```
 
 `<build>/sdk` is the SDK the engine build stages beside `SpyroMP2.exe`; the
-script writes the DLL and `mod.toml` into `<game dir>/mods/spyro-mp/`. Add
-`spyro-mp` to `mods/enabled.txt`. The mod needs mod API 20: the memory card
+script writes `multiplayer.dll`, `mod.toml` and the font into
+`<game dir>/multiplayer/`. The player's settings are saved there too, in
+`config.toml`. Leave that file out when sharing the folder: it holds the
+player's name and room. It needs mod API 20: the memory card
 entries (`card_image_copy`, `card_bind`), the menu pages (`menu_open`), the
 pad filter (`pad_filter`, `pad_unfiltered`) and `moby_cull_append`, which
 lets the remote Sparx join the frame's moby list.
@@ -35,9 +39,11 @@ down and cross open the settings menu on that page.
 
 The ROOM SETUP page of the settings menu shows the mod's settings: mode (off,
 host, join), room key, max players and the host address for a
-direct connection. Text rows are typed after Enter or cross. Apply saves them;
-within a second the mod sees the change, closes the session and starts the new one. The Mods tab
-of the overlay (M) shows the same settings and the UDP port. Environment variables override the settings for one run:
+direct connection. Text rows are typed after Enter or cross. Apply saves them.
+A host's room opens when gameplay starts. In join mode Apply never connects: the player joins with
+JOIN TO SERVER on the title screen, which waits up to 30 seconds. Back cancels the attempt. Changing
+the room during a game returns the guest to the title; changing only the name reconnects. The UDP port
+has no row: set `port` under `[direct]` in `multiplayer/config.toml`. Environment variables override the settings for one run:
 `SPYRO_MP_MODE`, `SPYRO_MP_NAME`, `SPYRO_MP_ROOM`, `SPYRO_MP_ADDR`,
 `SPYRO_MP_PORT`, `SPYRO_MP_MAX`. The host can turn **Player Hits** off
 for the room.
@@ -67,6 +73,7 @@ between them.
 
 - Hold **Select** to see who's connected and which level each player is in.
 - Press **T** to open chat, **Enter** to send, or **Escape** to cancel.
+  It also opens during dialogue, scenes, deaths, portals and loading.
 - Rebind **Room Chat** and **Players** in **Settings > Controls**.
 - Flame, charge, supercharge, unlocked headbash and underwater charge can
   push another Spyro. The hit itself leaves Sparx and lives intact. Hazards

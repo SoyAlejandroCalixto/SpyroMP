@@ -18,9 +18,8 @@ if [ -n "$INJ" ]; then
 fi
 mkdir -p "$ROOT/.ignore/test-runs"
 RUN=$(mktemp -d "$ROOT/.ignore/test-runs/run.XXXXXX")
-mkdir -p "$RUN/mods"
-cp -R "$STAGE/mods/spyro-mp" "$RUN/mods/"
-printf '%s\n' spyro-mp > "$RUN/mods/enabled.txt"
+mkdir -p "$RUN/mods" "$RUN/data/openpete"
+cp -R "$STAGE/multiplayer" "$RUN/data/openpete/"
 export OPENPETE_SANDBOX="$(cygpath -am "$RUN")"
 # WSLENV carries the knobs across if this is ever launched from WSL.
 export WSLENV="${WSLENV:+$WSLENV:}OPENPETE_INPUT_VGAMEPAD:OPENPETE_MOUSE_INJECT:OPENPETE_SANDBOX:SPYRO_MP_DEBUG"

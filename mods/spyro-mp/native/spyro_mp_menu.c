@@ -125,6 +125,12 @@ static uint32_t s_hold;   /* buttons held when the menu closed: kept from the ga
 
 static int in_gameplay(void) { return psx_mod_read_word(G_STATE) == 0; }
 
+/* Every state but the native pause, the fade to the title and the title. */
+static int chat_allowed(void) {
+    const uint32_t state = psx_mod_read_word(G_STATE);
+    return state != 4 && state != 9 && state != 0x0B;
+}
+
 static void build_items(void) {
     const uint32_t level = psx_mod_read_word(G_LEVEL);
     s_n_items = 0;
@@ -415,9 +421,11 @@ void spyro_mp_room_input(openpete_mod_t* self, uint32_t* block) {
     static uint32_t held;
     const int chat_down = g_mp_api->binding_down(self, "chat");
     const uint32_t raw = ~g_mp_api->pad_unfiltered(self) & 0xFFFFu;
-    const int active = in_gameplay() && spyro_mp_net_my_slot() >= 0;
-    if (!active) atomic_store(&s_chat_open, 0);
-    if (active && s_view == V_CLOSED && chat_down && !chat_was_down)
+    /* Chat also works in scenes, deaths, portals and loads. */
+    const int chat = chat_allowed() && spyro_mp_net_my_slot() >= 0;
+    const int active = chat && in_gameplay();
+    if (!chat) atomic_store(&s_chat_open, 0);
+    if (chat && s_view == V_CLOSED && chat_down && !chat_was_down)
         atomic_store(&s_chat_open, 1);
     /* The key that sent or closed the chat may be the one that opens it, or a
      * game button. The keyboard reads as released while the chat has it, so
@@ -560,7 +568,7 @@ static int recall_message(ImGuiInputTextCallbackData* data) {
 
 static void draw_chat(const openpete_mod_ui_t* ui, float width, float height, float unit) {
     static char draft[SPYRO_MP_CHAT_CAP];
-    static int focused, send_failed, enter_up;
+    static int focused, send_failed, enter_up, idle;
     int editing = atomic_load(&s_chat_open);
     if (editing && (ui->overlay_open() || !ui->keyboard_focus)) {
         atomic_store(&s_chat_open, 0);
@@ -568,7 +576,7 @@ static void draw_chat(const openpete_mod_ui_t* ui, float width, float height, fl
     }
     if (!editing) {
         draft[0] = 0;
-        focused = send_failed = enter_up = s_sent.back = 0;
+        focused = send_failed = enter_up = idle = s_sent.back = 0;
     }
     const int has_input = editing && ui->keyboard_focus();
     static SpyroMpChatLine lines[SPYRO_MP_CHAT_LINES];
@@ -620,6 +628,10 @@ static void draw_chat(const openpete_mod_ui_t* ui, float width, float height, fl
             ImGui_SetNextItemWidth(-1);
             const int sent = ImGui_InputTextWithHintEx("##message", "Room chat", draft, sizeof draft,
                 ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackHistory, recall_message, NULL);
+            /* The field can lose the focus, for example to another window.
+             * The chat blocks the pad, so it must not stay deaf. */
+            idle = has_input && focused && !ImGui_IsItemActive() ? idle + 1 : 0;
+            if (idle > 10) focused = idle = 0;
             /* The Enter that opened the chat still repeats while held. */
             if (!ImGui_IsKeyDown(ImGuiKey_Enter) && !ImGui_IsKeyDown(ImGuiKey_KeypadEnter)) enter_up = 1;
             const int accepted = sent && draft[0] && spyro_mp_net_chat_send(draft);

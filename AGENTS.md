@@ -127,6 +127,8 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   release, at any distance. Park the copies in a state that the native update ignores but that
   keeps the animation. Test the partner at the level entrance, beside the enemy, killing it
   mid-grab, and the caught player disconnecting.
+- An enemy can squash the local Spyro from its own state alone. Never apply that state from a snapshot.
+  Test with the bystander outside its reach but inside the copy's update radius, or the bug stays hidden.
 - When a landing starts a scene and a checkpoint reload, share the terrain change
   but keep the scene for one player. Test both landing within the network delay.
 - In a challenge with several targets, the zap and reward scene go to whoever ends
@@ -373,6 +375,8 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - When a copy of a lift or door can be blocked by the local player, keep the wanted position until
   the copy reaches it. A single order that is refused leaves both clients on different floors.
 
+- While the chat is open it blocks the pad, so its text field must take the focus back if another window
+  steals it. Test chat with two typing clients started at once, in every game state.
 - The injected `shot` leaves out what the mod draws with ImGui, such as names and chat. To check that, capture the
   window of your own test run with `PrintWindow`, and use a window near 1440x810: small text hides at 640x432.
 - Two windows on one PC never test the way between two homes. Run a room against SpyroWorker's `test/local.mjs`
@@ -482,8 +486,10 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 ## Workspace
 
 - `core/` holds the engine. `games/spyro-2/` holds the game glue and RAM map.
-  `mods/spyro-mp/` holds the multiplayer mod.
-- `.build/SpyroMP 2/` holds the staged Windows executable, SDK, and mod.
+  `mods/spyro-mp/` holds the multiplayer source. The game loads it as its own part from
+  `multiplayer/` beside the executable (`mods_builtin_ref` in `core/mods/mod_loader.c`).
+  It never appears as a mod to the player.
+- `.build/SpyroMP 2/` holds the staged Windows executable, SDK, and multiplayer.
   Build logs go to `.build/SpyroMP 2/logs/`.
 - `.local/SpyroMP 2/` holds the owner's disc, cards and local configuration
   backups. The staged build reads its active cards there. Keep non-recreatable

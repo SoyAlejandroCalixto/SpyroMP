@@ -1,24 +1,24 @@
 #!/bin/bash
-# mods/spyro-mp/build.sh - builds the multiplayer mod as a prebuilt object.
+# mods/spyro-mp/build.sh - builds the multiplayer that ships with the game.
 #
-# The engine compiles a mod's src/*.c itself, but this mod is part C++ and
-# links Winsock and WinHTTP, so it ships as a prebuilt DLL instead: a mod
-# directory with no src/ loads .build/spyro-2/spyro-mp.dll as it is.
+# It uses the mod SDK, but the game loads it as its own part: the engine
+# always loads multiplayer/multiplayer.dll beside the executable and lists it
+# as no mod. It is part C++ and links Winsock and WinHTTP, so it is prebuilt.
 #
-#   mods/spyro-mp/build.sh <sdk dir> <mods dir>
+#   mods/spyro-mp/build.sh <sdk dir> <game dir>
 #
-# <sdk dir> is the sdk/ the engine build stages beside openpete.exe, and
-# <mods dir> the mods/ directory the mod is installed into (mod.toml and the
-# DLL are copied there). CXX / CC pick the compilers (default: llvm-mingw's
+# <sdk dir> is the sdk/ the engine build stages beside the executable, and
+# <game dir> the executable's folder (the DLL, mod.toml and the font go to its
+# multiplayer/ folder, which also keeps the player's config.toml). CXX / CC pick the compilers (default: llvm-mingw's
 # x86_64-w64-mingw32-clang++ / -clang on PATH).
 set -euo pipefail
 
-SDK=${1:?usage: build.sh <sdk dir> <mods dir>}
-MODS=${2:?usage: build.sh <sdk dir> <mods dir>}
+SDK=${1:?usage: build.sh <sdk dir> <game dir>}
+GAME=${2:?usage: build.sh <sdk dir> <game dir>}
 HERE=$(cd "$(dirname "$0")" && pwd)
 CC=${CC:-x86_64-w64-mingw32-clang}
 CXX=${CXX:-x86_64-w64-mingw32-clang++}
-OUT="$MODS/spyro-mp/.build/spyro-2"
+OUT="$GAME/multiplayer"
 OBJ=$(mktemp -d)
 trap 'rm -rf "$OBJ"' EXIT
 
@@ -34,8 +34,6 @@ FLAGS=(-O2 -g -Wall -fno-strict-aliasing -D_WIN32_WINNT=0x0601)
 "$CXX" "${FLAGS[@]}" "${INC[@]}" -std=c++17 -c "$HERE/native/spyro_mp_net.cpp" -o "$OBJ/spyro_mp_net.o"
 
 mkdir -p "$OUT"
-"$CXX" -shared -static -Wl,--export-all-symbols -o "$OUT/spyro-mp.dll" "$OBJ"/*.o -lws2_32 -lwinhttp
-mkdir -p "$MODS/spyro-mp/fonts"
-cp "$HERE/fonts/SPYRO_2.ttf" "$MODS/spyro-mp/fonts/SPYRO_2.ttf"
-cp "$HERE/mod.toml" "$MODS/spyro-mp/mod.toml"
-echo "built $OUT/spyro-mp.dll"
+"$CXX" -shared -static -Wl,--export-all-symbols -o "$OUT/multiplayer.dll" "$OBJ"/*.o -lws2_32 -lwinhttp
+cp "$HERE/fonts/SPYRO_2.ttf" "$HERE/mod.toml" "$OUT/"
+echo "built $OUT/multiplayer.dll"

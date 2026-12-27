@@ -63,8 +63,6 @@ typedef struct SpyroMpPeer {
     double   prev_time, cur_time;    /* receive times, seconds */
 } SpyroMpPeer;
 
-/* Start the network thread from the configuration (no-op when mode = off). */
-void spyro_mp_net_start(void);
 /* Settings from the mod's config.toml; used in place of multiplayer.ini by
  * the next start (environment variables still override them). */
 void spyro_mp_net_configure(const char* mode, const char* name, const char* room,
@@ -73,6 +71,8 @@ void spyro_mp_net_configure(const char* mode, const char* name, const char* room
 void spyro_mp_net_stop(void);
 /* Close the host transport and its room without blocking the game thread. */
 void spyro_mp_net_close_room(void);
+/* The same for a guest in a level, who then returns to the title. */
+void spyro_mp_net_leave_game(void);
 /* Stop the session (closing its room) and start again from multiplayer.ini;
  * returns at once. Used by the menu's Multiplayer page. */
 void spyro_mp_net_restart(void);
@@ -115,7 +115,6 @@ int spyro_mp_net_guest_exit_requested(void);
 int spyro_mp_net_guest_card(void);
 int spyro_mp_net_card_ready(void);
 void spyro_mp_net_request_card(void);
-void spyro_mp_net_cancel_card(void);
 
 /* Our slot (0 = host), -1 when not in a session. */
 int spyro_mp_net_my_slot(void);

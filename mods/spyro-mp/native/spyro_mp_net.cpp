@@ -110,7 +110,6 @@ struct Slot {
 };
 
 std::mutex g_mu;
-std::atomic<bool> g_started{false};
 std::atomic<bool> g_guest_exit{false};
 Config g_cfg;
 SpyroMpSnapshot g_local{};
@@ -1300,18 +1299,6 @@ void net_main(int gen) {
 
 }  // namespace
 
-extern "C" void spyro_mp_net_start(void) {
-    if (g_started.exchange(true)) return;
-    g_cfg = load_config();
-    if (g_cfg.mode != "host" && g_cfg.mode != "join") {
-        reset_chat();
-        g_out.clear();
-        g_status = "off";
-        return;
-    }
-    std::thread(net_main, g_gen.load()).detach();
-}
-
 extern "C" void spyro_mp_net_configure(const char* mode, const char* name, const char* room,
                                        const char* address, int port, int max_players) {
     std::lock_guard<std::mutex> lk(g_mu);
@@ -1363,19 +1350,23 @@ extern "C" void spyro_mp_net_close_room(void) {
     close_transport("off");
 }
 
+/* A guest in a level: close the session and have the menu return to the title. */
+extern "C" void spyro_mp_net_leave_game(void) {
+    close_transport("off");
+    g_guest_exit = true;
+}
+
 /* End the session and wait, up to 3 s, for its threads. */
 extern "C" void spyro_mp_net_stop(void) {
     spyro_mp_net_close_room();
     for (int i = 0; i < 60 && g_threads > 0; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    g_started = false;
 }
 
 /* Stop the current session (rooms are closed) and start again from
  * multiplayer.ini. Returns at once; the new session starts on its own
  * thread once the old threads are gone. */
 extern "C" void spyro_mp_net_restart(void) {
-    g_started = true;
     const int gen = close_transport("restarting");
     std::thread([gen] {
         for (int i = 0; i < 100 && g_threads > 0; ++i)   /* HTTP calls time out within 5 s */
@@ -1493,7 +1484,8 @@ extern "C" void spyro_mp_net_summary(char* out, int cap) {
     if (g_my_slot == 0) std::snprintf(out, (size_t)cap, "Room open, %d player%s", players, s);
     else if (g_my_slot > 0 && g_slots[0].peer.name[0])
         std::snprintf(out, (size_t)cap, "In %s's room, %d player%s", g_slots[0].peer.name, players, s);
-    else if (g_status == "off") std::snprintf(out, (size_t)cap, "Not connected");
+    else if (g_status == "off") std::snprintf(out, (size_t)cap, "%s",
+        spyro_mp_net_is_join() ? "Not connected. Use Join to Server on the title screen" : "Not connected");
     else std::snprintf(out, (size_t)cap, "%s", g_last_notice.empty() ? "Connecting..." : g_last_notice.c_str());
 }
 
@@ -1587,11 +1579,6 @@ extern "C" void spyro_mp_net_request_card(void) {
     g_card_count = 0;
     g_card_file = -1;
     g_card_state = 1;
-}
-
-extern "C" void spyro_mp_net_cancel_card(void) {
-    std::lock_guard<std::mutex> lk(g_mu);
-    g_card_state = 0;
 }
 
 extern "C" int spyro_mp_net_card_ready(void) {

@@ -17,11 +17,9 @@ if [ ! -e "$STAGE/openpete.toml" ]; then
     fi
   } > "$STAGE/openpete.toml"
 fi
-if [ -d "$STAGE/mods/spyro-mp" ]; then
-  if [ ! -e "$STAGE/mods/enabled.txt" ]; then
-    printf '%s\n' spyro-mp > "$STAGE/mods/enabled.txt"
-  fi
-  if [ -f "$DATA/config/spyro-mp.toml" ] && [ ! -e "$STAGE/mods/spyro-mp/config.toml" ]; then
-    cp "$DATA/config/spyro-mp.toml" "$STAGE/mods/spyro-mp/config.toml"
-  fi
+if [ -d "$STAGE/multiplayer" ] && [ ! -e "$STAGE/multiplayer/config.toml" ]; then
+  # Settings from when the multiplayer was a mod come first.
+  for old in "$STAGE/mods/spyro-mp/config.toml" "$DATA/config/spyro-mp.toml"; do
+    if [ -f "$old" ]; then cp "$old" "$STAGE/multiplayer/config.toml"; break; fi
+  done
 fi

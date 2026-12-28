@@ -64,6 +64,93 @@ Tools: `tools/dis.py <exe> <addr> [n]`, `tools/xref.py <exe> <seeds> <lo> <hi>`
 | Spyro +0x58 = 0x0B or 0x0C; +0x50 = 0x2A for swim charge | Water locomotion, including surface swimming. +0xFC holds the water plane height used for the transition checks. | Aquaria Towers overlay asm: `func_level_22_8006F0D0` maps actions 0x28 and 0x29 to group 0x0B and 0x2A to group 0x0C and enables the charge collision flag. The transition at 0x8006FF0C in `func_level_22_8006F9A0` enters 0x2A from a square hold. `func_level_22_8006EC1C` delegates to the same collision functions as land. Reading of the overlay, pending in-game verification. |
 | Water detection (`0x8002D054`–`0x8002D0D4`) | The player probe copies position, adds `0x264` to Z, and calls `0x8003EE84` downward with range `0x4C8` and return address `0x8002D07C`. A nonzero probe result with nonzero `0x8006ABA4` stores the signed plane at Spyro `+0xFC` and sets byte `+0x108`. A failed probe clears `+0x108` and clears the plane if the previous probe also failed. | `asm/nonmatchings/spyroupdate/func_8002CC88.s` and the generated return address. In the first Aquaria pool both instances had the same surface geometry, but at X 62,956, Y 56,218 the guest stood at Z 12,651 with plane 0. The host swam at the same X/Y with detected plane 15,360. |
 
+### Spyro's actions, for characters and movesets (2026-12-28)
+
+Used by `mods/spyro-mp/native/spyro_mp_character.c`. "Seen" means that a trace of a run in Glimmer showed it
+(`SPYRO_MP_CHAR_LOG=1`). The rest is read from the decompiled `func_800351D8` and not seen yet.
+
+| Action (+0x50) | Mode (+0x58) | What it is |
+|---|---|---|
+| 0, 14 | 0 | Standing. 0 seen. |
+| 7 | 0 | Breathing fire while standing. Seen. |
+| 1, 2, 22 | 1 | Walking and running, by the speed at +0xB8 (up to about 0x11B8 on flat ground). Seen. |
+| 3, 4 | 1 | Skid and turn. 3 seen. |
+| 5 | 2 | Jump. +0x54: 0 rising, 2 button released, 1 or 4 falling. 0, 1 and 2 seen. Mode 0x0D is a jump while climbing. |
+| 6 | 3 | Fall. Seen. |
+| 12 | 4 | Charge. Seen. |
+| 13 | 1 | Bounce off a wall. Seen. |
+| 15 | 7 | Hurt. |
+| 16, 24 | 5 | Glide. 16 seen. |
+| 17 | 2 | Hover at the end of a glide. |
+| 0x13, 0x26 | 0 | Standing in a conversation, and leaving it. Seen with the mole. |
+| 21 | 4 | Jump out of a charge. Mode 9 is the supercharge. |
+| 46 | 0x0F | Headbash. +0x54 = 1 on the landing hit. |
+| 0x1A, 0x3C, 0x3D | | Squashed, towed, supercharge. |
+
+- Velocity: +0x94, +0x98, +0x9C is the one to change. A jump writes 0xDC0 to +0x9C on its first tick (+0x5C = 0),
+  while +0x88..+0x90 still holds the old one. The game copies it to +0x88 a tick later, before it takes off 192 of
+  gravity. +0x7C..+0x84 is the resulting step of the tick. Seen.
+- Spyro's position is 0x164 above the ground: z 9831 with the shadow at 9472. Seen.
+- Moveset hits go through 0x8004055C and 0x8003DC64 with the native bits: flame 0x10000, headbash 0x80000,
+  charge 0x200000, supercharge 0x600000. Read from the native calls. The flame one killed the thief of Glimmer
+  (fixed moby 0, type 496) from a moveset, and a partner saw it die. Its body keeps Spyro 795 units away: a sphere of
+  radius 330 did not reach it and one of 500 did. Fixed moby 1, same type, took neither that nor the native flame.
+- 0x8004055C first compares boxes, with the byte at the start of the actor's collision data times 32 added to the
+  radius, so it reaches well beyond the model. It returns one of the actors hit, which can be Sparx (0x78). Seen: a
+  sphere 80 units under the feet broke a basket (0xC8) with the feet 666 above its origin.
+- The charge compares each step with its velocity (+0x94, 7808 at full speed). A step of about half or less counts as a
+  wall and starts action 13. Seen: a slide that slowed down bounced on tick 11 in five open places, and with steps
+  of at least 0.56 it no longer did.
+  The check is `B8 >= 0xC81 && 2 * BC < B8`: +0xB8 is the speed asked for, +0xBC the real one. Read in case 12 of the
+  state update.
+- Damage bits at moby +0x18 can stay for ever on a live object that never reads them. Seen in Glimmer on mobys 15
+  (type 0x1CC) and 184 (0x8C) in state 0. Only a bit that was not there before the call means a hit.
+- Stick: 0x8002B36C writes +0xAC (heading, stick plus camera yaw) and +0xB4 (speed) while Spyro walks. In the air they
+  hold something else, and in a skid +0xB4 is 0 with the stick pushed. The sample is at the pointer in 0x80066F38
+  (+0 held, +0xE x, +0xF y, centre 0x7F) and 0x8006839E tells an analog pad. Seen.
+- g_Pad after its read: totals at 0x800683A0, then one sample of 16 bytes per vblank from 0x800683B0 (held, pressed,
+  released, sticks), with the count at 0x80067018. Actions start from `pressed`; the height of a jump reads `held`.
+  Editing totals and samples right after 0x8001271C hides a button in the same tick. Seen.
+- Jump with cross held for 20 ticks: 1305 units. With a short press: 661 to 719. The charge moves about 3900 units a
+  second, running about 2560. Seen.
+
+### Format of an animated model (drawn by 0x80044504)
+
+Read from the assembly and confirmed by drawing a new mesh with it on 2026-12-28.
+
+- Models are found at 0x80068C94 + 4 * type, 0x300 entries. No model and no object in any of the 28 levels
+  listed with `SPYRO_MP_CHAR_TYPES=1`: 0x2F5 to 0x2FF, 0x2AC to 0x2B7 and
+  0x2D2 to 0x2D7. The characters use these (`kTypes`).
+- PlaySound is 0x80050720 (a0 sound id, a1 object or 0, a2 flags; returns the voice, or -1 for none). Callers read the id
+  from the byte table at `[0x80067020]`. `[0x80067068]` holds 20 bytes per sound: +0x06 volume (of 0x3FFF), +0x0C and +0x0E pitch
+  range, +0x10 only once, +0x11 priority. `[0x80066D48]` is the sound option, 0 to 10. 0x80050A40 stops a voice and 0x80050B74
+  tells if it still belongs to an object. Spyro's own calls come from 0x8002FF80 (mouth and flame) to 0x800369D0
+  (movement). Seen: table entry 0x02 starts a charge, 0x21 is its steps, 0x12 the bump, 0x10 an entry into walking and 0x06 the
+  charge under water. Returning -1 without playing is safe (seen on land, in water and in a speedway).
+- The mouth `[0x8006A15C]`: 0 rest, 1 breathes fire, 2 grabs, 3 holds, 4 spits, 6 shoots the superflame, 7 bubbles under
+  water. 0x8002FC20 updates it and 0x8002F08C the flame after it. Both add smoke and sparks as loose particles through
+  the level's function at `[0x800670FC]`, so hiding the flame leaves them. With that word at 0 they add none (**Seen**,
+  Ocean Speedway). The sound of the flame starts with the mouth already at 1.
+- Left alone, Spyro fidgets in action 0x13 or 0x26 every few seconds. In a conversation
+  `[0x800681C8]` is 1, whatever the action (**Seen** in Glimmer).
+- Writing back the 0x1F4 bytes of `g_Camera` after every update holds the camera still. Turning Spyro (+0x6C) without that
+  makes it circle around him for ever (both seen in Summer Forest).
+- Model +0x3C + 4 * clip points to the animation header: +0 frames, +1 colours, +3 depth shift, +4 / +5 vertices of
+  the near and far mesh, +7 radius / 64, +0x0C base vertices, +0x10 / +0x18 faces, +0x14 / +0x1C colours,
+  +0x20 frame data, +0x24 one entry of 8 bytes per frame.
+- A frame entry holds the halfword offset of its vertices. Bit 25 says that the first vertex is a pair of halfwords
+  and bit 31 that there are no face patches.
+- Vertex as a pair of halfwords: `3 | (down & 0xFFC) | ((right >> 1) & 15) << 12`, then
+  `(forward & 0x7FF) << 5 | ((right >> 5) & 0x3F)`. The two fields of the second one share bit 5: the lowest bit of
+  `forward` is the sign of `right`. Without that, a vertex jumps 1024 units to the side. Seen.
+- Face: a word with four vertex indices, a word with the texture flag, three colours of 7 bits and the two-sided
+  flag, and three words of texture coordinates when it has a texture. Triangles repeat the last index and go
+  clockwise on the screen.
+- Moby +0x40 is not a fraction. It indexes the table at 0x80062868: high nibble the length of the step (0 = 16),
+  low nibble the place in it. The value found is what blends the two frames. Read in a run.
+- The engine draws Spyro's shadow and flame only after his model in the same tick. Use
+  `player_draw_hidden` to replace the model and keep both.
+
 ## Level objects (mobys)
 
 | Address | What | Notes |
@@ -2803,10 +2890,29 @@ Checked on the owner's dumps: SCUS-94425 and SCES-02104 (SHA-1 `c394b2d061b7ea6f
 - The USA text drawing (0x8004A374) already has the accents, as `@` and a letter that follow the plain letter: `@a` (or
   `@b` over an i) is an acute, `@t` a tilde, `@u` a diaeresis, in capitals after a capital. `@?` and `@!` are the opening
   marks. Decode them (`spyro_mp_disc_text`) before drawing one of these strings with ImGui or `draw_text`.
+- **Portal signs hang on a letter the disc lacks.** The signs are objects of type 0x229, one per letter, +0x3C = glyph.
+  The moby update of the home levels (10, 30, 50, 65; level 10 at 0x800765F0) reads the name from 0x800649B4 when the
+  player comes near. A to Z are 0 to 0x19 and any other character 0x1A. After an `@`: a/b 0x1B, g 0x1C, i 0x1D, t 0x1E,
+  u 0x1F. `.` is 0x20 and `-` 0x21. The USA model has 27 glyphs (0 to 0x1A), so accents, stops and hyphens read past its
+  table, and the static draw can loop at 0x800472BC. Reproduced three of three times at the Idol Springs sign. The mod lends
+  other names (`lang_signs`) during the update. Afterwards every sign reached in the three home levels had 0 letters past
+  the end, with no hang.
+- Fixed limits of StartDialog: 6 answer rows (0x8006A8B4), 35 row pointers (0x8006A8CC), 20 row offsets (0x8006ABA8) and
+  2 prices (0x80067058). Checked offline over every Spanish line: at most 4, 9, 9 and 2, no voice past its table. The 2D
+  text drawing cannot hang: an unknown letter after `@` only picks a colour. `%s` buffers on the stack hold 48 to 72 bytes
+  and the longest text needs 33. Line 0 of moby 2 in level 21 has a blank for its price only in Spanish: the mod fills it.
 - The 3D font (WAD entry 187, sub-file 2) has 41 glyphs: A to Z, 0 to 9 and `! , . - :`. It has no accents or `?`, so
   the engine draws an acute with its comma and a tilde with its hyphen.
 - The mod's own strings live in `guest_alloc` memory, past 0x80200000. A reader that only accepts the 2 MB of the console
   finds an empty name.
+- **The heading of a speedway's results is a picture in English.** With language 0 the results code (Ocean 0x80071380)
+  calls 0x800520CC(sprite, 200, 30, 8) with the address of a table entry: 0x8006367C crashed, 0x80063680 time's up,
+  0x80063684 won. In any other language it writes the text at 0x80061AFC, 0x80061B00 or 0x80061AF8 with
+  0x8004D984(text, 256, 37, 0). Those three are empty on the USA disc and are at 0x8006603C + 4 * (13 + 5i) in PAL
+  Spanish. The mod does that swap in the sprite call. Seen: crashed in Ocean, Metro and Canyon, time's up in Icy.
+- **Slips of the Spanish disc**, mended by `lang_better`: both copies of Retry read "Reintent" and "Reintent.",
+  "Vibraci@bon" has the wrong accent code, "Todos los algas" and "Tierras del Dragon". Its time's up heading,
+  "@!SE HA ACABADO EL TIEMPO!", runs under the gem at the USA disc's position, so the mod writes a shorter one.
 - `[0x80067118]` is a language number that nothing writes. Leave it at 0: the USA string tables hold one language.
 - String tables, USA to PAL Spanish (pointer i): 0x80061930, 0x80061988, 0x800619E0, 0x80061A38 to 0x80065D7C,
   0x80065E14, 0x80065EAC, 0x80065F44 at 12+i. 0x80061AF0 (2) to 0x8006603C at 6+i. 0x80061B04 (43) to 0x8006603C at 28+5i.
@@ -2827,3 +2933,27 @@ Checked on the owner's dumps: SCUS-94425 and SCES-02104 (SHA-1 `c394b2d061b7ea6f
   English guest, and the game without the PAL disc. Recorded sound matched the Spanish voices of mobys 27, 178 and 179
   (correlation 0.96 to 0.99) and the English one with the setting off. Idol Springs 197 and 268 and Robotica Farms 47
   opened in Spanish by log. The string tables are applied, but nobody has seen them on screen yet.
+
+## Swimming, flight and scenes that draw Spyro (December 28, 2026)
+
+NTSC-U, tick traces and screenshots of isolated runs with a character mod.
+
+- g_Spyro +0x58 (mode): 6 speedway flight and superflight (action 0x21), 0x0A surface of the water (actions 0x2B still,
+  0x2C moving), 0x0B under water (0x28, 0x29), 0x0C charging there (0x2A). +0xFC is the water plane. On the surface the
+  position is the plane + 0x164, so the feet are at the level of the water.
+- `[0x80066F90]` (level id) is 25, 35, 45 and 55 in the speedways. A bump there gives actions 0x15 and 0x19, modes 4, 9
+  and 8, then the fall.
+- Game state 7 is the flight through a portal. DrawSpyro (0x80041DBC) is called by the object pass (0x8004C534) and
+  directly by overlay 34 at 0x80072B90 (loading and portal flight), 0x800733B0 and 0x80070EEC (title). The Spyro of the
+  title screen and of the story scenes is an ordinary object instead.
+- Portal record (0x80066F00): +0x00 is a point on one side and +0x30 one on the other, so both give its facing.
+
+## Precision and smoothing of animated objects (December 28, 2026)
+
+- An absolute vertex has steps of 2 units (x and z, 11 bits) or 4 (height, 12 bits). Object +0x4F is a size byte: the cull
+  multiplies the translation by it / 32, so 64 draws the model at half size and 0 leaves it alone. The character mesh is
+  stored larger and drawn with it to get finer steps. Verified on screen with sizes above 32.
+- The engine smooths between ticks only the objects in its capture (`game_interp_capture_moby_array`). It walks the array at
+  0x80066F14 and, since this date, the arrays a mod draws with `moby_cull_append`. The capture runs every VBL and the draw every
+  second one, so the list must outlive the capture: emptying it each time made the objects vanish. Measured on a run in
+  Glimmer: screen jerk of the character from 6.26 to 0.36 px, and every pose smoothed.

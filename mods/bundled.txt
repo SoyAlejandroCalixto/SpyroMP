@@ -1,0 +1,4 @@
+# Mods that ship in the game's mods/ folder, one id per line. Players find them turned
+# on. Only our own code: whatever comes from a disc is read from the player's own, into the
+# mod's data/ folder, which never leaves their computer.
+crash2

@@ -26,5 +26,6 @@ WROOT=$(MSYS_NO_PATHCONV=1 wsl.exe -d "${WSL_DISTRO:-archlinux}" -- wslpath -a "
 MSYS_NO_PATHCONV=1 wsl.exe -d "${WSL_DISTRO:-archlinux}" -- bash "$WROOT/scripts/dev/engine-wsl.sh" "$WROOT" "${1:-}" \
   > "$LOG" 2>&1 || { tail -30 "$LOG"; exit 1; }
 bash "$ROOT/scripts/dev/stage-local.sh"
+bash "$ROOT/scripts/dev/stage-mods.sh"
 grep -E "error|FAILED|REFUSED" "$LOG" | tail -15 || true
 tail -3 "$LOG"

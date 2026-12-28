@@ -32,7 +32,7 @@ extern "C" {
 
 enum SpyroMpAttack {
     MP_ATTACK_NONE, MP_ATTACK_FLAME, MP_ATTACK_CHARGE, MP_ATTACK_SUPERCHARGE,
-    MP_ATTACK_HEADBASH, MP_ATTACK_SWIM
+    MP_ATTACK_HEADBASH, MP_ATTACK_SWIM, MP_ATTACK_SPIN   /* a moveset's blow, all around the player */
 };
 
 typedef struct SpyroMpSnapshot {
@@ -49,6 +49,8 @@ typedef struct SpyroMpSnapshot {
     uint16_t item_index;             /* its place in the moby array */
     uint8_t colour[SPYRO_MP_COLOURS][3];   /* his parts, flame and name: hue / 5, saturation %, brightness % (Customize) */
     uint8_t visible;                 /* Spyro stands in the level: others draw him in any game state. 2: there, but hidden */
+    uint32_t look;                   /* the character he wears, 0 = Spyro (spyro_mp_character.h) */
+    uint8_t pose[6];
 } SpyroMpSnapshot;
 
 typedef struct SpyroMpChatLine {
@@ -85,13 +87,15 @@ int spyro_mp_net_chat_send(const char* line);
 int spyro_mp_take_command(char* out);
 void spyro_mp_feedback(const char* text);
 extern double spyro_mp_speed;
-enum { MP_SPEED = 1, MP_TELEPORT = 2, MP_FLIGHT = 4, MP_COMPLETE = 8, MP_ABILITIES = 16, MP_FREECAM = 32 };
+enum { MP_SPEED = 1, MP_TELEPORT = 2, MP_FLIGHT = 4, MP_COMPLETE = 8, MP_ABILITIES = 16, MP_FREECAM = 32,
+       MP_NO_MOVESETS = 64 };   /* a host that never heard of them allows them */
 extern int spyro_mp_freecam;         /* /fc toggle, local player */
 void spyro_mp_freecam_set(int on);
 extern int spyro_mp_free_flight;     /* /ff toggle, local player */
 int spyro_mp_flight_active(void);    /* toggle on, allowed by the host and in gameplay */
 uint32_t spyro_mp_flight_block(void);/* PSX pad bits the flight controls take from the game */
 int spyro_mp_room_cheats(void);
+int spyro_mp_movesets_allowed(void); /* spyro_mp.c: the host's word in a room, else our own setting */
 int spyro_mp_solo_abilities(void);   /* spyro_mp.c */
 int spyro_mp_net_chat_lines(SpyroMpChatLine* out, int max);
 /* Opaque game messages (world sync), at most SPYRO_MP_MSG_MAX bytes, sent to

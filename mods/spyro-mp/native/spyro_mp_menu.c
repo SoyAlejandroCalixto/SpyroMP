@@ -11,6 +11,9 @@
  *
  *   Continue      closes the menu.
  *   Guidebook     our own guidebook page (below), the game keeps running.
+ *   Character     who to play as: Spyro or a character of a mod that is on.
+ *                 The one under the cursor is worn at once and faces the
+ *                 camera. Confirm keeps it, going back undoes it.
  *   Save Game     choose a file and confirm any overwrite in the PC menu.
  *   Exit Level    only where the game's pause offers it (not in a
  *                 homeworld, not in Glimmer before Summer Forest was seen).
@@ -36,6 +39,7 @@
  * last finished snapshot.
  */
 #include "mod_plugins.h"
+#include "spyro_mp_character.h"
 #include "spyro_mp_effects.h"
 #include "spyro_mp_net.h"
 #include "spyro_mp_save.h"
@@ -89,12 +93,14 @@ OPENPETE_MOD_IMGUI()
 #define G_TOTAL_ORBS   0x8006702Cu
 #define GUIDE_PAGES    3
 #define GUIDE_ROWS     16
+#define CHARACTERS     33
+#define CHARACTER_ROWS 9     /* on screen at once */
 
-enum { V_CLOSED, V_MAIN, V_GUIDE, V_QUIT, V_SAVE, V_OVERWRITE, V_SAVING, V_SAVED, V_SAVE_ERROR };
-enum { I_CONTINUE, I_GUIDE, I_SAVE, I_EXIT_LEVEL, I_EXIT_GAME, I_COUNT };
+enum { V_CLOSED, V_MAIN, V_GUIDE, V_QUIT, V_CHARACTER, V_SAVE, V_OVERWRITE, V_SAVING, V_SAVED, V_SAVE_ERROR };
+enum { I_CONTINUE, I_GUIDE, I_CHARACTER, I_SAVE, I_EXIT_LEVEL, I_EXIT_GAME, I_COUNT };
 enum { A_NONE, A_SAVE, A_EXIT_LEVEL, A_EXIT_GAME };
 
-static const char* const kItemLabel[I_COUNT] = { "Continue", "Guidebook", "Save Game", "Exit Level", "Exit Game" };
+static const char* const kItemLabel[I_COUNT] = { "Continue", "Guidebook", "Character", "Save Game", "Exit Level", "Exit Game" };
 
 typedef struct {
     char name[32];
@@ -113,6 +119,8 @@ typedef struct {
     int save_slot, save_confirm;
     SpyroMpSaveSlot save_slots[MP_SAVE_SLOTS];
     char save_level[MP_SAVE_SLOTS][32];
+    int n_characters, chosen, moves_off, others;
+    SpyroMpCharacter characters[CHARACTERS];
 } Ui;
 
 static Ui s_ui[2];
@@ -122,6 +130,8 @@ static int s_view = V_CLOSED, s_cursor, s_page, s_quit_yes;
 static int s_items[I_COUNT], s_n_items;
 static int s_action, s_save_slot, s_save_confirm, s_saving_frames;
 static SpyroMpSaveSlot s_save_slots[MP_SAVE_SLOTS];
+static SpyroMpCharacter s_characters[CHARACTERS];
+static int s_n_characters, s_character;
 static uint32_t s_hold;   /* buttons held when the menu closed: kept from the game until released */
 
 static int in_gameplay(void) { return psx_mod_read_word(G_STATE) == 0; }
@@ -137,6 +147,7 @@ static void build_items(void) {
     s_n_items = 0;
     s_items[s_n_items++] = I_CONTINUE;
     s_items[s_n_items++] = I_GUIDE;
+    s_items[s_n_items++] = I_CHARACTER;
     if (spyro_mp_save_can_write()) s_items[s_n_items++] = I_SAVE;
     const int glimmer_first = level == 11 && !psx_mod_read_byte(G_VISITED);
     if (!psx_mod_read_word(G_HOMEWORLD) && !glimmer_first) s_items[s_n_items++] = I_EXIT_LEVEL;
@@ -194,6 +205,12 @@ static void fill_guide(CPUState* cpu, Ui* u) {
         if (psx_mod_read_byte(G_TALISMAN_LEVEL + i)) u->talismans += psx_mod_read_byte(G_TALISMANS + i) != 0;
 }
 
+/* The list's row of an id. A character whose mod is off now, or needs a disc, is Spyro. */
+static int character_row(const char* id) {
+    for (int i = 1; i < s_n_characters; ++i) if (!strcmp(s_characters[i].id, id) && !s_characters[i].needs[0][0]) return i;
+    return 0;
+}
+
 static void publish(CPUState* cpu) {
     const int w = s_ui_ready == 0 ? 1 : 0;
     Ui* u = &s_ui[w];
@@ -203,6 +220,14 @@ static void publish(CPUState* cpu) {
     memcpy(u->items, s_items, sizeof s_items);
     if (s_view == V_GUIDE) fill_guide(cpu, u);
     if (s_view == V_QUIT) u->cursor = s_quit_yes;
+    if (s_view == V_CHARACTER) {
+        u->cursor = s_character;
+        u->n_characters = s_n_characters;
+        u->chosen = character_row(spyro_mp_character_chosen());
+        u->moves_off = !spyro_mp_movesets_allowed();
+        u->others = spyro_mp_net_is_host() || spyro_mp_net_is_join();
+        memcpy(u->characters, s_characters, sizeof u->characters);
+    }
     if (s_view >= V_SAVE) {
         u->save_slot = s_save_slot;
         u->save_confirm = s_save_confirm;
@@ -217,6 +242,7 @@ static void publish(CPUState* cpu) {
 }
 
 static void close_menu(uint32_t raw) {
+    if (s_view == V_CHARACTER) spyro_mp_character_try(NULL);
     s_view = V_CLOSED;
     s_hold = raw;
 }
@@ -271,6 +297,11 @@ int spyro_mp_menu_pad(uint32_t raw, uint32_t* block) {
             switch (s_items[s_cursor]) {
             case I_CONTINUE:   close_menu(raw); break;
             case I_GUIDE:      s_view = V_GUIDE; s_page = 0; break;
+            case I_CHARACTER:
+                s_view = V_CHARACTER;
+                s_n_characters = spyro_mp_character_list(s_characters, CHARACTERS);
+                s_character = character_row(spyro_mp_character_chosen());
+                break;
             case I_SAVE:       open_save_list(1); break;
             case I_EXIT_LEVEL: s_action = A_EXIT_LEVEL; close_menu(raw); break;
             case I_EXIT_GAME:  s_view = V_QUIT; s_quit_yes = 0; break;
@@ -281,6 +312,20 @@ int spyro_mp_menu_pad(uint32_t raw, uint32_t* block) {
         if (edge & P_LEFT) s_page = (s_page + GUIDE_PAGES - 1) % GUIDE_PAGES;
         if (edge & (P_TRIANGLE | P_CIRCLE | P_CROSS)) s_view = V_MAIN;
         if (edge & P_START) close_menu(raw);
+    } else if (s_view == V_CHARACTER) {
+        const int step = (edge & (P_DOWN | P_RIGHT) ? 1 : 0) - (edge & (P_UP | P_LEFT) ? 1 : 0);
+        s_character = (s_character + step + s_n_characters) % s_n_characters;
+        if ((edge & P_CROSS) && !s_characters[s_character].needs[0][0]) {
+            spyro_mp_character_choose(s_characters[s_character].id);
+            s_view = V_MAIN;
+        } else if (edge & (P_TRIANGLE | P_CIRCLE)) {
+            spyro_mp_character_try(NULL);
+            s_view = V_MAIN;
+        } else if (edge & P_START) {
+            close_menu(raw);
+        } else {
+            spyro_mp_character_try(s_characters[s_character].id);
+        }
     } else if (s_view == V_QUIT) {
         if (edge & (P_LEFT | P_RIGHT | P_UP | P_DOWN)) s_quit_yes = !s_quit_yes;
         if (edge & (P_TRIANGLE | P_CIRCLE)) s_view = V_MAIN;
@@ -361,6 +406,7 @@ void spyro_mp_menu_tick(CPUState* cpu) {
         }
         s_action = A_NONE;
     }
+    spyro_mp_character_face_camera(s_view == V_CHARACTER);
     publish(cpu);
 }
 
@@ -688,6 +734,90 @@ static void draw_quit(const Ui* u, float unit) {
     centered(u->cursor ? "> Yes <      No  " : "  Yes      > No <", WHITE);
 }
 
+/* A panel at one side of the screen, so the character is seen between the two. */
+static void side_begin(const char* id, float x, float width, float unit) {
+    const ImVec2 screen = ImGui_GetIO()->DisplaySize;
+    ImGui_SetNextWindowPosEx((ImVec2){ x, screen.y * .5f }, ImGuiCond_Always, (ImVec2){ 0, .5f });
+    ImGui_SetNextWindowSize((ImVec2){ width, unit * 14 }, ImGuiCond_Always);
+    ImGui_SetNextWindowBgAlpha(.88f);
+    ImGui_PushStyleVar(ImGuiStyleVar_WindowRounding, unit * .3f);
+    ImGui_PushStyleVarImVec2(ImGuiStyleVar_WindowPadding, (ImVec2){ unit * .7f, unit * .7f });
+    ImGui_PushStyleVarImVec2(ImGuiStyleVar_ItemSpacing, (ImVec2){ unit * .15f, unit * .2f });
+    ImGui_PushStyleColor(ImGuiCol_WindowBg, IM_COL32(43, 23, 67, 255));
+    ImGui_PushStyleColor(ImGuiCol_Border, IM_COL32(200, 160, 60, 200));
+    ImGui_Begin(id, NULL, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
+                              ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoFocusOnAppearing |
+                              ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoScrollbar);
+    panel_rules(unit, IM_COL32(200, 160, 60, 200));
+}
+
+static void side_end(void) {
+    ImGui_End();
+    ImGui_PopStyleColorEx(2);
+    ImGui_PopStyleVarEx(3);
+}
+
+/* A mod's name can be wider than the panel: it is drawn smaller then. */
+static void fitted(const char* s, float size, ImU32 col) {
+    ImGui_PushFontFloat(body_font(), size);
+    const float width = ImGui_CalcTextSize(s).x, room = ImGui_GetContentRegionAvail().x;
+    ImGui_PopFont();
+    ImGui_PushFontFloat(body_font(), width > room && room > 0 ? size * room / width : size);
+    const float now = ImGui_CalcTextSize(s).x;
+    if (room > now) ImGui_SetCursorPosX(ImGui_GetCursorPosX() + (room - now) * .5f);
+    colored(col, s);
+    ImGui_PopFont();
+}
+
+static void wrapped(const char* s, ImU32 col) {
+    ImGui_PushTextWrapPos(0);
+    colored(col, s);
+    ImGui_PopTextWrapPos();
+}
+
+static void draw_character(const Ui* u, float unit, float screen) {
+    const float width = fminf(unit * 8.5f, screen * .29f), edge = screen * .025f, text = unit * .72f;
+    const SpyroMpCharacter* c = &u->characters[u->cursor];
+    side_begin("##spyro-mp-characters", edge, width, unit);
+    fitted(spyro_mp_tr("CHARACTER"), unit * .8f, DIM);
+    ImGui_Dummy((ImVec2){ 0, unit * .2f });
+    int first = u->cursor - CHARACTER_ROWS / 2;
+    if (first > u->n_characters - CHARACTER_ROWS) first = u->n_characters - CHARACTER_ROWS;
+    if (first < 0) first = 0;
+    for (int i = first; i < u->n_characters && i < first + CHARACTER_ROWS; ++i) {
+        const ImVec2 at = ImGui_GetCursorScreenPos();
+        ImDrawList* dl = ImGui_GetWindowDrawList();
+        const float room = ImGui_GetContentRegionAvail().x, high = unit * 1.05f;
+        if (i == u->cursor) ImDrawList_AddRectFilledEx(dl, at, (ImVec2){ at.x + room, at.y + high }, IM_COL32(120, 72, 160, 255), unit * .2f, 0);
+        if (i == u->chosen) diamond(dl, (ImVec2){ at.x + unit * .3f, at.y + high * .5f }, unit * .15f, GOLD);
+        ImGui_SetCursorScreenPos((ImVec2){ at.x, at.y + unit * .12f });
+        fitted(u->characters[i].name, text, u->characters[i].needs[0][0] ? DIM : i == u->cursor ? WHITE : GOLD);
+        ImGui_SetCursorScreenPos((ImVec2){ at.x, at.y + high + unit * .12f });
+    }
+    ImGui_Dummy((ImVec2){ 0, 0 });
+    if (u->n_characters == 1) {
+        ImGui_PushFontFloat(body_font(), unit * .58f);
+        wrapped(spyro_mp_tr("Turn on a character's mod in Room Setup, under Mods, to find it here."), DIM);
+        ImGui_PopFont();
+    }
+    side_end();
+    side_begin("##spyro-mp-character", screen - edge - width, width, unit);
+    fitted(c->name, unit * 1.1f, WHITE);
+    ImGui_Dummy((ImVec2){ 0, unit * .2f });
+    ImGui_PushFontFloat(body_font(), unit * .66f);
+    wrapped(c->about[spyro_mp_spanish() != 0], IM_COL32(236, 222, 196, 255));
+    ImGui_Dummy((ImVec2){ 0, unit * .2f });
+    if (c->needs[0][0]) wrapped(c->needs[spyro_mp_spanish() != 0], GOLD);
+    else if (u->cursor) wrapped(spyro_mp_tr(!c->moves ? "It only changes how you look." : u->moves_off ? "The host has turned off its own moves." : "It has its own moves."), GOLD);
+    if (u->cursor && u->others && !c->needs[0][0]) wrapped(spyro_mp_tr("Whoever does not have this character sees you as Spyro."), DIM);
+    const char* keys = spyro_mp_tr(c->needs[0][0] ? "Back to return" : "Confirm to choose\nBack to return");
+    const float footer = ImGui_GetContentRegionAvail().y - ImGui_CalcTextSize(keys).y;
+    if (footer > 0) ImGui_SetCursorPosY(ImGui_GetCursorPosY() + footer);
+    wrapped(keys, DIM);
+    ImGui_PopFont();
+    side_end();
+}
+
 static void draw_guide_controls(float unit, ImU32 ink) {
     const float line = ImGui_GetTextLineHeight();
     const float gap = unit * .15f, group_gap = unit * .55f;
@@ -967,6 +1097,7 @@ static void ui_draw(const openpete_mod_ui_t* ui) {
     if (r < 0) return;
     const Ui* u = &s_ui[r];
     if (u->view == V_CLOSED) return;
+    if (u->view == V_CHARACTER) { draw_character(u, unit, io->DisplaySize.x); return; }
     const int guide = u->view == V_GUIDE;
     const int main = u->view == V_MAIN;
     const float panel_unit = guide ? fminf(unit, io->DisplaySize.x * .93f / 16.0f) : unit;
@@ -975,7 +1106,7 @@ static void ui_draw(const openpete_mod_ui_t* ui) {
     if (guide)
         ImGui_SetNextWindowSize((ImVec2){panel_unit * 16.0f, panel_unit * 14.75f}, ImGuiCond_Always);
     else if (main)
-        ImGui_SetNextWindowSize((ImVec2){fminf(io->DisplaySize.x * .93f, unit * 9.0f), unit * 8.0f}, ImGuiCond_Always);
+        ImGui_SetNextWindowSize((ImVec2){fminf(io->DisplaySize.x * .93f, unit * 9.0f), unit * 9.0f}, ImGuiCond_Always);
     ImGui_SetNextWindowBgAlpha(guide ? .98f : .91f);
     ImGui_PushStyleVar(ImGuiStyleVar_WindowRounding, panel_unit * 0.3f);
     ImGui_PushStyleVarImVec2(ImGuiStyleVar_WindowPadding, (ImVec2){ panel_unit * 0.8f, panel_unit * 0.5f });

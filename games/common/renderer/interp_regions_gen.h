@@ -100,6 +100,14 @@ int game_interp_row_index(const char* name);
  * openpete_interp_objs_end_tick(); game_interp_register_common() does. */
 void game_interp_capture_moby_array(void) OP_REQUIRES(sim);
 
+/** @brief Name a moby array drawn beside the level's, for the next game_interp_capture_moby_array to walk after it.
+ *
+ * Called at each cull a mod appends (openpete_mod_api::moby_cull_append), so
+ * the mod's mobys move between ticks like the level's. The list lasts until
+ * the next draw; a repeated array is kept once and a fifth is dropped.
+ * @param array The array's guest address, ended by the game's own terminator. */
+void game_interp_extra_moby_array(uint32_t array) OP_REQUIRES(sim);
+
 /** @brief Capture the moby record at @p m under @p key without a slot serial: one record and no bytes of the next.
  *
  * For a capture source outside the moby-array walk (a HUD pool, a render

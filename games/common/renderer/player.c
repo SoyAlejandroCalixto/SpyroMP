@@ -919,7 +919,7 @@ static void player_feed_walk_ex(CPUState* cpu, int reproject) OP_REQUIRES(sim) {
     if (reproject) player_project_all(cpu);
     player_build_walk(cpu);
     if (s_swtri_n <= 0) return;
-    const int hide = player_hide_active();
+    const int hide = player_hide_active() || s_look.hidden;
     player_hide_count(PH_CAT_PLAYER, s_swtri_n, hide);
     if (hide) return;
 

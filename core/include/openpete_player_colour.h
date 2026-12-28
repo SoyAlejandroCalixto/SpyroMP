@@ -31,7 +31,10 @@ enum { OPENPETE_PCOL_BODY, OPENPETE_PCOL_BELLY, OPENPETE_PCOL_WINGS, OPENPETE_PC
        OPENPETE_PCOL_NAME = OPENPETE_PCOL_PARTS, OPENPETE_PCOL_MENU_PARTS };   /* the name: menu only, no part of the model */
 
 /** @brief A player's packed colours, 0 for a part's own. */
-typedef struct { uint32_t part[OPENPETE_PCOL_PARTS]; } openpete_player_look_t;
+typedef struct {
+    uint32_t part[OPENPETE_PCOL_PARTS];
+    uint32_t hidden;   /* openpete_mod_api::player_draw_hidden: no model, but its shadow and flame */
+} openpete_player_look_t;
 
 /** @brief The part a palette of the player model holds besides the body. */
 typedef struct {

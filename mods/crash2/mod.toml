@@ -1,0 +1,17 @@
+# crash2: Crash Bandicoot in Spyro's place, with his moves. The example of a whole character.
+#
+# It ships with the game and holds only our own code. His model, clips, textures and sounds are
+# read once from the player's own discs and kept in data/, which is never shared. See
+# docs/src/modding/characters.md.
+[mod]
+id      = "crash2"
+name    = "Crash Bandicoot"
+version = "0.1.0"
+game    = "spyro-2"
+character   = true
+description = "Crash with his Crash Bandicoot 2 model and moves: spin, slide, belly flop and high jump."
+description_es = "Crash con su modelo y sus movimientos de Crash Bandicoot 2: giro, deslizamiento, panzazo y salto alto."
+api     = 21
+state    = "none"
+runahead = "host-fx"
+sim_mutative = true

@@ -25,7 +25,8 @@ player's name and room. It needs mod API 20: the memory card
 entries (`card_image_copy`, `card_bind`), the menu pages (`menu_open`), the
 pad filter (`pad_filter`, `pad_unfiltered`) and `moby_cull_append`, which
 lets the remote Sparx join the frame's moby list.
-The color pages need `player_part_colour`, `player_colour_class` and `menu_part_colour`.
+The color pages need `player_part_colour`, `player_colour_class` and `menu_part_colour`. Characters
+from other mods need `player_draw_hidden` (`docs/src/modding/characters.md`).
 Use the matching engine build for room controls and text input. All players
 in a room need protocol v13.
 

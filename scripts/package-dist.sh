@@ -273,6 +273,23 @@ sys.exit(0 if any(g in games for g in sys.argv[2:]) else 3)
                 "assets/. mods/enabled.txt (one id per line) fixes the load" \
                 "order; without it every mod loads, alphabetically." \
                 > "$STAGE/mods/README.txt"
+            # The mods that ship turned on (mods/bundled.txt), as source: the first
+            # boot compiles them. Nothing read from a disc may ride along, so
+            # data/ stays behind and any file that is not text fails the package.
+            local bm
+            while read -r bm; do
+                [[ -z "$bm" || "$bm" == \#* ]] && continue
+                [[ -f "mods/$bm/mod.toml" ]] \
+                    || { echo "[package-dist] mods/bundled.txt names $bm but" \
+                              "mods/$bm/mod.toml does not exist" >&2; exit 1; }
+                mkdir -p "$STAGE/mods/$bm"
+                (cd "mods/$bm" && find . -type f ! -path './.build/*' ! -path './data/*' \
+                    ! -name modtest.toml -print0 \
+                    | xargs -0 cp --parents -t "$STAGE/mods/$bm/")
+                if find "$STAGE/mods/$bm" -type f ! -name '*.c' ! -name '*.h' ! -name '*.toml' ! -name '*.md' | grep .; then
+                    echo "[package-dist] $bm holds files that are not ours to ship" >&2; exit 1
+                fi
+            done < <(tr -d '\r' < mods/bundled.txt)
         fi
     fi
     # The documentation site (the `docs` CMake target, User and Modding)

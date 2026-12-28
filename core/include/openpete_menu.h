@@ -255,7 +255,8 @@ void openpete_menu_tick(void);
  * Customize (the player's name and colours in the online mod) and the sliders of
  * one of those colours. */
 enum { MENU_PAGE_SETTINGS = 0, MENU_PAGE_ROOM = 1, MENU_PAGE_CONTROLS = 2, MENU_PAGE_ADVANCED = 3,
-       MENU_PAGE_VISUAL = 4, MENU_PAGE_PREFS = 5, MENU_PAGE_CUSTOMIZE = 6, MENU_PAGE_COLOUR = 7 };
+       MENU_PAGE_VISUAL = 4, MENU_PAGE_PREFS = 5, MENU_PAGE_CUSTOMIZE = 6, MENU_PAGE_COLOUR = 7,
+       MENU_PAGE_MODS = 8, MENU_PAGE_MODSET = 9 };
 
 /** @brief Open the menu on a page (MENU_PAGE_SETTINGS or MENU_PAGE_ROOM), closing it first if open. Host loop. */
 void openpete_menu_open_page(int page);

@@ -392,10 +392,18 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - The mod loader applies a saved setting a moment later. A page that saves and is reopened at once must keep its own
   values, or it shows the old one. Test going back to the list right after each change.
 
+- A mod whose code fails to build is missing from the loaded table, so a list made from that table looks empty. Read
+  `openpete_mods_refused_at` as well. Mods with `src/` also rebuild whenever the staged SDK changes.
 - The engine can read what a mod sets for a draw before the mod's override of that draw runs.
   Set it before calling the draw, not inside the override. Compare how each player sees
   themselves as well as the partner, since only one of the two may fail.
 
+- To replace the player's model, keep the game's own draw and hide only the model (`player_draw_hidden`). The engine ties
+  the shadow and the flame to that draw, so skipping it loses both.
+- A moveset test must send its buttons through the injected pad. Filling in the move struct skips the pad filter, and
+  a press that leaks for one tick goes unseen. Hold each button past the end of its move too.
+- To know whether a hit landed, compare the damage bits before and after it. An object that never reads its bit keeps it
+  for the whole level, so a test for "any marked object" works until the first one is hit and then never stops.
 - To show another player's object, check whether its model is animated or fixed. Each kind has its own draw pass, and a
   second call to the fixed one hides the level's own gems and orbs. Add the copy to the level's array and keep it there until
   the next update. A log of the received data does not prove it is drawn, so capture both windows of the test pair.
@@ -405,6 +413,28 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - To show another language, lend the text and voice to the native call and put the originals back. Never leave them in
   actor memory, which other players receive. Test the repeated line of an NPC too: a count that is really a last index
   leaves that one line in the old language and passes every other test. Run a pair with a different language on each side.
+- Text lent from another disc can hold a letter this disc has no model for. Find every reader of the table, 3D letters included,
+  and compare the characters and lengths with the limits of each one offline. Then walk up to the object that shows it.
+- An object that a mod adds needs its own place in the engine's smoothing between ticks. Without it the object steps at 30 Hz while
+  the camera moves at 60, which the player sees as a tremble. Check `prevkf=1` with `OPENPETE_MOBY_POSTRACE_CLS=<type>`, not screenshots.
+- When importing models from another game, place all of them with the same axes. One mirrored axis turns every face inside out:
+  compare the sign of the mesh volume with a model that already looks right. View it from behind, where the inside shows.
+- A clip from another game that stops halfway may be a transition, not half a cycle. Compare its first and last pose with the other clips
+  before mirroring it: Crash's fast kick was his way of stopping.
+- An active mod must never change a player who did not ask for it. Offer it in a menu, with the original as the default.
+- The owner's staged game finds no compiler. `scripts/dev/stage-mods.sh` installs the bundled mods with
+  their compiled `.build/`, and both build scripts run it. Check a copy of the installed folder with `OPENPETE_MOD_CC` unset. The test script compiles, so it hides this.
+- Never put data from a disc in the repository or in a mod's object. Read it from the player's image into the mod's `data/`, and say on
+  screen which disc is missing. When porting an extractor, compare its whole output with the old one before deleting that.
+- Reproduce a hang before fixing it, and repeat the same case after the fix. A theory that fits the log can still be wrong.
+- A text that loses its last letters may have run out of vertices, not of width: the 3D letters of a page share one buffer
+  (`MOD_DRAW_VERTS_MAX`), and the last text drawn pays. Test each page with the longest names in Spanish.
+- When a translated screen keeps one text in English, it may be a picture. Look for a language check in the native code
+  first: the game often has the branch that writes the text.
+- Test runs copy the owner's multiplayer settings. Never let one open or look for the owner's room: `run.sh` empties it.
+- Hiding an effect does not hide the particles and sounds it starts. Look for every routine that spawns them, and compare
+  with captures of the original at the same moments.
+- A blow of a moveset and what it does on landing can share the same hit. Only a real blow may push other players.
 - Every text of ours needs its Spanish: `core/ui/openpete_language.c` for the engine and `spyro_mp_text.c` for the mod, each
   keyed by the exact English string. Look at the page in both languages, since a longer word shrinks its row or runs into
   the next column. A blank value next to a filled one in the other language is a bug, not a missing translation.
@@ -417,6 +447,8 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   an object, the others see it held and see it land in the same place. Only what a
   player triggers for themselves stays personal: their cutscene, camera and control.
   Running an actor locally is a technique, never a reason to let its result differ.
+- Spyro 3 has dragon eggs instead of orbs. Every orb rule in this file applies
+  to its eggs too: challenges, reward scenes, teleports, credit and audits.
 - For every orb challenge in each new level, evaluate these two behaviours
   separately and include a verdict for each one in the level audit:
   1. The reward scene goes to whoever ends the challenge, not whoever started it.
@@ -507,6 +539,7 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   files out of the build tree. Preserve legacy cards if found.
 - `.ignore/` is disposable exchange and scratch space for incoming assets,
   extraction, captures, and test runs. Move anything worth keeping out of it.
+  It was emptied on 2026-12-28, so older run paths cited in the RAM map are gone.
   `.local/cleanup-review/` holds material retained from the cleanup for review.
   `PLAN.md` is local and gitignored.
 - Update `PLAN.md` as work progresses. Record completed work, verification

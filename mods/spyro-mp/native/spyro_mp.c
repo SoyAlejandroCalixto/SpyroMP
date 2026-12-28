@@ -34,6 +34,7 @@
  */
 #include "mod_plugins.h"
 #include "spyro_mp_net.h"
+#include "spyro_mp_character.h"
 #include "spyro_mp_save.h"
 #include "spyro_mp_text.h"
 #include "spyro_mp_effects.h"
@@ -107,12 +108,20 @@ void spyro_mp_room_names(void);
 int spyro_mp_interaction_init(openpete_mod_t* self);
 int spyro_mp_interaction_roll(void);
 void spyro_mp_interaction_tick(openpete_mod_t* self, SpyroMpSnapshot* me, CPUState* cpu);
+int spyro_mp_character_init(openpete_mod_t* self);   /* spyro_mp_character.c */
+void spyro_mp_character_tick(void);
+void spyro_mp_character_stop(void);
+void spyro_mp_character_pad(uint32_t held, uint32_t pressed, uint32_t* hide, uint32_t* press);
+int spyro_mp_character_shown(void);
+uint32_t spyro_mp_character_mobys(uint32_t at);
+void spyro_mp_character_pass(CPUState* cpu, void (*base)(CPUState*));
 
 typedef struct {
     uint8_t block[SPYRO_MP_BLOCK], shadow[SPYRO_MP_SHADOW], sparx[SPYRO_MP_SPARX], flame[SPYRO_MP_FLAME];
     uint8_t item[SPYRO_MP_SPARX];
     int has_sparx, has_item, item_index, slot, hidden;
-    uint8_t effect, colour[SPYRO_MP_COLOURS][3];
+    uint8_t effect, colour[SPYRO_MP_COLOURS][3], pose[6];
+    int character;           /* for spyro_mp_character_other, -1 = Spyro */
     char name[SPYRO_MP_NAME_LEN];
 } Ghost;
 
@@ -237,7 +246,7 @@ static void on_present(const openpete_present_ctx_t* ctx) {
 }
 
 /* The array the moby pass walks, with the remote Sparx and carried objects:
- * (5 * MAX + 1) mobys of 0x58 bytes, from guest_alloc at entry (the engine refuses mod data in the
+ * (5 * MAX + 1) mobys of 0x58 bytes and the parts of everyone's characters, from guest_alloc at entry (the engine refuses mod data in the
  * kernel area below 0x10000, where the recomp port kept it). */
 static uint32_t s_sparx_array;
 
@@ -324,9 +333,16 @@ static void tail_append(void) {
     read_ram(s_tail_at + 0x0C, s_tail_mark, sizeof s_tail_mark);
 }
 
+static int s_character;   /* this object pass draws our own character instead of Spyro */
 static void draw_sparx(CPUState* cpu) {
     if (!s_sparx_array) return;
-    uint32_t at = s_sparx_array;
+    uint32_t at = s_character ? spyro_mp_character_mobys(s_sparx_array) : s_sparx_array;
+    int others = 0;
+    for (int i = 0; i < s_draw_count; ++i) others |= s_draw[i].character >= 0 && !s_draw[i].hidden;
+    for (int i = 0; i < s_draw_count && others; ++i) {
+        const int32_t position[3] = { rd32(s_draw[i].block, 0), rd32(s_draw[i].block, 4), rd32(s_draw[i].block, 8) };
+        at = spyro_mp_character_other(at, s_draw[i].hidden ? -1 : s_draw[i].character, s_draw[i].pose, position, (uint32_t)rd32(s_draw[i].block, 0x0C));
+    }
     for (int i = 0; i < s_draw_count; ++i) {
         if (s_draw[i].has_sparx) {
             write_ram(at, s_draw[i].sparx, SPYRO_MP_SPARX);
@@ -433,6 +449,25 @@ static void colour_tick(void) {
 static int s_others_drawn;
 static void draw_others(CPUState* cpu);
 
+/* Scenes that draw Spyro without the object pass: the title and the flight between
+ * levels. A character takes his place there too. */
+static int draw_instead(CPUState* cpu) {
+    if (s_inside || s_character || !spyro_mp_character_shown() || !s_sparx_array) return 0;
+    g_mp_api->player_draw_hidden(g_self, 1);
+    g_mp_api->base(cpu);
+    g_mp_api->player_draw_hidden(g_self, 0);
+    s_character = 1;
+    const int count = s_draw_count;
+    s_draw_count = 0;
+    const uint32_t cursor = psx_mod_read_word(PRIM_CURSOR);
+    if (s_prims) psx_mod_write_word(PRIM_CURSOR, others_prims());
+    draw_sparx(cpu);
+    if (s_prims) psx_mod_write_word(PRIM_CURSOR, cursor);
+    s_draw_count = count;
+    s_character = 0;
+    return 1;
+}
+
 /* The engine's own DrawSpyro hook dispatches the address again, so this runs
  * inside itself. Only the outer call may draw the others: a second copy hides
  * behind the first, but its flame and shadow add up. */
@@ -445,7 +480,7 @@ static void on_draw_spyro(CPUState* cpu) {
     const uint8_t original = roll ? psx_mod_read_byte(roll_addr) : 0;
     if (roll) psx_mod_write_byte(roll_addr, (uint8_t)(original + roll));
     running = 1;
-    g_mp_api->base(cpu);
+    if (!draw_instead(cpu)) g_mp_api->base(cpu);
     running = 0;
     if (roll) psx_mod_write_byte(roll_addr, original);
     if (s_inside || ra != SPYRO_MP_DRAW_RA) return;
@@ -461,8 +496,11 @@ static void on_object_pass(CPUState* cpu) {
     if (!spyro_visible(psx_mod_read_word(SPYRO_MP_STATE_ADDR)) || psx_mod_read_word(SPYRO_MP_LEVEL_ADDR) != s_draw_level)
         s_draw_count = 0;
     if (!s_inside) tail_append();
-    g_mp_api->base(cpu);
+    s_character = !s_inside && spyro_mp_character_shown() && !psx_mod_read_word(SPYRO_MP_HIDDEN);
+    if (s_character) spyro_mp_character_pass(cpu, g_mp_api->base);
+    else g_mp_api->base(cpu);
     if (!s_inside && !s_others_drawn && psx_mod_read_word(SPYRO_MP_HIDDEN)) draw_others(cpu);
+    s_character = 0;
 }
 
 static void draw_others(CPUState* cpu) {
@@ -472,7 +510,7 @@ static void draw_others(CPUState* cpu) {
     int n_effects = 0;
     if (s_local_effect && project_spyro(cpu, &effects[n_effects]))
         effects[n_effects++].effect = s_local_effect;
-    if (s_draw_count == 0) {
+    if (s_draw_count == 0 && !s_character) {
         spyro_mp_effects_publish(effects, n_effects);
         return;
     }
@@ -485,13 +523,17 @@ static void draw_others(CPUState* cpu) {
     const uint32_t cursor = psx_mod_read_word(PRIM_CURSOR);
     if (s_prims) psx_mod_write_word(PRIM_CURSOR, others_prims());
     for (int i = 0; i < s_draw_count; ++i) {
+        /* With a character, Spyro is drawn without his model: his shadow and his flame hang from that draw. */
+        const int character = s_draw[i].character >= 0, no_flame = character && (s_draw[i].pose[5] & MP_POSE_NO_FLAME);
+        g_mp_api->player_draw_hidden(g_self, character);
         write_ram(SPYRO_MP_BLOCK_ADDR, s_draw[i].block, SPYRO_MP_BLOCK);
         /* Our ghosts join the normal body pass. The sender's depth would
          * select the reflected transform without the matching Z offset. */
         psx_mod_write_word(SPYRO_MP_BLOCK_ADDR + SPYRO_MP_REFLECTION_DEPTH, 0);
         write_ram(SPYRO_MP_SHADOW_ADDR, s_draw[i].shadow, SPYRO_MP_SHADOW);
         write_flame(s_draw[i].flame);
-        write_flame_active(s_draw[i].flame);
+        if (no_flame) psx_mod_write_word(SPYRO_MP_FLAME_ADDR + FLAME_ACTIVE_OFF, 0);
+        else write_flame_active(s_draw[i].flame);
         if (!s_draw[i].hidden) {
             g_mp_api->player_draw_far(g_self, 1);
             draw_in(s_draw[i].colour);
@@ -504,8 +546,9 @@ static void draw_others(CPUState* cpu) {
         }
         if (s_draw[i].hidden) continue;
         g_mp_api->call(cpu, SPYRO_MP_DRAW_SHADOW);
-        g_mp_api->call(cpu, SPYRO_MP_DRAW_FLAME);
+        if (!no_flame) g_mp_api->call(cpu, SPYRO_MP_DRAW_FLAME);
     }
+    g_mp_api->player_draw_hidden(g_self, 0);
     draw_in(s_colour);
     write_ram(SPYRO_MP_BLOCK_ADDR, saved, SPYRO_MP_BLOCK);
     write_ram(SPYRO_MP_SHADOW_ADDR, saved_shadow, SPYRO_MP_SHADOW);
@@ -514,6 +557,7 @@ static void draw_others(CPUState* cpu) {
     draw_sparx(cpu);
     if (s_prims) psx_mod_write_word(PRIM_CURSOR, cursor);
     spyro_mp_effects_publish(effects, n_effects);
+    if (s_character) g_mp_api->player_draw_hidden(g_self, 1);
     s_inside = 0;
 }
 
@@ -656,6 +700,31 @@ static void title_join(CPUState* cpu) {
     else title_launch(cpu, -1);
 }
 
+/* The moveset changes what the game has just read. pad_filter would act a tick
+ * later, and the game would see every press for one tick before it is hidden. */
+static void moveset_pad(void) {
+    enum { PAD = 0x800683A0u, SAMPLES = 0x80067018u };   /* held, pressed, released; then one of each per vblank */
+    static uint32_t shown;                               /* what the game saw held in the last tick */
+    #define SWAPPED(v) (((v) & 0xFFu) << 8 | ((v) >> 8 & 0xFFu))   /* the game keeps the pad word's bytes the other way round */
+    uint32_t hide = 0, press = 0;
+    const uint32_t edge = psx_mod_read_word(PAD + 4), held = psx_mod_read_word(PAD) | edge;
+    spyro_mp_character_pad(SWAPPED(held), SWAPPED(edge), &hide, &press);
+    hide = SWAPPED(hide);
+    press = SWAPPED(press);
+    const uint32_t now = (held & ~hide) | press, begins = press & ~shown, ends = shown & ~now;
+    shown = now;
+    if (!hide && !press && !(ends & ~psx_mod_read_word(PAD + 8))) return;
+    uint32_t n = psx_mod_read_word(SAMPLES);
+    if (n > 4) n = 4;
+    for (uint32_t i = 0; i <= n; ++i) {
+        const uint32_t at = PAD + 16 * i, first = i < 2;   /* the totals and the first sample */
+        psx_mod_write_word(at, (psx_mod_read_word(at) & ~hide) | press);
+        psx_mod_write_word(at + 4, (psx_mod_read_word(at + 4) & ~hide) | (first ? begins : 0));
+        psx_mod_write_word(at + 8, (psx_mod_read_word(at + 8) & ~hide & ~press) | (first ? ends : 0));
+    }
+    #undef SWAPPED
+}
+
 static void on_read_pad(CPUState* cpu) {
     g_mp_api->base(cpu);
     spyro_mp_speedway_pad();
@@ -673,6 +742,7 @@ static void on_read_pad(CPUState* cpu) {
             block |= menu_block;
         }
         block |= spyro_mp_flight_block();   /* /ff reads these itself */
+        moveset_pad();
         if (block) { g_mp_api->pad_filter(g_self, 0, block, 2); filtering = 1; }
         else if (filtering) { g_mp_api->pad_filter(g_self, 0, 0, 0); filtering = 0; }
         return;
@@ -1050,7 +1120,11 @@ static void collect_ghosts(const SpyroMpSnapshot* me, uint32_t state, uint32_t l
         }
         g->effect = now - p->cur_time < 0.18 ? p->cur.effect : 0;
         const uint32_t companion = (uint32_t)rd32(p->cur.sparx, 0x34) >> 16;
-        g->has_sparx = companion == 0x78 || (level == LEVEL_ICY && companion == TYPE_HUNTER);
+        g->character = spyro_mp_character_find(p->cur.look);
+        memcpy(g->pose, p->cur.pose, sizeof g->pose);
+        /* Without that character here, Spyro at least turns round when he spins. */
+        if (g->character < 0 && p->cur.attack == MP_ATTACK_SPIN) g->block[0x0E] += (uint8_t)(int64_t)(now * 512);
+        g->has_sparx = (companion == 0x78 && !(g->character >= 0 && (g->pose[5] & MP_POSE_NO_SPARX))) || (level == LEVEL_ICY && companion == TYPE_HUNTER);
         memcpy(g->name, p->name, SPYRO_MP_NAME_LEN);
         g->name[SPYRO_MP_NAME_LEN - 1] = 0;
         /* Smooth the position between the last two snapshots. */
@@ -1090,6 +1164,9 @@ static void collect_ghosts(const SpyroMpSnapshot* me, uint32_t state, uint32_t l
         wr32(g->shadow, 4, rd32(me->shadow, 4) + s_fake_dx);
         wr32(g->flame, 0, rd32(me->flame, 0) + s_fake_dx);
         g->slot = -1;
+        g->hidden = 0;
+        g->character = spyro_mp_character_find(me->look);
+        memcpy(g->pose, me->pose, sizeof g->pose);
         memcpy(g->colour, me->colour, sizeof g->colour);
         for (int k = 0; k < SPYRO_MP_COLOURS; k++) g->colour[k][0] = (uint8_t)((g->colour[k][0] + 36) % 72);   /* the opposite hues, to tell them apart */
         g->has_item = rd32(me->item, 0x28) != 0;
@@ -1189,7 +1266,9 @@ static void gift_effects(CPUState* cpu) {
 
 static void on_update(CPUState* cpu) {
     tail_restore();
+    lang_signs(1);
     spyro_mp_world_update_game(cpu);
+    lang_signs(0);
     spyro_mp_net_card_tick(on_title(), spyro_mp_save_active_slot());
     const uint32_t state = psx_mod_read_word(SPYRO_MP_STATE_ADDR);
     const uint32_t level = psx_mod_read_word(SPYRO_MP_LEVEL_ADDR);
@@ -1197,11 +1276,13 @@ static void on_update(CPUState* cpu) {
         ? SPYRO_MP_STATE_TITLE : state;
 
     colour_tick();
+    spyro_mp_character_tick();
     draw_in(s_colour);
     g_mp_api->player_colour_class(g_self, on_title() ? TITLE_SPYRO_CLASS : -1);
     SpyroMpSnapshot me;
     memset(&me, 0, sizeof(me));
     memcpy(me.colour, s_colour, sizeof me.colour);
+    spyro_mp_character_publish(&me.look, me.pose);
     me.level = (uint16_t)level;
     me.game_state = (uint16_t)network_state;
     read_ram(SPYRO_MP_BLOCK_ADDR, me.block, SPYRO_MP_BLOCK);
@@ -1299,6 +1380,7 @@ static void on_camera_move(CPUState* cpu) {
  * close the session and hand the player's own card back. */
 static void on_shutdown(void) {
     tail_restore();
+    spyro_mp_character_stop();
     for (int i = 0; i < OPENPETE_PCOL_PARTS; i++) g_mp_api->player_part_colour(g_self, i, 0, 100, 100);
     g_mp_api->player_colour_class(g_self, -1);
     spyro_mp_net_stop();
@@ -1332,6 +1414,11 @@ static int read_settings(int polling) {
 /* The abilities cheat of a player without a room. A joiner waits for the host's. */
 int spyro_mp_solo_abilities(void) {
     return !spyro_mp_net_is_join() && g_mp_api->config_bool(g_self, "developer.abilities", 0);
+}
+
+int spyro_mp_movesets_allowed(void) {
+    if (spyro_mp_net_my_slot() > 0) return !(spyro_mp_room_cheats() & MP_NO_MOVESETS);
+    return g_mp_api->config_bool(g_self, "session.movesets", 1);
 }
 
 /* Apply on the Room Setup page rewrites config.toml and the engine re-reads
@@ -1403,6 +1490,7 @@ int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
     if (api->override_addr(self, SPYRO_MP_DRAW_SPYRO, on_draw_spyro) != 0) return 3;
     if (api->override_addr(self, SPYRO_MP_OBJECT_PASS, on_object_pass) != 0) return 3;
     if (spyro_mp_interaction_init(self) != 0) return 9;
+    if (spyro_mp_character_init(self) != 0) return 15;
     if (api->override_addr(self, SPYRO_MP_READ_PAD, on_read_pad) != 0) return 4;
     if (api->override_addr(self, SPYRO_MP_ADD_GEM, on_add_gem) != 0) return 7;
     if (api->override_addr(self, SPYRO_MP_TERRAIN_ANIM, on_terrain_anim) != 0) return 8;
@@ -1416,7 +1504,7 @@ int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
     api->register_shutdown_hook(self, on_shutdown);
     api->register_present_hook(self, on_present);
     void* view = NULL;
-    s_sparx_array = api->guest_alloc(self, (5u * SPYRO_MP_MAX_PLAYERS + 1u) * SPYRO_MP_SPARX, 8u, 0u, &view);
+    s_sparx_array = api->guest_alloc(self, (MP_CHARACTER_OBJECTS * (SPYRO_MP_MAX_PLAYERS + 1u) + 5u * SPYRO_MP_MAX_PLAYERS + 1u) * SPYRO_MP_SPARX, 8u, 0u, &view);
     if (!s_sparx_array) api->log(self, OP_MOD_LOG_WARN, "no guest memory for the remote Sparx; they are not drawn");
     s_prims = api->guest_alloc(self, 2u * PRIM_HALF, 8u, 0u, &view);
     if (!s_prims) api->log(self, OP_MOD_LOG_WARN, "no guest memory to draw the others apart; a crowded scene may overflow");

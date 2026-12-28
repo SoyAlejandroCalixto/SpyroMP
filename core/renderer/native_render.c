@@ -323,7 +323,7 @@ typedef struct {
 #define OCCL_GH 48
 #define OVL_MAX_VERTS 16384  /* overlay (3D text-moby glyph) vertex cap (see draw_perf_overlay);
                              * sized for the 4-line detailed readout, not a 1-line counter */
-#define MOD_OVL_MAX_VERTS 16384 /* mod draw-service overlay verts (see draw_mod_overlay) */
+#define MOD_OVL_MAX_VERTS 32768 /* mod draw-service overlay verts (see draw_mod_overlay); MOD_DRAW_VERTS_MAX in mod_draw.c */
 #define VER_MAX_VERTS 16384  /* build-version line glyph verts (see draw_version_overlay) */
 #define MENU_MAX_VERTS 256   /* in-game menu panel/border/selection quads (see draw_menu_overlay) */
 #define MENU_GLYPH_MAX OPENPETE_MENU_GLYPH_MAX /* in-game menu 3D glyph layer verts */

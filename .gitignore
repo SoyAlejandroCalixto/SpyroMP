@@ -96,4 +96,6 @@ tests/golden/**/*.png
 /.build/
 # Local discs, saves, and configuration backups.
 /.local/
+# What a mod reads from the player's own discs.
+/mods/*/data/
 PLAN.md

@@ -17,6 +17,9 @@ optional_games = ["spyro-3"]  # other games' discs the mod reads when present
 sim_mutative = false      # see below
 state    = "none"         # "none" | "rebuildable": permits rewind with this mod loaded
 runahead = "pure"         # "pure" | "host-fx": permits runahead with this mod loaded
+description    = "What it does."  # shown on the Mods page of Room Setup
+description_es = "Lo que hace."   # the same when the game is in Spanish
+character = true          # another character to play as, chosen in the pause menu
 ```
 
 **`game`.** Which game the mod is for: one id (`"spyro-1"`, `"spyro-2"`,

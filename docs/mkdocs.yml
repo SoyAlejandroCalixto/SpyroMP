@@ -158,6 +158,7 @@ nav:
       - Getting started: modding/getting-started.md
       - Manifest: modding/manifest.md
       - Code mods: modding/code.md
+      - Characters: modding/characters.md
       - Save records: modding/save-records.md
       - Buses and service tables: modding/buses.md
       - Host controls: modding/host-controls.md

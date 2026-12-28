@@ -504,6 +504,22 @@ static void moby_apply_hops(void) OP_REQUIRES(sim) {
     if (v) openpete_interp_objs_rekey(vf, vt, v);
 }
 
+/* The moby arrays a mod culled beside the level's in the last committed draw
+ * (openpete_mod_api::moby_cull_append). A capture runs every VBL and a draw
+ * every tick, so the list lives as long as the stash of that draw does. */
+#define EXTRA_ARRAYS 4u
+static uint32_t s_extra_array[EXTRA_ARRAYS];
+static uint32_t s_extra_n;
+static uint32_t s_extra_epoch;
+
+void game_interp_extra_moby_array(uint32_t array) OP_REQUIRES(sim) {
+    const uint32_t epoch = spyro_native_canon_epoch_stamp();
+    if (epoch != s_extra_epoch) s_extra_n = 0;
+    s_extra_epoch = epoch;
+    for (uint32_t i = 0; i < s_extra_n; ++i) if (s_extra_array[i] == array) return;
+    if (array >= 0x80000000u && s_extra_n < EXTRA_ARRAYS) s_extra_array[s_extra_n++] = array;
+}
+
 void game_interp_capture_moby_array(void) OP_REQUIRES(sim) {
     stash_walk_t sw = { stash_prepare(), 0, 0, 0, stash_census_on() };
     if (moby_serial_enabled()) moby_apply_hops();
@@ -531,12 +547,21 @@ void game_interp_capture_moby_array(void) OP_REQUIRES(sim) {
     static uint32_t s_live[4096];
     uint32_t n_live = 0;
     const uint32_t view_n = view_set_build();
+    /* The level's array first, then the ones a mod drew: without a capture a
+     * moby holds its tick pose while the camera moves between ticks. */
+    const uint32_t extra = s_extra_epoch == spyro_native_canon_epoch_stamp() ||
+                           spyro_native_canon_epoch_fresh(s_extra_epoch) ? s_extra_n : 0u;
+    uint32_t next = 0;
     uint32_t m = arr;
     for (long guard = 0; guard < bound; ++guard) {
         const void* host = openpete_psx_to_host_span(m, stride);
-        if (!host) break;
-        uint8_t st = ((const uint8_t*)host)[game_layout.moby.state_off];
-        if (st == (uint8_t)game_layout.moby.state_term) break;   /* end of the array */
+        const uint8_t st = host ? ((const uint8_t*)host)[game_layout.moby.state_off] : 0u;
+        if (!host || st == (uint8_t)game_layout.moby.state_term) {   /* end of the array */
+            if (next >= extra) break;
+            m = s_extra_array[next++];
+            sw.cur = 0;                                          /* its addresses ascend from its own start */
+            continue;
+        }
         if (st < 0x80) {                                         /* 0x80 and above: dormant, skipped */
             const void* src = stash_source(&sw, m, host, blob);
             const uint32_t key = game_credits_letter_key(m);

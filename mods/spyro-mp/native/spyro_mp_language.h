@@ -47,7 +47,13 @@
 #define LANG_LINES       64u
 #define LANG_VOICES_MAX  64u
 #define LANG_NAME_CAP    96u
-#define LANG_FIXED_CAP   4096u
+#define LANG_FIXED_CAP   6144u
+
+#define LANG_LEVEL_NAMES 0x800649B4u
+#define LANG_SIGNS       32u
+#define LANG_HEADINGS    0x80061AF8u   /* empty on the USA disc: it draws pictures */
+#define LANG_SPRITE      0x800520CCu   /* (sprite, x, y, width) */
+#define LANG_TITLE_TEXT  0x8004D984u   /* (text, middle, y, palette) */
 
 /* String pointers of SCUS_944.25 and the ones in SCES_021.04 with the same
  * meaning in Spanish: pointer i of the first is pointer first + step * i of the
@@ -58,12 +64,13 @@ static const struct { uint32_t us, eu; uint8_t count, first, step; } kLangFixed[
     { 0x800619E0u, 0x80065EACu,  4, 12, 1 },
     { 0x80061A38u, 0x80065F44u,  4, 12, 1 },
     { 0x80061AF0u, 0x8006603Cu,  2,  6, 1 },   /* two icebuilders */
+    { LANG_HEADINGS, 0x8006603Cu, 3, 13, 5 },  /* headings of a speedway: won, crashed, out of time */
     { 0x80061B04u, 0x8006603Cu, 43, 28, 5 },   /* results, saving, notices */
     { 0x80063A9Cu, 0x80068360u, 27, 81, 1 },   /* pause menu */
     { 0x80064720u, 0x800693F4u, 20, 60, 1 },   /* skill points */
-    { 0x800649B4u, 0x800697C8u, 32, 96, 1 },   /* level names */
+    { LANG_LEVEL_NAMES, 0x800697C8u, 32, 96, 1 },   /* level names */
 };
-#define LANG_FIXED_MAX    140u
+#define LANG_FIXED_MAX    143u
 #define LANG_TALISMAN_PTR 0x80061B40u   /* " Talisman", written after the level's name */
 
 typedef struct {
@@ -81,6 +88,7 @@ static lang_block_t s_lang_en, s_lang_es;
 static int          s_lang_level = -1;
 static uint32_t     s_lang_talker;             /* the moby whose name is in s_lang_name */
 static uint32_t     s_lang_original[LANG_FIXED_MAX], s_lang_spanish[LANG_FIXED_MAX];
+static uint32_t     s_lang_plain[LANG_SIGNS], s_lang_sign[LANG_SIGNS];   /* the level names, and as a portal's sign has them */
 static int          s_lang_applied;
 
 static uint32_t lang_u32(const uint8_t* p) { uint32_t v; memcpy(&v, p, 4); return v; }
@@ -231,6 +239,12 @@ static int lang_start_dialog(CPUState* cpu) {
         /* The header holds the choices, prizes and voice number: the USA one stays. */
         memcpy(out + used, script, script[0]);
         memcpy(out + used + script[0], text, len);
+        /* One Spanish line has a blank for its price where the USA line has the number. */
+        const char* number = (const char*)script + script[0];
+        char* blank = (char*)memchr(out + used + script[0], '^', len);
+        if (blank && !strchr(number, '^') && *(number += strcspn(number, "0123456789")))
+            for (; *blank == '^' && blank < (char*)out + used + script[0] + len; blank++)
+                *blank = *number >= '0' && *number <= '9' ? *number++ : ' ';
         memset(out + used + script[0] + len, 0, 4u);
         lent[i] = s_lang_scripts + used;
         used = (used + script[0] + len + 7u) & ~3u;
@@ -314,6 +328,49 @@ static void on_lang_scene_piece(CPUState* cpu) {
     g_mp_api->base(cpu);
 }
 
+/* The sign over a portal is made of 3D letters. The USA disc has 27 of them, A to Z
+ * and the apostrophe. An accent, a full stop or a hyphen takes one past the end, and
+ * the game can hang drawing it. So a sign has its own name: no accents, and in full
+ * where the European disc shortens it. */
+static void lang_sign_name(const char* name, char* out, size_t cap) {
+    static const char* const FULL[][2] = { { "Baln.", "Balneario" }, { "Aut. del", "Autopista" }, { "Autop.", "Autopista" },
+                                           { "Llan.", "Llanuras" }, { "Colin.", "Colinas" }, { "Granj.", "Granjas" } };
+    size_t n = 0;
+    out[0] = 0;
+    for (size_t i = 0; i < sizeof FULL / sizeof FULL[0]; i++)
+        if (strncmp(name, FULL[i][0], strlen(FULL[i][0])) == 0) {
+            n = (size_t)snprintf(out, cap, "%s", FULL[i][1]);
+            name += strlen(FULL[i][0]);
+            break;
+        }
+    for (; *name && n + 1u < cap; name++) {
+        if (*name == '@') { if (!name[1]) break; name++; continue; }
+        const char c = *name;
+        out[n++] = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '\'' ? c : ' ';
+    }
+    out[n] = 0;
+}
+
+/* The game writes the signs in the objects' update and the plain texts while drawing. */
+static void lang_signs(int on) {
+    if (!s_lang_applied) return;
+    for (uint32_t i = 0; i < LANG_SIGNS; i++) {
+        const uint32_t at = LANG_LEVEL_NAMES + 4u * i, now = psx_mod_read_word(at);
+        if (now == (on ? s_lang_plain[i] : s_lang_sign[i])) psx_mod_write_word(at, on ? s_lang_sign[i] : s_lang_plain[i]);
+    }
+}
+
+/* The European disc cuts "Reintentar" short, and has a few slips and a heading that is too long. */
+static const char* lang_better(const char* text) {
+    static const char* const BETTER[][2] = {
+        { "Reintent", "Reintentar" }, { "Reintent.", "Reintentar" }, { "Vibraci@bon", "Vibracio@an" },
+        { "Todos las algas", "Todas las algas" }, { "Tierras del Dragon", "Tierras del Drago@an" },
+        { "@!SE HA ACABADO EL TIEMPO!", "@!TIEMPO AGOTADO!" },   /* the long one runs under the gem */
+    };
+    for (size_t i = 0; i < sizeof BETTER / sizeof BETTER[0]; i++) if (strcmp(text, BETTER[i][0]) == 0) return BETTER[i][1];
+    return text;
+}
+
 /* Copy the Spanish fixed texts to guest memory, once. */
 static int lang_load_fixed(void) {
     const char* exe = (const char*)s_lang_exe;
@@ -328,12 +385,22 @@ static int lang_load_fixed(void) {
             if (kLangFixed[t].us + 4u * i == LANG_TALISMAN_PTR)   /* "Talisman de " would follow the level's name */
                 snprintf(text, sizeof text, ": %.*s", (int)strcspn(exe + at, " "), exe + at);
             else
-                snprintf(text, sizeof text, "%s", exe + at);
+                snprintf(text, sizeof text, "%s", lang_better(exe + at));
             const uint32_t len = (uint32_t)strlen(text) + 1u;
             if (used + len > LANG_FIXED_CAP) return 0;
             memcpy(out + used, text, len);
             s_lang_spanish[n] = s_lang_fixed + used;
             used += len;
+            if (kLangFixed[t].us == LANG_LEVEL_NAMES) {
+                char sign[64];
+                lang_sign_name(text, sign, sizeof sign);
+                const uint32_t size = (uint32_t)strlen(sign) + 1u;
+                if (used + size > LANG_FIXED_CAP) return 0;
+                memcpy(out + used, sign, size);
+                s_lang_plain[i] = s_lang_spanish[n];
+                s_lang_sign[i] = s_lang_fixed + used;
+                used += size;
+            }
         }
     return 1;
 }
@@ -416,6 +483,20 @@ static void lang_tick(void) {
     spyro_mp_set_spanish(s_lang_want);
 }
 
+/* The heading of a speedway's results is a picture in English. In the other languages the
+ * game writes a text in its place, at the same height. */
+static void on_lang_sprite(CPUState* cpu) {
+    const uint32_t which = cpu->a0 == 0x80063684u ? 0u : cpu->a0 == 0x8006367Cu ? 1u : cpu->a0 == 0x80063680u ? 2u : 3u;
+    if (!s_lang_applied || which > 2u || cpu->a1 != 200u || cpu->a2 != 30u) { g_mp_api->base(cpu); return; }
+    const CPUState saved = *cpu;
+    cpu->a0 = psx_mod_read_word(LANG_HEADINGS + 4u * which);
+    cpu->a1 = 256u;
+    cpu->a2 = 37u;
+    cpu->a3 = 0;
+    g_mp_api->call(cpu, LANG_TITLE_TEXT);
+    *cpu = saved;
+}
+
 static int lang_init(void) {
     void* view = NULL;
     s_lang_scripts = g_mp_api->guest_alloc(g_self, LANG_SCRIPTS_CAP, 4u, 0u, &view);
@@ -425,6 +506,7 @@ static int lang_init(void) {
     if (!s_lang_scripts || !s_lang_voices || !s_lang_name || !s_lang_fixed)
         g_mp_api->log(g_self, OP_MOD_LOG_WARN, "no guest memory for the Spanish texts");
     if (g_mp_api->override_ovl(g_self, LANG_SCENE_OVERLAY, LANG_SCENE_PIECE, on_lang_scene_piece) != 0) return -1;
+    if (g_mp_api->override_addr(g_self, LANG_SPRITE, on_lang_sprite) != 0) return -1;
     return g_mp_api->override_addr(g_self, LANG_DRAW_DIALOG, on_lang_draw_dialog);
 }
 

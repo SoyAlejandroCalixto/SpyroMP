@@ -15,6 +15,8 @@ The scripts copy this checkout's changes into that clone.
   After a merge, pull or checkout the clone does not have the new commits:
   pass the commit to copy from, `SYNC_BASE=HEAD~1 bash scripts/dev/build-engine.sh`
   (any commit the clone already matches).
+- Bundled mods (`mods/bundled.txt`, such as Crash): `bash scripts/dev/stage-mods.sh`. The two
+  build scripts of this list run it too. It keeps each mod's `data/` and `config.toml`.
 - Multiplayer only (seconds, no WSL): `bash scripts/dev/build-mod.sh`. A multiplayer-only
   change needs only this; a mod API change needs both.
 - First-time WSL setup: `scripts/dev/decomp-wsl.sh <disc .bin>` (run in WSL)
@@ -38,6 +40,7 @@ with a virtual pad and inputs active without focus, with normal game settings
 ignored. It uses a fresh sandbox in `.ignore/test-runs/` for test cards, logs,
 and screenshots, and a copy of the SpyroMP mod. Networking defaults to off.
 The optional `RUN_LOG` overrides the run log destination.
+`RUN_MODS="mods/crash2"` copies mods into the run.
 
 - `scripts/dev/inject/new-game.inj` (run 100 s) gets from boot to playable
   Summer Forest; `settings.inj` opens the settings page.

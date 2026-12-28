@@ -648,6 +648,9 @@ typedef struct {
     const char* id;
     const char* name;    /* manifest display name (falls back to id) */
     const char* version;
+    const char* about;    /* [mod] description, "" for none */
+    const char* about_es; /* the same in Spanish */
+    int character;       /* [mod] character: it takes Spyro's place */
     int enabled;         /* live-toggle state */
     int entered;         /* openpete_mod_entry has run (deferred-entry
                           * load-all: boot-disabled mods enter on first
@@ -733,7 +736,7 @@ int openpete_mods_snap_svc_links(const openpete_mods_snap_t* s, const char* mod_
  * @return 1 when filled, 0 for an index out of range. Strings live in the mod table. */
 int openpete_mods_bundle_paths(int i, const char** dir, const char** obj);
 
-/** @brief Return the number of mods refused at load for a game their manifest requires.
+/** @brief Return the number of mods refused at load: a required game is missing, or the mod failed to build or start.
  *
  * A refused mod is not in the loaded table; the Mods panel lists these
  * rows beside it, each with its reason.
@@ -917,6 +920,14 @@ int openpete_mods_ui_refuse_section(int i, const char* why);
  * @return 0 when queued, -1 for a NULL or empty id or a failed queue
  *         allocation. */
 int  openpete_mods_set_mod_enabled(const char* id, int on);
+/** @brief Turn a mod on or off, now and for the next start (mods/enabled.txt).
+ *
+ * Turning a character on turns the others off.
+ * @param id Mod id.
+ * @param on Nonzero to enable.
+ * @return 0, 1 when it is on or off only until the game closes, -1 when no
+ *         loaded mod has the id. */
+int  openpete_mods_choose(const char* id, int on);
 /** @brief Apply the queued mod state changes at a canonical tick boundary.
  *
  * core/mods/mod_draw.c calls it at the canonical present commit, when any

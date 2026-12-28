@@ -287,7 +287,9 @@ void openpete_mods_draw_text(float x, float y, float cap_h, uint32_t rgb,
 
 /* ---- per-present flush (called from run.c's two present legs) -------- */
 
-#define MOD_DRAW_VERTS_MAX 16384
+/* About 190 vertices a letter: 170 letters. A page in Spanish passes 90, and with
+ * less room its last text loses letters without a warning. */
+#define MOD_DRAW_VERTS_MAX 32768
 static openpete_hud_vert s_verts[MOD_DRAW_VERTS_MAX];
 
 /** @brief Warn once per run that a mod's text overflowed the overlay vertex budget.

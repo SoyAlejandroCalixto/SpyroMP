@@ -781,7 +781,7 @@ typedef struct openpete_mod_cam_pose {
 typedef void (*openpete_mod_host_fn)(openpete_mod_t* self);
 
 /** @brief The api version this header describes. */
-#define OPENPETE_MOD_API_VERSION 20u
+#define OPENPETE_MOD_API_VERSION 21u
 
 /**
  * @brief Return value of an api entry whose surface the running game does not serve.
@@ -1171,7 +1171,8 @@ typedef struct openpete_mod_api {
                        uint16_t pitch);
     /**
      * @brief Play `assets/sfx/own/<name>.wav` from this mod's directory as
-     *        a host-side one-shot.
+     *        a host-side one-shot. Since api 21, a name that is not there is
+     *        looked for in `data/sfx/`, for sounds the mod itself has made.
      *
      * Never routed through the SPU, so it is legal from tick and present
      * hooks. A WAV is decoded on its first play and the buffer is then
@@ -2456,6 +2457,31 @@ typedef struct openpete_mod_api {
      * @since api 20
      */
     int (*menu_part_colour)(openpete_mod_t* self, int part, int out[3]);
+    /**
+     * @brief Run the player's draw without showing the model.
+     *
+     * For a mod that draws something else in its place. The game's draw still
+     * runs, so the ground shadow and the flame that depend on it stay. It
+     * holds until the next call and follows the same rule as player_colour:
+     * set it before calling the draw. Native renderer only. Tick context.
+     * @param on 1 to hide the model, 0 to show it.
+     * @return 0.
+     * @since api 21
+     */
+    int (*player_draw_hidden)(openpete_mod_t* self, int on);
+    /**
+     * @brief Write one of this mod's own `[[config]]` text rows to its config.toml.
+     *
+     * config_str returns the new value from the next tick boundary on. A mod
+     * built from source is then entered again, as after a change in the Mods
+     * panel. Tick context.
+     * @param key The row's key. Its type must be "string".
+     * @param value The text to save.
+     * @return 0, or -1 for a row that does not exist, is not text, or a
+     *         file that cannot be written.
+     * @since api 21
+     */
+    int (*config_save)(openpete_mod_t* self, const char* key, const char* value);
     /** @} */
 } openpete_mod_api_t;
 

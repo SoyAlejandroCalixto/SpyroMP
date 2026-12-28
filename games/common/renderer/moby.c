@@ -15154,6 +15154,7 @@ static int on_cull(CPUState* cpu, uint32_t addr) {
     const int append = openpete_mods_moby_cull_append && s_rec_snap_words &&
                        s_rec_snap_epoch == spyro_native_canon_epoch_stamp();
     if (!append) moby_precull_snapshot(cpu);   /* the level's verdicts stay the snapshot */
+    if (append) game_interp_extra_moby_array(moby_array_head(cpu));
     moby_run_draw(cpu, addr);
     if (append)
         moby_rec_snapshot_append(cpu);

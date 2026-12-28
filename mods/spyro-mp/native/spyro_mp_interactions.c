@@ -1,6 +1,8 @@
 #include "mod_plugins.h"
 #include "spyro_mp_effects.h"
 #include "spyro_mp_net.h"
+#include "spyro_mp_character.h"
+#include <openpete_character.h>
 #include <psx_runtime.h>
 #include <math.h>
 #include <stdio.h>
@@ -43,6 +45,7 @@ static int can_interact(void) {
 }
 
 double spyro_mp_speed = 1.0;
+void spyro_mp_character_move(CPUState* cpu, void (*base)(CPUState*));   /* spyro_mp_character.c */
 
 /* Free flight (/ff). The collision dispatch below moves Spyro by the tick's
  * accumulated vector (+0x7C..+0x87, 1/64 units). Replacing it with the
@@ -118,7 +121,7 @@ static void on_move(CPUState* cpu) {
         if (in_water() && (!surface || (int32_t)player(8) < surface - 0x140))
             psx_mod_write_word(SPYRO + 0x84, player(0x84) + (uint32_t)(int32_t)(s_impulse.z * scale));
     }
-    g_mp_api->base(cpu);
+    spyro_mp_character_move(cpu, g_mp_api->base);
 }
 
 int spyro_mp_interaction_init(openpete_mod_t* self) {
@@ -147,6 +150,10 @@ static int flame_active(const SpyroMpSnapshot* s) {
 
 static int attack(const SpyroMpSnapshot* s) {
     const unsigned state = player(0x50), group = player(0x58);
+    const int own = spyro_mp_character_hit();
+    if (own == OP_CHAR_HIT_FLAME) return MP_ATTACK_SPIN;
+    if (own == OP_CHAR_HIT_CHARGE && !s->in_water) return MP_ATTACK_CHARGE;
+    if (own == OP_CHAR_HIT_HEADBASH) s_bash_window = 10;
     if (s->in_water) return state == 0x2a ? MP_ATTACK_SWIM : MP_ATTACK_NONE;
     const int landed = state == 0x2e && player(0x54) == 1;
     if (landed && !s_hit_started && psx_mod_read_byte(HEADBASH))
@@ -169,6 +176,8 @@ static int contact(const SpyroMpPeer* peer, Vec target, Vec* force) {
     *force = delta;
     if (s->attack == MP_ATTACK_HEADBASH)
         return fabs(delta.z) < 510 && delta.x*delta.x + delta.y*delta.y < 1150*1150;
+    if (s->attack == MP_ATTACK_SPIN)
+        return fabs(delta.z) < 520 && delta.x*delta.x + delta.y*delta.y < 800*800;
     if (s->attack == MP_ATTACK_FLAME) {
         target.z += 320;  /* the position in the snapshot is at the feet */
         delta = sub(target, position(s->flame));
@@ -229,6 +238,7 @@ void spyro_mp_interaction_tick(openpete_mod_t* self, SpyroMpSnapshot* me, CPUSta
         if (g_mp_api->config_bool(self, "developer.freecam", 0)) me->cheats |= MP_FREECAM;
         if (g_mp_api->config_bool(self, "developer.complete_cmd", 0)) me->cheats |= MP_COMPLETE;
         if (g_mp_api->config_bool(self, "developer.abilities", 0)) me->cheats |= MP_ABILITIES;
+        if (!spyro_mp_movesets_allowed()) me->cheats |= MP_NO_MOVESETS;
     }
     const uint16_t level = me->game_state == 0 ? me->level : 0;
     if (slot != s_slot || level != s_level) {
@@ -309,7 +319,7 @@ void spyro_mp_interaction_tick(openpete_mod_t* self, SpyroMpSnapshot* me, CPUSta
         if (!me->in_water) impulse.z = 0;
         else impulse.z *= 0.70;
         if (dot(impulse, impulse) < 1) impulse = facing(s);
-        const double strength[] = {0, 0x2940, 0x4C52, 0x6720, 0x4620, 0x2D60};
+        const double strength[] = {0, 0x2940, 0x4C52, 0x6720, 0x4620, 0x2D60, 0x4C52};
         const double scale = strength[s->attack] / sqrt(dot(impulse, impulse));
         s_impulse = (Vec){impulse.x*scale, impulse.y*scale, impulse.z*scale};
         s_contact_id[p->slot] = s->attack_id;

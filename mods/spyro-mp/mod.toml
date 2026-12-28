@@ -3,7 +3,7 @@ id       = "spyro-mp"
 name     = "Spyro online"
 version  = "0.1.0"
 game     = "spyro-2"
-api      = 20
+api      = 21
 sim_mutative = true
 # state and runahead are left undeclared on purpose: the network makes every
 # tick depend on other players, so rewind and runahead stay off while the mod
@@ -81,6 +81,14 @@ label = "Player interactions (host)"
 group = "Room Setup"
 
 [[config]]
+key = "session.movesets"
+type = "bool"
+default = true
+label = "Movesets from mods (host)"
+group = "Room Setup"
+help = "Let characters from other mods use their own moves in the hosted room. Off, they are only a skin."
+
+[[config]]
 key     = "session.mode"
 type    = "string"
 default = "off"
@@ -95,6 +103,14 @@ type    = "string"
 default = "Spyro"
 label   = "Player name"
 group   = "Customize"
+
+[[config]]
+key     = "player.character"
+type    = "string"
+default = ""
+label   = "Character"
+group   = "Customize"
+help    = "The id of the mod whose character you play as, chosen in Pause, under Character. Empty is Spyro."
 
 [[config]]
 key     = "player.hue"

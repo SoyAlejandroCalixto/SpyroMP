@@ -302,6 +302,8 @@ struct openpete_mod {
     char  id[MOD_ID_MAX];
     char  version[32];
     char  name[64];      /* manifest display name (fallback: id) */
+    char  about[2][200]; /* [mod] description, description_es */
+    int   character;     /* [mod] character: one of these is on at a time */
     char  dir[MOD_PATH_MAX];
     char  data_dir[MOD_PATH_MAX + 8]; /* "<dir>/data", made on demand */
     char  assets_dir[MOD_PATH_MAX + 48]; /* "<dir>/assets/<game id>" when
@@ -2319,6 +2321,9 @@ int openpete_mods_menu_info(int i, openpete_mods_menu_info_t* out) {
     out->id          = m->id;
     out->name        = m->name[0] ? m->name : m->id;
     out->version     = m->version;
+    out->about       = m->about[0];
+    out->about_es    = m->about[1];
+    out->character   = m->character;
     out->enabled     = m->enabled;
     out->builtin     = m->builtin;
     out->entered     = m->entered;
@@ -3526,7 +3531,7 @@ static uint32_t api_guest_alloc(openpete_mod_t* self, uint32_t size,
 }
 
 
-/** @brief Play `<asset dir>/sfx/own/<name>.wav` once through openpete_mod_sound_play.
+/** @brief Play `<asset dir>/sfx/own/<name>.wav`, or else `<mod dir>/data/sfx/<name>.wav`, once through openpete_mod_sound_play.
  *
  * Host-side and additive, so it carries no purity gate and is legal from
  * present hooks. A name containing ".." is refused.
@@ -3536,6 +3541,11 @@ static int api_sfx_play(openpete_mod_t* self, const char* name,
     if (!self || !name || strstr(name, "..")) return -1;
     char path[MOD_PATH_MAX + 96];
     snprintf(path, sizeof path, "%s/sfx/own/%s.wav", self->assets_dir, name);
+    if (access(path, 0) != 0) {
+        char made[MOD_PATH_MAX + 96];
+        snprintf(made, sizeof made, "%s/data/sfx/%s.wav", self->dir, name);
+        if (access(made, 0) == 0) return openpete_mod_sound_play(made, gain);
+    }
     return openpete_mod_sound_play(path, gain);
 }
 
@@ -3871,6 +3881,25 @@ static int api_player_colour(openpete_mod_t* self, int hue, int saturation, int 
     return api_player_part_colour(self, OPENPETE_PCOL_BODY, hue, saturation, brightness);
 }
 
+/* Documented at openpete_mod_api::config_save. */
+static int api_config_save(openpete_mod_t* self, const char* key, const char* value) {
+    openpete_mods_cfg_row_t row;
+    if (!self || !key || !value) return -1;
+    for (int i = 0; openpete_mods_cfg_row(self->load_index, i, &row); i++) {
+        if (!row.key || strcmp(row.key, key) != 0) continue;
+        const openpete_mods_cfg_edit_t edit = { .key = key, .type = 's', .sval = value };
+        return row.type == 's' ? openpete_mods_cfg_apply(self->load_index, 1, &edit) : -1;
+    }
+    return -1;
+}
+
+/* Documented at openpete_mod_api::player_draw_hidden. */
+static int api_player_draw_hidden(openpete_mod_t* self, int on) {
+    (void)self;
+    openpete_mods_player_look.hidden = on != 0;
+    return 0;
+}
+
 /* Documented at openpete_mod_api::player_colour_class. */
 static int api_player_colour_class(openpete_mod_t* self, int cls) {
     (void)self;
@@ -3975,6 +4004,8 @@ static int api_menu_open(openpete_mod_t* self, const char* page) {
     X(int, player_colour_class, api_player_colour_class, -1, (openpete_mod_t* self, int cls), (self, cls)) \
     X(int, player_part_colour, api_player_part_colour, -1, (openpete_mod_t* self, int part, int hue, int saturation, int brightness), (self, part, hue, saturation, brightness)) \
     X(int, menu_part_colour, api_menu_part_colour, 0, (openpete_mod_t* self, int part, int out[3]), (self, part, out)) \
+    X(int, player_draw_hidden, api_player_draw_hidden, -1, (openpete_mod_t* self, int on), (self, on)) \
+    X(int, config_save, api_config_save, -1, (openpete_mod_t* self, const char* key, const char* value), (self, key, value)) \
     X(int, card_block_read, api_card_block_read, -1, (openpete_mod_t* self, int slot, const char* name, void* dst, uint32_t bytes), (self, slot, name, dst, bytes)) \
     X(int, card_block_store, api_card_block_store, -1, (openpete_mod_t* self, int slot, const char* name, const void* src, const void* expected, uint32_t bytes), (self, slot, name, src, expected, bytes))
 
@@ -4389,6 +4420,14 @@ static int parse_mod_header(toml_table_t* t, struct openpete_mod* mod,
         }
         if (!mod->name[0])
             snprintf(mod->name, sizeof mod->name, "%s", mod->id);
+        static const char* const ABOUT[2] = { "description", "description_es" };
+        for (int k = 0; k < 2; k++) {
+            toml_datum_t d = toml_string_in(t, ABOUT[k]);
+            snprintf(mod->about[k], sizeof mod->about[k], "%s", d.ok ? d.u.s : "");
+            if (d.ok) free(d.u.s);
+        }
+        toml_datum_t ch = toml_bool_in(t, "character");
+        mod->character = ch.ok && ch.u.b;
     }
     /* sim_mutative: does this mod write guest RAM? Undeclared leaves it
      * to mod_is_mutative(), which can prove the answer for a mod that
@@ -5299,7 +5338,7 @@ static const char* const mod_cc_map_templates[] = {
 static const char* const sdk_inputs[] = {
     "openpete_mod_api.h", "openpete_mod_ui.h", "openpete_sdk_symbols.h",
     "openpete_sdk_wrappers.h", "psx_runtime.h",
-    "openpete_game_structs.h", "openpete_game.h",
+    "openpete_game_structs.h", "openpete_game.h", "openpete_character.h",
     "openpete_mod_abi.c",
     "openpete_imgui.h", "openpete_imgui_table.h",
     "openpete_imgui_macros.h", "dcimgui.h", "imconfig.h",
@@ -6975,6 +7014,61 @@ static int order_from_scan(mod_fvec* ids, int n_ids, mod_fvec* order) {
     return n;
 }
 
+/** @brief Record in enabled.txt whether a mod is on, for the next start.
+ *
+ * The other lines keep their place and their comments. Without the file every
+ * mod is on, so it is then written with all of them.
+ * @return 0, or -1 when --mods gives the list or the file cannot be written. */
+static int enabled_txt_set(const char* id, int on) {
+    if (!s_mods_root_dir[0] || strcmp(s_order_src, "enabled.txt") != 0) return -1;
+    char path[MOD_PATH_MAX + 16], tmp[MOD_PATH_MAX + 24];
+    snprintf(path, sizeof path, "%s/enabled.txt", s_mods_root_dir);
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE* out = fopen(tmp, "w");
+    if (!out) return -1;
+    FILE* in = fopen(path, "r");
+    if (in) {
+        char line[512], word[512];
+        int starts = 1, drop = 0, ended = 1;
+        while (fgets(line, sizeof line, in)) {
+            if (starts) {
+                snprintf(word, sizeof word, "%s", line);
+                word[strcspn(word, "\r\n")] = 0;
+                drop = strcmp(trim_id(word), id) == 0;
+            }
+            starts = strchr(line, '\n') != NULL;
+            if (!drop) { fputs(line, out); ended = starts; }
+        }
+        if (!ended) fputc('\n', out);
+        fclose(in);
+    } else {
+        mod_fvec ids, order;
+        mod_fvec_init(&ids, sizeof(mod_id_row_t), 64, NULL, 0);
+        mod_fvec_init(&order, sizeof(mod_id_row_t), 64, NULL, 0);
+        const int n = order_from_scan(&ids, mods_scan(s_mods_root_dir, &ids), &order);
+        for (int i = 0; i < n; i++)
+            if (strcmp(id_row(&order, i), id) != 0) fprintf(out, "%s\n", id_row(&order, i));
+        mod_fvec_free(&ids); mod_fvec_free(&order);
+    }
+    if (on) fprintf(out, "%s\n", id);
+    const int bad = ferror(out) != 0;
+    if (fclose(out) != 0 || bad || !SDL_RenamePath(tmp, path)) {
+        OPL_ERROR_F("mods", "%s: cannot be written", path);
+        return -1;
+    }
+    return 0;
+}
+
+int openpete_mods_choose(const char* id, int on) {
+    int me = -1, rc = 0;
+    for (int i = 0; id && i < mod_count(); i++)
+        if (strcmp(mod_at(i)->id, id) == 0 && !mod_at(i)->builtin) me = i;
+    if (me < 0) return -1;
+    if (openpete_mods_set_mod_enabled(id, on) != 0) return -1;
+    rc |= enabled_txt_set(id, on);
+    return rc ? 1 : 0;
+}
+
 /** @brief Resolve the mods root and append one mod_ref_t per mod to load to @p out, the enabled set first in priority order.
  *
  * openpete_mods_prepare, openpete_mods_init and
@@ -7698,6 +7792,7 @@ int openpete_mods_init(const openpete_options_t* opts) {
         if (!deps_ok) {
             OPL_ERROR_F("mods", "\"%s\" disabled: a dependency failed to "
                         "load", pend_at(&pending, i)->id);
+            mod_games_refused_add(pend_at(&pending, i)->id, "a mod it needs failed to load");
             mod_rows_free(pend_at(&pending, i));
             continue;
         }
@@ -7727,6 +7822,7 @@ int openpete_mods_init(const openpete_options_t* opts) {
                      pend_at(&pending, i)->boot_on ||
                      int_row(&must_enter, i)) != 0) {
             openpete_keymap_set_mod_enabled(mod->id, 0);
+            if (!mod->builtin) mod_games_refused_add(mod->id, "it failed to build or start; see the log");
             /* Drop the dead tail element, the way the fixed table left
              * the slot for the next copy to overwrite. */
             mod_rows_free(mod);

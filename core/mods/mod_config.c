@@ -50,6 +50,7 @@ typedef struct {
 typedef struct {
     const openpete_mod_t* mod;   /* slot owner (identity key) */
     mod_fvec e;                  /* cfg_entry_t */
+    mod_fvec pending;            /* edits made by this instance since the last tick */
 } cfg_slot_t;
 
 /* Chunked: a slot is keyed by its owner's address and its entry list
@@ -80,6 +81,7 @@ static cfg_slot_t* slot_of(const openpete_mod_t* mod, int create) {
     cfg_slot_t* s = (cfg_slot_t*)mod_cvec_push(&s_slots);
     if (!s) return NULL;
     mod_fvec_init(&s->e, sizeof(cfg_entry_t), CFG_KEYS_INIT, NULL, 0);
+    mod_fvec_init(&s->pending, sizeof(cfg_entry_t), 4, NULL, 0);
     s->mod = mod;
     return s;
 }
@@ -155,6 +157,7 @@ void openpete_mods_config_load(openpete_mod_t* mod, const char* mod_dir,
         return;
     }
     mod_fvec_clear(&s->e);   /* reload replaces (hot reload re-enters here) */
+    mod_fvec_clear(&s->pending);
 
     char path[1200];
     snprintf(path, sizeof path, "%s/config.toml", mod_dir);
@@ -180,7 +183,7 @@ void openpete_mods_config_load(openpete_mod_t* mod, const char* mod_dir,
  * @param key the dotted key path; NULL yields NULL.
  * @return the entry, or NULL when the key or the mod's slot is absent. The
  *         pointer is valid until the mod's next config load. */
-static const cfg_entry_t* find(openpete_mod_t* self, const char* key) {
+static cfg_entry_t* find(openpete_mod_t* self, const char* key) {
     if (!self || !key) return NULL;
     const cfg_slot_t* s = slot_of(self, 0);
     if (!s) return NULL;
@@ -189,6 +192,42 @@ static const cfg_entry_t* find(openpete_mod_t* self, const char* key) {
         if (strcmp(e->key, key) == 0) return e;
     }
     return NULL;
+}
+
+/* Two windows can share the same portable config.toml. Saving a character
+ * must not import the other window's host/join mode, room or player name.
+ * Keep copies because the menu's edit strings last only until Apply returns. */
+int openpete_mods_config_stage(openpete_mod_t* self, const char* dir, const char* tag,
+                               int n, const openpete_mods_cfg_edit_t* edits) {
+    cfg_slot_t* s = slot_of(self, 1);
+    if (!s) return -1;
+    const size_t start = mod_fvec_count(&s->pending);
+    if (mod_fvec_resize(&s->pending, start + (size_t)n) != 0) return -1;
+    for (int i = 0; i < n; ++i) {
+        const openpete_mods_cfg_edit_t* edit = &edits[i];
+        cfg_entry_t* e = mod_fvec_at(&s->pending, start + (size_t)i);
+        *e = (cfg_entry_t){ .type = edit->type };
+        snprintf(e->key, sizeof e->key, "%s", edit->key);
+        if (e->type == 's') snprintf(e->s, sizeof e->s, "%s", edit->sval ? edit->sval : "");
+        else if (e->type == 'd') { e->d = edit->fval; e->i = (int64_t)e->d; }
+        else { e->i = e->type == 'b' ? !!edit->ival : edit->ival; e->d = (double)e->i; }
+    }
+    if (openpete_mods_config_write(dir, tag, n, edits) == 0) return 0;
+    mod_fvec_truncate(&s->pending, start);
+    return -1;
+}
+
+void openpete_mods_config_commit(openpete_mod_t* self) {
+    cfg_slot_t* s = slot_of(self, 0);
+    if (!s) return;
+    for (size_t i = 0; i < mod_fvec_count(&s->pending); ++i) {
+        const cfg_entry_t* edit = mod_fvec_at(&s->pending, i);
+        cfg_entry_t* e = find(self, edit->key);
+        if (!e) e = mod_fvec_push(&s->e);
+        if (!e) { OPL_ERROR_F("mods", "could not apply config key %s", edit->key); continue; }
+        *e = *edit;
+    }
+    mod_fvec_clear(&s->pending);
 }
 
 int openpete_mods_config_bool(openpete_mod_t* self, const char* key,

@@ -847,7 +847,8 @@ int openpete_mods_cfg_row(int mod_index, int row,
  *
  * openpete_mods_config_write writes the file. openpete_mods_tick_boundary
  * then reloads a source mod whose entry has run, so the entry re-reads
- * the values through config_*, and re-parses the file for any other mod.
+ * the values through config_*. The built-in multiplayer applies only
+ * this instance's edits. Other prebuilt mods re-parse the file.
  * The dev overlay's Mods panel and the OPENPETE_MODS_CFG_APPLY schedule
  * call it.
  * @param mod_index Index into the loaded mod table.
@@ -3051,6 +3052,12 @@ int     openpete_mods_config_str(openpete_mod_t* self, const char* key,
  * @return 0 when the file was rewritten, -1 otherwise. */
 int openpete_mods_config_write(const char* mod_dir, const char* log_tag,
                                int n, const openpete_mods_cfg_edit_t* e);
+
+/** Write the built-in multiplayer's edits and keep them for the next tick. */
+int openpete_mods_config_stage(openpete_mod_t* self, const char* dir, const char* tag,
+                               int n, const openpete_mods_cfg_edit_t* edits);
+/** Apply only this instance's successful writes at the tick boundary. */
+void openpete_mods_config_commit(openpete_mod_t* self);
 
 /** @brief Register or replace a mod-owned RGBA8 texture under a 16-bit id.
  *

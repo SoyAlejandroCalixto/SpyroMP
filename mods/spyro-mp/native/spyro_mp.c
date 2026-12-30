@@ -107,9 +107,10 @@ void spyro_mp_room_input(openpete_mod_t* self, uint32_t* block);
 void spyro_mp_room_names(void);
 int spyro_mp_interaction_init(openpete_mod_t* self);
 int spyro_mp_interaction_roll(void);
+int spyro_mp_interaction_pose(uint8_t pose[10]);
 void spyro_mp_interaction_tick(openpete_mod_t* self, SpyroMpSnapshot* me, CPUState* cpu);
 int spyro_mp_character_init(openpete_mod_t* self);   /* spyro_mp_character.c */
-void spyro_mp_character_tick(void);
+void spyro_mp_character_tick(int struck);
 void spyro_mp_character_stop(void);
 void spyro_mp_character_pad(uint32_t held, uint32_t pressed, uint32_t* hide, uint32_t* press);
 int spyro_mp_character_shown(void);
@@ -447,6 +448,8 @@ static void colour_tick(void) {
 }
 
 static int s_others_drawn;
+static uint8_t s_hit_pose[10];
+static int s_struck;
 static void draw_others(CPUState* cpu);
 
 /* Scenes that draw Spyro without the object pass: the title and the flight between
@@ -479,9 +482,16 @@ static void on_draw_spyro(CPUState* cpu) {
     const uint32_t roll_addr = SPYRO_MP_BLOCK_ADDR + 0x10;
     const uint8_t original = roll ? psx_mod_read_byte(roll_addr) : 0;
     if (roll) psx_mod_write_byte(roll_addr, (uint8_t)(original + roll));
+    const int hurt = s_struck && !s_inside && ra == SPYRO_MP_DRAW_RA;
+    uint8_t saved[sizeof s_hit_pose];
+    if (hurt) {
+        read_ram(SPYRO_MP_BLOCK_ADDR + 0x14, saved, sizeof saved);
+        write_ram(SPYRO_MP_BLOCK_ADDR + 0x14, s_hit_pose, sizeof s_hit_pose);
+    }
     running = 1;
     if (!draw_instead(cpu)) g_mp_api->base(cpu);
     running = 0;
+    if (hurt) write_ram(SPYRO_MP_BLOCK_ADDR + 0x14, saved, sizeof saved);
     if (roll) psx_mod_write_byte(roll_addr, original);
     if (s_inside || ra != SPYRO_MP_DRAW_RA) return;
     draw_others(cpu);
@@ -657,7 +667,9 @@ static void title_launch(CPUState* cpu, int slot) {
     s_title_view = TITLE_LAUNCH;
 }
 
-static void leave_server(void) {
+static void leave_server(const char* reason) {
+    g_mp_api->log(g_self, OP_MOD_LOG_INFO, "leaving session: %s (title view %d, mods %d, slot %d)",
+                  reason, s_title_view, spyro_mp_mods_stage(), spyro_mp_net_my_slot());
     if (s_joined) spyro_mp_net_close_room();
     s_joined = 0;
 }
@@ -669,11 +681,13 @@ static void title_request_join(void) {
     spyro_mp_net_request_card();
     spyro_mp_mods_join();
     s_join_deadline = spyro_mp_net_now() + 30.0;   /* finding the room and its host included */
+    g_mp_api->log(g_self, OP_MOD_LOG_INFO, "join requested from title");
     s_title_view = TITLE_WAIT;
 }
 
 static void title_join(CPUState* cpu) {
     const int host_slot = spyro_mp_net_card_file();
+    g_mp_api->log(g_self, OP_MOD_LOG_INFO, "join: mods and host card ready, loading file %d", host_slot);
     if (host_slot == SPYRO_MP_CARD_NEW_GAME) {
         title_launch(cpu, -1);
         return;
@@ -796,12 +810,13 @@ static void on_read_pad(CPUState* cpu) {
             s_title_view = TITLE_HOME;
         } else if (s_title_view == TITLE_WAIT) {
             if (back || spyro_mp_net_now() >= s_join_deadline) {
-                leave_server();
+                leave_server((edge & RAW_CIRCLE) ? "Circle while joining" :
+                             (edge & RAW_TRIANGLE) ? "Triangle while joining" : "join timed out");
                 s_title_view = back ? TITLE_HOME : TITLE_TIMEOUT;
             } else if (spyro_mp_mods_stage() == MODS_ASK) {
                 s_title_view = TITLE_MODS;
             } else if (spyro_mp_mods_stage() == MODS_FAIL) {
-                leave_server();
+                leave_server("could not load room mods");
                 s_title_view = TITLE_TIMEOUT;
             } else if (spyro_mp_net_card_ready() && spyro_mp_mods_stage() == MODS_READY) {
                 title_join(cpu);
@@ -814,7 +829,7 @@ static void on_read_pad(CPUState* cpu) {
             }
         } else if (s_title_view == TITLE_MODS) {
             if (back || spyro_mp_mods_stage() != MODS_ASK) {
-                leave_server();
+                leave_server(back ? "declined room mods" : "mod offer expired");
                 s_title_view = back ? TITLE_HOME : TITLE_TIMEOUT;
             } else if (confirm) {
                 spyro_mp_mods_accept();
@@ -923,7 +938,7 @@ static void draw_title_entries(const openpete_present_ctx_t* ctx) {
             snprintf(getting, sizeof getting, spyro_mp_tr("DOWNLOADING MODS %d/%d"), at, of);
             message = getting;
         }
-        if (view == TITLE_WAIT && spyro_mp_mods_stage() == MODS_APPLY) message = "LOADING...";
+        if (view == TITLE_WAIT && (spyro_mp_mods_stage() == MODS_APPLY || spyro_mp_mods_stage() == MODS_READY)) message = "LOADING...";
         if (view == TITLE_TIMEOUT) message = "UNABLE TO JOIN SERVER";
         title_text(ctx, .124f + kTitlePanelTextOffset, .039f, 1, message);
         draw_title_prompt(ctx);
@@ -1166,6 +1181,8 @@ static void collect_ghosts(const SpyroMpSnapshot* me, uint32_t state, uint32_t l
         const uint32_t companion = (uint32_t)rd32(p->cur.sparx, 0x34) >> 16;
         g->character = spyro_mp_character_find(p->cur.look);
         memcpy(g->pose, p->cur.pose, sizeof g->pose);
+        if (g->block[0x14] == 15 && getenv("SPYRO_MP_HIT_LOG"))
+            fprintf(stdout, "mp peer hurt slot=%d frame=%u clip=%u,%u\n", g->slot, g->block[0x16], g->pose[1], g->pose[3]);
         /* Without that character here, Spyro at least turns round when he spins. */
         if (g->character < 0 && p->cur.attack == MP_ATTACK_SPIN) g->block[0x0E] += (uint8_t)(int64_t)(now * 512);
         g->has_sparx = (companion == 0x78 && !(g->character >= 0 && (g->pose[5] & MP_POSE_NO_SPARX))) || (level == LEVEL_ICY && companion == TYPE_HUNTER);
@@ -1320,13 +1337,11 @@ static void on_update(CPUState* cpu) {
         ? SPYRO_MP_STATE_TITLE : state;
 
     colour_tick();
-    spyro_mp_character_tick();
     draw_in(s_colour);
     g_mp_api->player_colour_class(g_self, on_title() ? TITLE_SPYRO_CLASS : -1);
     SpyroMpSnapshot me;
     memset(&me, 0, sizeof(me));
     memcpy(me.colour, s_colour, sizeof me.colour);
-    spyro_mp_character_publish(&me.look, me.pose);
     me.level = (uint16_t)level;
     me.game_state = (uint16_t)network_state;
     read_ram(SPYRO_MP_BLOCK_ADDR, me.block, SPYRO_MP_BLOCK);
@@ -1340,6 +1355,10 @@ static void on_update(CPUState* cpu) {
         read_ram(sparx, me.sparx, SPYRO_MP_SPARX);
     publish_item(&me);
     spyro_mp_interaction_tick(g_self, &me, cpu);
+    s_struck = spyro_mp_interaction_pose(s_hit_pose);
+    if (s_struck) memcpy(me.block + 0x14, s_hit_pose, sizeof s_hit_pose);
+    spyro_mp_character_tick(s_struck);
+    spyro_mp_character_publish(&me.look, me.pose);
     s_local_effect = me.effect;
     if (network_state != 0) spyro_mp_effects_publish(NULL, 0);
     me.block[0x10] += spyro_mp_interaction_roll();
@@ -1489,9 +1508,9 @@ static void poll_guest(int changed, int gameplay) {
             spyro_mp_mods_join();
         }
     } else if (title && s_title_view != TITLE_WAIT && s_title_view != TITLE_MODS && s_title_view != TITLE_LAUNCH) {
-        leave_server();
+        leave_server("returned to title");
     } else if (changed && title) {
-        leave_server();
+        leave_server("room settings changed at title");
         s_title_view = TITLE_HOME;
     } else if (changed == 2) {
         g_mp_api->log(g_self, OP_MOD_LOG_INFO, "another room was set: back to the title");

@@ -1281,6 +1281,8 @@ void client_loop(sock_t s, sockaddr_storage host, socklen_t hlen, int gen) {
         if (joined && t >= next_send) {
             next_send = t + kSendInterval;
             std::lock_guard<std::mutex> lk(g_mu);
+            /* Closing the room clears the slot and status under this lock. */
+            if (g_gen != gen) break;
             for (auto& sl : g_slots)
                 if (sl.used && t - sl.last_heard > kTimeout) sl.used = false;
             if (g_local_valid) {
@@ -1294,6 +1296,13 @@ void client_loop(sock_t s, sockaddr_storage host, socklen_t hlen, int gen) {
                           g_cfg.address.c_str(), g_cfg.port, g_my_slot, peers);
             g_status = st;
         }
+    }
+    /* A cancelled join already owns a slot while the card is in transit.
+     * Release it on the original socket before a retry opens a new one. */
+    if (joined) {
+        Buf bye;
+        bye.head(BYE);
+        send_to(s, bye, host, hlen);
     }
 }
 

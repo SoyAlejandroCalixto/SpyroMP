@@ -742,7 +742,9 @@ static void hips(const double (*body)[3], const double (*stand)[3], const int* f
 
 /* ---- the sounds ---- */
 
+#define AKU_HIT "WD20A"
 static const struct { const char *ours, *name; int from; } kSounds[] = {      /* from: 0 and 1 are Crash 2's levels, 2 and 4 Crash 3's */
+    { "aku_hit", AKU_HIT, 0 },
     { "spin", "spn0A", 0 }, { "spin_no", "!sp0A", 0 }, { "step", "fs40A", 0 }, { "jump", "jmp0A", 0 },
     { "slide", "Sld0A", 0 }, { "bump", "bnk0A", 0 }, { "land", "ld20A", 0 }, { "bounce", "bnc0A", 0 },
     { "cry", "arg0A", 0 }, { "fall", "fal0A", 0 }, { "jet", "JstTA", 1 }, { "jet_start", "JPfTA", 1 },
@@ -1071,10 +1073,27 @@ int crash_load(const char* data_dir, const char* const* folders, const crash_dat
     snprintf(half, sizeof half, "%s.new", path);
     crash_data_t* had = saved(path);
     *out = had;
-    if (had && had->warped) return CRASH_READY;
+    char hit[1200];
+    struct stat st;
+    snprintf(hit, sizeof hit, "%s/sfx/aku_hit.wav", data_dir);
+    const int missing_hit = had && stat(hit, &st) != 0;
+    if (had && had->warped && !missing_hit) return CRASH_READY;
     Found found = { 0 };
     for (; *folders; ++folders) if (**folders) look_in(*folders, 1, &found);
-    if (had && !(found.crash[0] && found.warped[0])) return CRASH_READY;
+    if (had && (had->warped || !found.crash[0] || !found.warped[0])) {
+        /* Upgrade old sound folders without rebuilding the model or requiring Warped. */
+        Disc disc = { 0 };
+        if (missing_hit && found.crash[0] && open_disc(found.crash, &disc)) {
+            Level level = { 0 };
+            if (load_level(&disc, "S000000A.NSF", &level)) {
+                const Entry* e = entry(&level, AKU_HIT, 12);
+                if (e && !write_sound(item(e, 0), hit)) remove(hit);
+            }
+            free_level(&level);
+            fclose(disc.f);
+        }
+        return CRASH_READY;
+    }
     if (!found.crash[0]) return found.other_region ? CRASH_OTHER_REGION : CRASH_NO_DISC;
     say("reading Crash from %s%s%s, only this once", found.crash, found.warped[0] ? " and " : "", found.warped);
     crash_data_t* now = extract(&found, data_dir);

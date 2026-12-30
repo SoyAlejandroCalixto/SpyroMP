@@ -626,7 +626,9 @@ static op_char_state_t base_state(void) {
 }
 
 /* A shot shows on top of what his legs do. */
+static int s_struck;
 static op_char_state_t state_now(void) {
+    if (s_struck) return OP_CHAR_HURT;
     const op_char_state_t s = base_state();
     if (s_shot < 0) return s;
     switch (s) {
@@ -681,7 +683,7 @@ static void animate(void) {
     /* Portal flight can skip the movement pass entirely, leaving the last
      * takeoff or fall clip requested all the way through the loading scene. */
     if (state == OP_CHAR_FLY) moves_stop();
-    const int clip = s_clip_asked >= 0 ? s_clip_asked : clip_for(state);
+    const int clip = s_clip_asked >= 0 && state != OP_CHAR_HURT ? s_clip_asked : clip_for(state);
     const int shooting = s_shot >= 0 && s_clip_asked < 0 && state >= OP_CHAR_SHOOT && state <= OP_CHAR_SHOOT_SWIM;
     if (shooting && shown != s_shots) { shown = s_shots; if (clip == s_clip) s_time = -tick_seconds() * s_me->c.clips[clip].fps; }
     if (clip != s_clip) {
@@ -1053,10 +1055,11 @@ static void trace(void) {
     fflush(stdout);
 }
 
-void spyro_mp_character_tick(void) {
+void spyro_mp_character_tick(int struck) {
     ++s_ticks;
     if (s_key) s_built[s_me - s_built].used = s_ticks;
     choose();
+    s_struck = struck && s_key && s_me->c.clip_of[OP_CHAR_HURT] >= 0;
     if (s_key) { animate(); tell(); }
     trace();
     trace_types();

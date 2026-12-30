@@ -78,7 +78,8 @@ static float s_flop_speed, s_flop_least, s_glide;
 static float s_spin, s_spin_rest, s_slide, s_slide_rest, s_speed, s_air, s_get_up, s_crouched, s_momentum;
 static int s_locked, s_ignored;      /* s_dir holds on the ground too; square was pressed too soon after a slide */
 static int s_crouch, s_double, s_high, s_flop, s_tilt, s_running, s_log;
-static int s_again, s_bounced, s_cried;      /* a new press keeps the spin going; he landed on something; one cry each time */
+static int s_again, s_bounced;      /* a new press keeps the spin going; he landed on something */
+static const char* s_hit_sound = "bump";
 static int32_t s_dir, s_stick;       /* where he goes, and where the stick was on the pad when that was chosen */
 static float s_walk;                /* his speed from a standstill, while the game waits for Spyro to turn */
 static float s_rise, s_low;          /* how fast he goes up; how far down he is, in frames of getting up */
@@ -400,8 +401,10 @@ static void shown(const op_char_shown_t* now) {
         else if (air > .25f) sound("land", .3f);
     }
     if (begins && now->state == OP_CHAR_BONK) sound("bump", .4f);
-    if ((now->state == OP_CHAR_HURT || now->state == OP_CHAR_DEATH) && !s_cried) sound("cry", .5f);
-    s_cried = now->state == OP_CHAR_HURT || now->state == OP_CHAR_DEATH;
+    static op_char_state_t previous;
+    if (now->state == OP_CHAR_HURT && previous != OP_CHAR_HURT) sound(s_hit_sound, .5f);
+    if (now->state == OP_CHAR_DEATH && previous != OP_CHAR_DEATH) sound("cry", .5f);
+    previous = now->state;
     /* The jetpack's hum lasts a second: one follows the other. */
     if (flying) {
         if (jet < -1) sound("jet_start", .3f), jet = .2f;
@@ -469,6 +472,9 @@ static int make_clips(const crash_data_t* d) {
     s_clips[C_Cr10V].fps = s_clips[C_Cr20V].fps = 15;
     s_clips[C_CrR0V].fps = 15;          /* the script plays half a frame per tick; at 15 the feet do not slip */
     s_clips[C_Ct10V].fps = 22;
+    /* One recoil over the push, without repeating the four poses. */
+    s_clips[C_Ce30V].fps = 10;
+    s_clips[C_Ce30V].loop = 0;
     s_clips[C_CrW0V].fps = 22;
     s_clips[C_SPIN].cut = 1;
     /* The spin out of a slide leans forward. */
@@ -519,13 +525,17 @@ int openpete_mod_entry(const openpete_mod_api_t* api, openpete_mod_t* self) {
             .about = ABOUT, .about_es = ABOUT_ES,
             .needs = state == CRASH_OTHER_REGION ? "Your Crash Bandicoot 2 is from another region. He needs the American one (SCUS-94154)."
                    : state == CRASH_BAD_DISC ? "Your image of Crash Bandicoot 2 could not be read. Try another copy of your disc."
-                   : "Put the image (.bin) of your Crash Bandicoot 2 disc (USA) in the folder of your Spyro 2 image and start the game again. With Crash Bandicoot: Warped (USA) too, he wears its diving suit and shoots its bazooka.",
+                   : "Missing or incompatible mods/crash2/data/crash.bin. Restore the mod's data folder and restart. To generate it, put your Crash Bandicoot 2 (USA) .bin beside the Spyro 2 disc.",
             .needs_es = state == CRASH_OTHER_REGION ? "Tu Crash Bandicoot 2 es de otra región. Necesita el americano (SCUS-94154)."
                       : state == CRASH_BAD_DISC ? "No se pudo leer tu imagen de Crash Bandicoot 2. Prueba con otra copia de tu disco."
-                      : "Pon la imagen (.bin) de tu disco de Crash Bandicoot 2 (USA) en la carpeta de tu imagen de Spyro 2 y vuelve a abrir el juego. Con Crash Bandicoot: Warped (USA) también, lleva su traje de buzo y dispara su bazooka.",
+                      : "Falta mods/crash2/data/crash.bin o es incompatible. Restaura la carpeta data del mod y reinicia. Para generarla, coloca el .bin de Crash Bandicoot 2 (USA) junto al disco de Spyro 2.",
         };
         return api->svc_export(self, OP_CHARACTER_SERVICE, OP_CHARACTER_MAJOR, &none, sizeof none);
     }
+    char hit_path[1200];
+    snprintf(hit_path, sizeof hit_path, "%s/sfx/aku_hit.wav", api->data_dir(self));
+    FILE* hit = fopen(hit_path, "rb");
+    if (hit) { s_hit_sound = "aku_hit"; fclose(hit); }
     static op_char_texture_t textures[MAX_ATLAS];
     for (uint32_t i = 0; i < d->n_textures; ++i) textures[i] = (op_char_texture_t){ (const uint8_t*)d + d->atlas[i], 256, (uint16_t)d->atlas_h[i] };
     op_character_t me = {

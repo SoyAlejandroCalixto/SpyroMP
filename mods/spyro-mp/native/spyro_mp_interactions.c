@@ -227,6 +227,20 @@ int spyro_mp_interaction_roll(void) {
     return s_bonk_played ? 0 : s_reaction * 10 / PUSH_TICKS * (s_impulse.x < 0 ? -1 : 1);
 }
 
+/* Use only the pose of action 15. Entering the damage action would change
+ * the movement mode and interrupt the multiplayer impulse. Both halves of
+ * Spyro use the same frame pair and interpolation byte. */
+int spyro_mp_interaction_pose(uint8_t pose[10]) {
+    if (!s_reaction) return 0;
+    const unsigned tick = PUSH_TICKS - s_reaction;
+    const unsigned frame = tick < 4 ? tick / 2 : tick < 8 ? tick - 2 : 6;
+    pose[0] = pose[1] = pose[4] = pose[5] = 15;
+    pose[2] = pose[6] = (uint8_t)frame;
+    pose[3] = pose[7] = (uint8_t)(frame < 6 ? frame + 1 : frame);
+    pose[8] = pose[9] = tick < 4 ? 0x30 + 2 * (tick & 1) : 0x10;
+    return 1;
+}
+
 void spyro_mp_interaction_tick(openpete_mod_t* self, SpyroMpSnapshot* me, CPUState* cpu) {
     me->frame = ++s_frame;
     const int slot = spyro_mp_net_my_slot();

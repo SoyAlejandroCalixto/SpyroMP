@@ -2422,8 +2422,9 @@ int openpete_mods_cfg_apply(int mod_index, int n,
     if (mod_index < 0 || mod_index >= mod_count() || n <= 0 || !edits)
         return -1;
     struct openpete_mod* m = mod_at(mod_index);
-    if (openpete_mods_config_write(m->dir, m->log_tag, n, edits) != 0)
-        return -1;
+    const int rc = m->builtin ? openpete_mods_config_stage(m, m->dir, m->log_tag, n, edits)
+                              : openpete_mods_config_write(m->dir, m->log_tag, n, edits);
+    if (rc != 0) return -1;
     m->cfg_reload_pending = 1;
     openpete_bugrec_taint(BUGREC_TAINT_MOD_CONFIG);
     return 0;
@@ -2669,7 +2670,10 @@ static void cfg_reload_drain(void) {
     for (int i = 0; i < mod_count(); i++) {
         struct openpete_mod* mod = mod_at(i);
         if (!mod->cfg_reload_pending) continue;
-        if (!(mod->dl && mod->has_src && mod->entered)) {
+        if (mod->builtin) {
+            mod->cfg_reload_pending = 0;
+            openpete_mods_config_commit(mod);
+        } else if (!(mod->dl && mod->has_src && mod->entered)) {
             mod->cfg_reload_pending = 0;
             openpete_mods_config_load(mod, mod->dir, mod->log_tag);
         } else if (!reload_must_defer(mod)) {
@@ -3556,7 +3560,8 @@ static int api_sfx_play(openpete_mod_t* self, const char* name,
     snprintf(path, sizeof path, "%s/sfx/own/%s.wav", self->assets_dir, name);
     if (access(path, 0) != 0) {
         char made[MOD_PATH_MAX + 96];
-        snprintf(made, sizeof made, "%s/data/sfx/%s.wav", self->dir, name);
+        if (self->data_dir[0]) snprintf(made, sizeof made, "%s/sfx/%s.wav", self->data_dir, name);
+        else snprintf(made, sizeof made, "%s/data/sfx/%s.wav", self->dir, name);
         if (access(made, 0) == 0) return openpete_mod_sound_play(made, gain);
     }
     return openpete_mod_sound_play(path, gain);
@@ -7290,6 +7295,7 @@ static int sess_add(const char* id, const char* dir) {
 /* Run a mod from another folder. Like a hot reload, with everything read again. */
 static int sess_move(struct openpete_mod* mod, const char* to) {
     char dir[MOD_PATH_MAX];
+    const int was_character = mod->character;
     snprintf(dir, sizeof dir, "%s", to);
     if (mod->entered) {
         (void)mod_run_shutdown_hook(mod, "reload");
@@ -7302,6 +7308,15 @@ static int sess_move(struct openpete_mod* mod, const char* to) {
     mod->dl = NULL;     /* the old object stays resident */
     mod_identity_t ident;
     if (manifest_identity(dir, &ident) != 0 || strcmp(ident.id, mod->id) != 0 || parse_manifest(dir, mod, NULL) != 0) return -1;
+    /* A room replaces character code, not the player's installed models and
+     * sounds. Room packs deliberately contain no data/ directory. */
+    const char* home = sess_home(mod);
+    if (was_character && mod->character && home[0] && strcmp(home, dir) != 0) {
+        struct stat st;
+        snprintf(mod->data_dir, sizeof mod->data_dir, "%s/data", home);
+        if (stat(mod->data_dir, &st) != 0 || !S_ISDIR(st.st_mode)) mod->data_dir[0] = 0;
+        else OPL_INFO_F("mods", "%s: using installed character data from %s", mod->id, mod->data_dir);
+    }
     mod_register_key_defaults(mod, 0);
     s_load_fresh = 1;
     const int rc = load_mod(mod, s_sdk_dir, 0);

@@ -442,6 +442,9 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - In a room only the host's mods count. When a mod is loaded for a room, open a copy of its object: the original stays resident
   with the state of its first life. Test the way back too, with a guest who has another version of the same mod on.
 - A blow of a moveset and what it does on landing can share the same hit. Only a real blow may push other players.
+- A moveset must stop while a script of the game drives the player, or he never reaches the point the script waits for and
+  the scene hangs. Read the general order word (Spyro 2: +0x20C) and never list missions. Test two players starting the scene
+  a moment apart, with buttons pressed throughout.
 - Every text of ours needs its Spanish: `core/ui/openpete_language.c` for the engine and `spyro_mp_text.c` for the mod, each
   keyed by the exact English string. Look at the page in both languages, since a longer word shrinks its row or runs into
   the next column. A blank value next to a filled one in the other language is a bug, not a missing translation.

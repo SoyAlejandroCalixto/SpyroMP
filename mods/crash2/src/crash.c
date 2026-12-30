@@ -86,7 +86,19 @@ static float s_rise, s_low;          /* how fast he goes up; how far down he is,
 static int s_airborne, s_carry;      /* the fall is ours; the speed of a slide goes on in the spin */
 static int32_t s_told;               /* what the game was told of s_rise */
 
+static const openpete_mod_api_t* s_api;
+static void stop(void);
+
+/* A script of the game is holding or carrying the player, as when Moneybags walks him to
+ * the submarine. Any move of ours would take him off the path and the script never ends.
+ * The bits lock the pad, walk him to a point, set his action or place, and make him jump. */
+static int scripted(void) {
+    const uint32_t order = op_read_u32(s_api, 0x8006A1FCu);
+    return (order & 0x10000000u) && (order & 0x4DC2u);
+}
+
 static void input(const op_char_move_t* now, uint32_t* hide, uint32_t* press) {
+    if (scripted()) return;
     if (!now->flame_taken) {
         *hide |= OP_CHAR_BTN_CIRCLE;
         if ((now->pressed & OP_CHAR_BTN_CIRCLE) && s_spin <= 0 && s_spin_rest <= 0 && !s_crouch && s_low <= LOW_WALK && now->action != ACT_BASH) {
@@ -170,6 +182,10 @@ static void steer(const op_char_move_t* m) {
 }
 
 static void tick(op_char_move_t* m) {
+    if (scripted()) {
+        stop();
+        return;
+    }
     const float per_tick = m->seconds * 64;
     const float step = hypotf((float)m->step[0], (float)m->step[1]);
     const float speed = hypotf((float)m->velocity[0], (float)m->velocity[1]);
@@ -355,7 +371,6 @@ static void stop(void) {
 
 /* ---- his sounds ---- */
 
-static const openpete_mod_api_t* s_api;
 static openpete_mod_t* s_me;
 static float s_volume;
 

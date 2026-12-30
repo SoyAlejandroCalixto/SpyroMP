@@ -391,6 +391,7 @@ static uint32_t s_water_level_tick;
 static uint32_t s_water_surface_ai[2];
 static void on_water_probe(CPUState* cpu);
 static void on_aquaria_swim_entry(CPUState* cpu);
+static void sharks_update(CPUState* cpu);   /* spyro_mp_shark.h */
 static int32_t aquaria_water_plane(void);
 
 static openpete_mod_t* s_self;
@@ -435,6 +436,7 @@ int spyro_mp_world_init(openpete_mod_t* self) {
         g_mp_api->override_addr(self, 0x8004132Cu, gulp_despawn) != 0) return -1;
     if (g_mp_api->override_ovl(self, 33u, 0x800881B0u, ripto_spawn) != 0) return -1;
     if (g_mp_api->override_addr(self, 0x8004D984u, speedway_result_label) != 0) return -1;
+    if (g_mp_api->override_ovl(self, 10u, 0x800707C8u, sharks_update) != 0) return -1;
     if (g_mp_api->override_ovl(self, 9u, 0x8006F7A8u, h_update_actors) != 0) return -1;
     if (g_mp_api->override_addr(self, 0x8003873Cu, yeti_room_check) != 0) return -1;
     if (g_mp_api->override_addr(self, 0x8003A98Cu, on_talk_check) != 0) return -1;
@@ -1687,6 +1689,7 @@ static void shots_spawn(CPUState* cpu);
 #include "spyro_mp_ripto.h"
 #include "spyro_mp_shots.h"
 #include "spyro_mp_plant.h"
+#include "spyro_mp_shark.h"
 #include "spyro_mp_jar.h"
 
 static void restore_water_animation(CPUState* cpu, unsigned id, unsigned frame) {
@@ -2451,7 +2454,7 @@ static void send_owned(const Player* me, const Player* others, int n_others) {
         if (s_level == 12 && type == W_IDOL_FISH) {
             if (!idol_send_fish(i, psx_mod_read_byte(m + 0x48), me->slot)) continue;
         } else if (!boss && !share && !glacier_summary) {
-            const int ours = plant_ours(i, type);
+            const int plant = plant_ours(i, type), ours = plant < 0 ? shark_ours(i, type) : plant;
             if (ours < 0 ? !we_own_moby(m, me, others, n_others) : !ours) continue;
         }
         /* Share rescues via despawns only. Intermediate phases start a
@@ -4962,6 +4965,7 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
             if (zephyr_falling(idx)) continue;
             if (level == W_ZEPHYR && type == 0xD0 && src[0x48]) keep = 0;
             keep = plant_keep(idx, type, src, keep, from, me->slot);
+            keep = shark_keep(idx, type, src[0x48], keep, from, me->slot);
             if (level == W_GLACIER) keep = glacier_keep(idx, type, m, p, src, ai, keep);
             if (lizard && ai > 0x3C && !skelos_started(m) && memcmp(src + W_MOBY + 0x3C, "\0\0\0", 4)) keep = 0;
             /* Ours fell through the floor: near us only by its wrong position, and
@@ -5007,7 +5011,8 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
             if (mine && off == 0x18) continue; /* only its attacker's hit counts */
             /* A hit of ours that its update has not read yet, and not one the sender will read. */
             if (off == 0x18 && plant_is(idx, type)) w = (w & ~0x70000u) | (psx_mod_read_word(m + off) & 0x70000u);
-            if (off == 0x48) w = (w & ~0xFFu) | plant_state(idx, type, (uint8_t)w);
+            if (off == 0x18 && shark_is(idx, type)) w |= psx_mod_read_word(m + off); /* our shot, not read yet */
+            if (off == 0x48) w = (w & ~0xFFu) | shark_state(idx, type, plant_state(idx, type, (uint8_t)w));
             /* State 1 would fire a second, real cannonball from here. */
             if (type == W_CANNON && cannon_level(level) && off == 0x48 && src[0x48] == 1) w = (w & ~0xFFu) | 2;
             /* Both hold the local Spyro down from any distance while these last. */
@@ -5020,6 +5025,7 @@ static void apply(const uint8_t* msg, int len, int from, const Player* me, const
                 uint32_t w; memcpy(&w, src + W_MOBY + off, 4);
                 if (boss && (off == 0x24 || off == 0x40)) continue;
                 if (squashing && !off) w = 0x78;
+                if (shark_turn(idx, type, sp + (uint32_t)off)) continue;
                 /* +0x34: time left hurting the local Spyro after a hit. +0x44: how long
                  * they have been in mode 4. The other half of each word is Crush's. */
                 if (boss && (off == 0x34 || off == 0x44))
@@ -5461,6 +5467,7 @@ static void world_vblank(CPUState* cpu) {
     if (shots_active()) shots_tick(&me, others, n_others);
     balls_tick(peers, n);
     plants_tick(&me, others, n_others);
+    sharks_tick(n_others);
     jar_tick(peers, n);
     plate_tick(n_others);
     if (level == W_SUNNY) {

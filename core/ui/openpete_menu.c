@@ -1335,7 +1335,7 @@ static uint64_t s_ms_at;
 /** @brief Fill @p out with the n-th installed mod. @return 1, or 0 past the last. */
 static int mo_info(int n, openpete_mods_menu_info_t* out) {
     for (int i = 0; i < openpete_mods_count(); i++)
-        if (openpete_mods_menu_info(i, out) && !out->builtin && n-- == 0) return 1;
+        if (openpete_mods_menu_info(i, out) && !out->builtin && (out->enabled || !openpete_mods_session_active()) && n-- == 0) return 1;
     return 0;
 }
 
@@ -1395,6 +1395,7 @@ static const char* mo_hint(int row) {
         return mo_count() ? "What the host allows in the room."
                           : "You have no mods. Put each one in its own folder inside the game's mods folder and restart.";
     if (row == mo_back_row()) return "Go back to the previous page.";
+    if (row >= 0 && row != mo_more_row() && openpete_mods_session_active()) return "The host chooses the mods of the room. Yours come back when you leave.";
     if (row >= 0 && row == mo_more_row()) return "Show the other mods.";
     openpete_mods_menu_info_t m;
     if (row < 0 || !mo_info(s_mo_first + row, &m)) return "";
@@ -1420,7 +1421,7 @@ static void mo_adjust(int step) {
         return;
     }
     openpete_mods_menu_info_t m;
-    if (s_cursor >= mo_shown() || !mo_info(s_mo_first + s_cursor, &m)) return;
+    if (s_cursor >= mo_shown() || !mo_info(s_mo_first + s_cursor, &m) || openpete_mods_session_active()) return;
     const int on = !mo_on(&m), rc = openpete_mods_choose(m.id, on);   /* host-control: exempt: the mod set */
     OPL_INFO_F("menu", "mod %s: %s -> %d", m.id, on ? "on" : "off", rc);
     if (rc != 0) openpete_osd_notify("host", "menu.mods", 0, "%s", openpete_tr("Couldn't save the setting"));

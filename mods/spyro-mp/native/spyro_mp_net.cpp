@@ -14,6 +14,14 @@
  *                         the host relays a client's MSG to everyone else)
  *   CARDREQ client->host  u16 count, count x u16 chunk (of the host's card)
  *   CARD    host->client  u16 chunk, u16 chunks (low byte) and active file + 1 (high byte), kCardChunk bytes
+ *   MODREQ  client->host  u8 mod (0xFF: the list), u16 count, count x u16 chunk (of its pack)
+ *   MODINFO host->client  u16 revision, u8 index, u8 count, id[64], name[64], same[65], sum[65], u32 size;
+ *                         only the first four bytes when there is none
+ *   MODDATA host->client  u16 revision, u8 mod, u16 chunk, kCardChunk bytes (fewer in the last)
+ * NAMES ends with the u16 revision of the host's mods.
+ *
+ * Mods: everyone uses the host's. A guest asks for the list before it enters and
+ * for the packs it lacks; spyro_mp_mods.c decides and hands them to the engine.
  *
  * Save data: Join to Server requests the host's memory card 1 (128 KB, asked chunk by chunk
  * until complete); the emulation thread installs it as a read-only image in
@@ -84,12 +92,12 @@ typedef int sock_t;
 namespace {
 
 constexpr uint32_t kMagic = 0x504D3253u;   /* "S2MP" */
-constexpr uint8_t kVersion = 14;  /* the character each player wears */
+constexpr uint8_t kVersion = 15;  /* the host's mods */
 constexpr double kTimeout = 5.0;
 constexpr double kSendInterval = 1.0 / 30.0;
 constexpr int kWorldPerPacket = 3;         /* entries in one WORLD datagram, checked below kSnapBytes */
 
-enum : uint8_t { HELLO = 1, WELCOME, REJECT, STATE, WORLD, NAMES, BYE, PUNCH, MSG, CARDREQ, CARD };
+enum : uint8_t { HELLO = 1, WELCOME, REJECT, STATE, WORLD, NAMES, BYE, PUNCH, MSG, CARDREQ, CARD, MODREQ, MODINFO, MODDATA };
 
 constexpr const char* kDefaultServer = "https://spyroworker.soyalejandrocalixto.workers.dev";
 constexpr double kPunchFor = 10.0;         /* seconds the host keeps punching a joiner */
@@ -208,6 +216,22 @@ double g_card_exported = -1e9;                 /* host: when g_card was exported
 std::atomic<int> g_card_state{0};              /* 0 no gate, 1 waiting, 2 complete, 3 loaded */
 std::atomic<bool> g_card_offer{false};
 std::atomic<bool> g_card_wanted{false};             /* host: a joiner asked for the card */
+
+/* The host's mods (see the header comment). Under g_mu. */
+struct Mod { openpete_session_mod_t row{}; std::vector<uint8_t> pack; };
+constexpr size_t kModInfo = 4 + 64 + 64 + 65 + 65 + 4;
+constexpr int kModWindow = 20;                 /* chunks asked for at once, every 40 ms */
+std::vector<Mod> g_mods;                       /* host: what it offers; guest: what it was told */
+std::vector<bool> g_mods_told;                 /* guest: the rows that arrived */
+int g_mods_rev = 0, g_mods_seen = 0;           /* of g_mods; guest: the last the host named */
+bool g_mods_offered = false;                   /* host: g_mods is filled in */
+bool g_mods_listed = false;                    /* guest: g_mods is complete */
+bool g_mods_ask = false;                       /* guest: the list is wanted */
+std::atomic<bool> g_mods_wanted{false};        /* host: a guest asked for the list */
+int g_mod_get = -1, g_mod_got = 0;             /* guest: the pack on its way, and its chunks here */
+std::vector<double> g_mod_asked;               /* when each chunk was asked for; < 0 = here */
+
+int mod_chunks(uint32_t size) { return (int)((size + kCardChunk - 1) / kCardChunk); }
 
 void push_in(int from, const uint8_t* d, size_t n) {
     if (n && (d[0] == kChat || d[0] == kChatAck)) {
@@ -927,6 +951,31 @@ void host_loop(sock_t s, int gen) {
                         send_to(s, b, from, flen);
                     }
                     g_slots[idx].last_heard = t;
+                } else if (idx >= 0 && type == MODREQ && r.ok(3)) {
+                    const int m = r.u8(), count = r.u16();
+                    g_slots[idx].last_heard = t;
+                    if (m == 0xFF) {
+                        g_mods_wanted = true;   /* the tick looks at the mods folder */
+                        if (!g_mods_offered) continue;
+                        const size_t n_mods = g_mods.size();
+                        for (size_t i = 0; i < (n_mods ? n_mods : 1); ++i) {
+                            Buf b; b.head(MODINFO); b.u16((uint16_t)g_mods_rev); b.u8((uint8_t)i); b.u8((uint8_t)n_mods);
+                            if (n_mods) {
+                                const openpete_session_mod_t& o = g_mods[i].row;
+                                b.raw(o.id, 64); b.raw(o.name, 64); b.raw(o.same, 65); b.raw(o.sum, 65); b.u32(o.size);
+                            }
+                            send_to(s, b, from, flen);
+                        }
+                    } else if (g_mods_offered && m < (int)g_mods.size()) {
+                        const std::vector<uint8_t>& pack = g_mods[m].pack;
+                        for (int k = 0; k < count && k < kModWindow && r.ok(2); ++k) {
+                            const size_t at = (size_t)r.u16() * kCardChunk;
+                            if (at >= pack.size()) continue;
+                            Buf b; b.head(MODDATA); b.u16((uint16_t)g_mods_rev); b.u8((uint8_t)m); b.u16((uint16_t)(at / kCardChunk));
+                            b.raw(pack.data() + at, std::min(pack.size() - at, (size_t)kCardChunk));
+                            send_to(s, b, from, flen);
+                        }
+                    }
                 } else if (idx >= 0 && type == MSG && r.ok(3)) {
                     r.u8();
                     size_t len = r.u16();
@@ -1001,9 +1050,10 @@ void host_loop(sock_t s, int gen) {
             }
             if (names) {
                 Buf b; b.head(NAMES); size_t cpos = b.n; b.u8(0); uint8_t k = 0;
-                for (int i = 0; i < SPYRO_MP_MAX_PLAYERS && b.n + 17 < sizeof(b.d); ++i)
+                for (int i = 0; i < SPYRO_MP_MAX_PLAYERS && b.n + 19 < sizeof(b.d); ++i)
                     if (g_slots[i].used) { b.u8((uint8_t)i); b.raw(g_slots[i].peer.name, SPYRO_MP_NAME_LEN); ++k; }
                 b.d[cpos] = k;
+                b.u16((uint16_t)g_mods_rev);
                 send_to(s, b, g_slots[dst].addr, g_slots[dst].addr_len);
             }
         }
@@ -1030,7 +1080,7 @@ void disconnect_guest(const char* status) {
 }
 
 void client_loop(sock_t s, sockaddr_storage host, socklen_t hlen, int gen) {
-    double next_send = 0, asking = now_s(), next_hello = 0, last_heard = -1e9, next_card = 0;
+    double next_send = 0, asking = now_s(), next_hello = 0, last_heard = -1e9, next_card = 0, next_mods = 0;
     uint32_t seq = 0;
     bool joined = false;
     std::string room_at;
@@ -1112,6 +1162,32 @@ void client_loop(sock_t s, sockaddr_storage host, socklen_t hlen, int gen) {
                             std::fflush(stdout);
                         }
                     }
+                } else if (type == MODINFO && g_mods_ask && r.ok(4)) {
+                    const int rev = r.u16(), i = r.u8(), count = r.u8();
+                    if (rev != g_mods_rev || count != (int)g_mods.size() || g_mods_told.size() != g_mods.size()) {
+                        g_mods.assign((size_t)count, Mod{});
+                        g_mods_told.assign((size_t)count, false);
+                        g_mods_rev = g_mods_seen = rev;
+                    }
+                    if (count && i < count && r.ok(kModInfo - 4)) {
+                        openpete_session_mod_t& o = g_mods[i].row;
+                        r.raw(o.id, 64); r.raw(o.name, 64); r.raw(o.same, 65); r.raw(o.sum, 65); o.size = r.u32();
+                        o.id[63] = o.name[63] = o.same[64] = o.sum[64] = 0;
+                        g_mods_told[i] = true;
+                    }
+                    if (std::find(g_mods_told.begin(), g_mods_told.end(), false) == g_mods_told.end()) {
+                        g_mods_listed = true;
+                        g_mods_ask = false;
+                    }
+                } else if (type == MODDATA && g_mod_get >= 0 && r.ok(5)) {
+                    const int rev = r.u16(), m = r.u8(), c = r.u16();
+                    if (rev != g_mods_rev || m != g_mod_get || c >= (int)g_mod_asked.size() || g_mod_asked[c] < 0) continue;
+                    std::vector<uint8_t>& pack = g_mods[m].pack;
+                    const size_t at = (size_t)c * kCardChunk, len = std::min(pack.size() - at, (size_t)kCardChunk);
+                    if (!r.ok(len)) continue;
+                    r.raw(pack.data() + at, len);
+                    g_mod_asked[c] = -1;
+                    ++g_mod_got;
                 } else if (type == MSG && r.ok(3)) {
                     int from = r.u8();
                     size_t len = r.u16();
@@ -1132,6 +1208,7 @@ void client_loop(sock_t s, sockaddr_storage host, socklen_t hlen, int gen) {
                     }
                     for (int i = 0; i < SPYRO_MP_MAX_PLAYERS; ++i)
                         if (!(roster & (1u << i))) g_slots[i] = Slot{};
+                    if (r.ok(2)) g_mods_seen = r.u16();
                 }
             }
         }
@@ -1173,6 +1250,23 @@ void client_loop(sock_t s, sockaddr_storage host, socklen_t hlen, int gen) {
                 if (!g_card_have[c]) { b.u16((uint16_t)c); ++k; }
             std::memcpy(b.d + cpos, &k, 2);
             send_to(s, b, host, hlen);
+        }
+        if (joined && t >= next_mods) {   /* the list of mods, or more of a pack */
+            std::lock_guard<std::mutex> lk(g_mu);
+            next_mods = t + (g_mods_ask ? .25 : .04);
+            Buf b; b.head(MODREQ);
+            uint16_t k = 0;
+            if (g_mods_ask) {
+                b.u8(0xFF); b.u16(0);
+                send_to(s, b, host, hlen);
+            } else if (g_mod_get >= 0 && g_mod_got < (int)g_mod_asked.size()) {
+                b.u8((uint8_t)g_mod_get);
+                const size_t cpos = b.n; b.u16(0);
+                for (size_t c = 0; c < g_mod_asked.size() && k < kModWindow; ++c)
+                    if (g_mod_asked[c] >= 0 && t - g_mod_asked[c] > .5) { b.u16((uint16_t)c); g_mod_asked[c] = t; ++k; }
+                std::memcpy(b.d + cpos, &k, 2);
+                if (k) send_to(s, b, host, hlen);
+            }
         }
         if (joined) {   /* our game messages, through the host */
             std::lock_guard<std::mutex> lk(g_mu);
@@ -1574,6 +1668,67 @@ extern "C" int spyro_mp_net_guest_exit_requested(void) {
 
 extern "C" int spyro_mp_net_guest_card(void) {
     return g_guest_card_bound;
+}
+
+extern "C" int spyro_mp_net_mods_wanted(void) { return g_mods_wanted.exchange(false); }
+
+extern "C" void spyro_mp_net_mods_offer(const openpete_session_mod_t* rows, int n) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    bool same = g_mods_offered && (int)g_mods.size() == n;
+    for (int i = 0; same && i < n; ++i) same = !std::strcmp(g_mods[i].row.id, rows[i].id) && !std::strcmp(g_mods[i].row.sum, rows[i].sum);
+    if (same) return;
+    g_mods.assign((size_t)n, Mod{});
+    for (int i = 0; i < n; ++i) {
+        g_mods[i].row = rows[i];
+        g_mods[i].row.pack = nullptr;
+        g_mods[i].pack.assign(rows[i].pack, rows[i].pack + rows[i].size);
+    }
+    g_mods_rev = (g_mods_rev + 1) & 0xFFFF;
+    g_mods_offered = true;
+}
+
+extern "C" void spyro_mp_net_mods_ask(void) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_mods.clear();
+    g_mods_told.clear();
+    g_mods_offered = g_mods_listed = false;
+    g_mods_ask = true;
+    g_mods_rev = g_mods_seen = -1;
+    g_mod_get = -1;
+}
+
+extern "C" int spyro_mp_net_mods_list(openpete_session_mod_t* out, int cap) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (!g_mods_listed) return -1;
+    for (int i = 0; i < (int)g_mods.size() && i < cap; ++i) out[i] = g_mods[i].row;
+    return (int)g_mods.size();
+}
+
+extern "C" int spyro_mp_net_mods_changed(void) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    return g_mods_listed && g_mods_seen != g_mods_rev;
+}
+
+extern "C" int spyro_mp_net_mod_get(int i) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (!g_mods_listed || i < 0 || i >= (int)g_mods.size() || !g_mods[i].row.size || g_mods[i].row.size > 64u << 20) return -1;
+    g_mods[i].pack.assign(g_mods[i].row.size, 0);
+    g_mod_asked.assign((size_t)mod_chunks(g_mods[i].row.size), 0.);
+    g_mod_got = 0;
+    g_mod_get = i;
+    return 0;
+}
+
+extern "C" int spyro_mp_net_mod_here(int* chunks) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    *chunks = g_mod_got;
+    return g_mod_get >= 0 && g_mod_got == (int)g_mod_asked.size();
+}
+
+/* Once spyro_mp_net_mod_here says 1, no other thread touches the pack. */
+extern "C" const uint8_t* spyro_mp_net_mod_pack(void) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    return g_mod_get >= 0 ? g_mods[g_mod_get].pack.data() : nullptr;
 }
 
 extern "C" void spyro_mp_net_request_card(void) {

@@ -74,6 +74,7 @@
 #include "openpete_identify.h" /* registered game ids */
 #include "openpete_launcher.h" /* the library's disc of another game */
 #include "../ui/openpete_imgui_guard.h" /* ImGui table bind */
+#include "mod_pack.h"
 #include "../host/sha256.h"     /* content-hash build cache key */
 #include "../host/host_spawn.h" /* silent compiler spawn + cc identity */
 #include "openpete_atomic_file.h" /* the unpacked zip's stamp */
@@ -2296,6 +2297,16 @@ typedef struct {
 /* Requests the queue allocates up front; it grows past this. */
 #define TOGGLE_Q_INIT 16
 static mod_fvec s_toggle_q;   /* toggle_req_t, drained per tick boundary */
+static void session_step(void);
+static CPUState* s_cpu_now;   /* the live CPU of this tick boundary */
+static int s_load_fresh;      /* load_mod opens a copy of the object: the original is resident with another life's state */
+
+/** @brief Tell whether a request for a mod is still queued. */
+static int toggle_waiting(const char* id) {
+    for (size_t i = 0; i < mod_fvec_count(&s_toggle_q); i++)
+        if (strcmp(((const toggle_req_t*)mod_fvec_at(&s_toggle_q, i))->id, id) == 0) return 1;
+    return 0;
+}
 static unsigned     s_toggle_epoch = 0; /* bumped per applied change */
 
 unsigned openpete_mods_toggle_epoch(void) { return s_toggle_epoch; }
@@ -3012,6 +3023,8 @@ void openpete_mods_tick_boundary(CPUState* cpu, unsigned canonical_tick) {
     if (mod_count()) openpete_mods_moby_class_census(cpu);
 
     cfg_reload_drain();
+    s_cpu_now = cpu;
+    session_step();
     toggle_queue_drain(cpu, canonical_tick);
     /* A registration, toggle or hot reload above can change the member
      * set of the combined material modules; unchanged, this returns at once. */
@@ -3893,6 +3906,12 @@ static int api_config_save(openpete_mod_t* self, const char* key, const char* va
     return -1;
 }
 
+static int api_session_mods_offer(openpete_mod_t* self, openpete_session_mod_t* out, int cap);
+static int api_session_mods_have(openpete_mod_t* self, const openpete_session_mod_t* mod);
+static int api_session_mods_store(openpete_mod_t* self, const openpete_session_mod_t* mod);
+static int api_session_mods_use(openpete_mod_t* self, const openpete_session_mod_t* mods, int n);
+static int api_session_mods_state(openpete_mod_t* self);
+
 /* Documented at openpete_mod_api::player_draw_hidden. */
 static int api_player_draw_hidden(openpete_mod_t* self, int on) {
     (void)self;
@@ -4006,6 +4025,11 @@ static int api_menu_open(openpete_mod_t* self, const char* page) {
     X(int, menu_part_colour, api_menu_part_colour, 0, (openpete_mod_t* self, int part, int out[3]), (self, part, out)) \
     X(int, player_draw_hidden, api_player_draw_hidden, -1, (openpete_mod_t* self, int on), (self, on)) \
     X(int, config_save, api_config_save, -1, (openpete_mod_t* self, const char* key, const char* value), (self, key, value)) \
+    X(int, session_mods_offer, api_session_mods_offer, -1, (openpete_mod_t* self, openpete_session_mod_t* out, int cap), (self, out, cap)) \
+    X(int, session_mods_have, api_session_mods_have, -1, (openpete_mod_t* self, const openpete_session_mod_t* mod), (self, mod)) \
+    X(int, session_mods_store, api_session_mods_store, -1, (openpete_mod_t* self, const openpete_session_mod_t* mod), (self, mod)) \
+    X(int, session_mods_use, api_session_mods_use, -1, (openpete_mod_t* self, const openpete_session_mod_t* mods, int n), (self, mods, n)) \
+    X(int, session_mods_state, api_session_mods_state, -1, (openpete_mod_t* self), (self)) \
     X(int, card_block_read, api_card_block_read, -1, (openpete_mod_t* self, int slot, const char* name, void* dst, uint32_t bytes), (self, slot, name, dst, bytes)) \
     X(int, card_block_store, api_card_block_store, -1, (openpete_mod_t* self, int slot, const char* name, const void* src, const void* expected, uint32_t bytes), (self, slot, name, src, expected, bytes))
 
@@ -6063,6 +6087,13 @@ static int load_mod(struct openpete_mod* mod, const char* sdk_dir,
             return -1;
     }
 
+    if (s_load_fresh) {
+        static unsigned n;
+        char copy[MOD_PATH_MAX];
+        if (snprintf(copy, sizeof copy, "%s/.build/%s/%s.room%u" MOD_DL_EXT, mod->dir, mods_build_game(), mod->id, ++n) < (int)sizeof copy &&
+            op_atomic_copy_file(so_path, copy) == 0)
+            snprintf(so_path, sizeof so_path, "%s", copy);
+    }
     mod->dl = mod_dlopen(so_path);
     if (!mod->dl) {
         OPL_ERROR_F("mods", "%s: dlopen failed: %s - disabled", mod->id,
@@ -7059,8 +7090,312 @@ static int enabled_txt_set(const char* id, int on) {
     return 0;
 }
 
+/* ---- the mods of a room --------------------------------------------------
+ *
+ * In a room everyone uses the host's mods and no others. A guest gets those it
+ * lacks from the host, as packs (mod_pack.h), and they go to mods-cache/, beside
+ * the mods folder, never in it. While the guest is in the room its own mods are
+ * off, and enabled.txt is not touched. A mod the guest has in another version
+ * runs from the cache in the meantime. */
+
+typedef struct { char id[MOD_ID_MAX], same[65], sum[65]; } sess_row_t;
+enum { SESS_MOST = 64 };
+static sess_row_t s_sess[SESS_MOST];
+static int s_sess_n, s_sess_req, s_sess_active;   /* req: 1 use s_sess, 2 give the player's own back */
+static int s_sess_state;                          /* what session_mods_state returns */
+static char s_sess_own[SESS_MOST][MOD_ID_MAX];    /* the ones the guest had on */
+static int s_sess_own_n;
+/* A mod whose folder the session changed, or that only the session loaded (home empty). */
+static struct { char id[MOD_ID_MAX], home[MOD_PATH_MAX]; } s_sess_moved[SESS_MOST];
+static int s_sess_moved_n;
+
+int openpete_mods_session_active(void) { return s_sess_active; }
+
+static int hex64(const char* s) { return strlen(s) == 64 && strspn(s, "0123456789abcdef") == 64; }
+
+static int sess_row_ok(const openpete_session_mod_t* m) {
+    return memchr(m->id, 0, sizeof m->id) && memchr(m->same, 0, sizeof m->same) && memchr(m->sum, 0, sizeof m->sum) &&
+           mod_id_valid(m->id) && strcmp(m->id, MODS_BUILTIN_ID) != 0 && hex64(m->same) && hex64(m->sum);
+}
+
+/* mods-cache/, or one mod in it. */
+static int sess_cache(char* out, size_t cap, const char* id, const char* sum) {
+    const char* root = openpete_mods_root_dir();
+    if (!root) return -1;
+    const int n = id ? snprintf(out, cap, "%s/../mods-cache/%s-%.16s", root, id, sum) : snprintf(out, cap, "%s/../mods-cache", root);
+    return n > 0 && (size_t)n < cap ? 0 : -1;
+}
+
+/* The folder a mod of the player's own is in, whatever the session did with it. */
+static const char* sess_home(const struct openpete_mod* mod) {
+    for (int i = 0; i < s_sess_moved_n; i++)
+        if (strcmp(s_sess_moved[i].id, mod->id) == 0) return s_sess_moved[i].home;
+    return mod->dir;
+}
+
+/* The folder to run it from: the player's own copy if it is the same, else the cache. */
+static int sess_dir(const sess_row_t* r, char* out, size_t cap) {
+    struct openpete_mod* mod = mod_by_id(r->id);
+    const char* home = mod ? sess_home(mod) : "";
+    char same[65];
+    if (home[0] && mod_pack_build(home, mods_build_game(), r->id, NULL, NULL, same) == 0 && strcmp(same, r->same) == 0) {
+        snprintf(out, cap, "%s", home);
+        return 0;
+    }
+    return sess_cache(out, cap, r->id, r->sum) == 0 && has_manifest(out) ? 0 : -1;
+}
+
+/* Documented at openpete_mod_api::session_mods_offer. */
+static int api_session_mods_offer(openpete_mod_t* self, openpete_session_mod_t* out, int cap) {
+    static struct { char id[MOD_ID_MAX], same[65], sum[65]; uint8_t* pack; size_t size; } kept[SESS_MOST];
+    static unsigned epoch;
+    static int n_kept = -1;
+    if (!self->builtin) return -1;
+    if (n_kept < 0 || epoch != s_toggle_epoch) {
+        for (int i = 0; i < n_kept; i++) free(kept[i].pack);
+        n_kept = 0;
+        epoch = s_toggle_epoch;
+        for (int i = 0; i < mod_count() && n_kept < SESS_MOST; i++) {
+            const struct openpete_mod* m = mod_at(i);
+            if (m->builtin || !m->enabled) continue;
+            kept[n_kept].pack = NULL;
+            if (mod_pack_build(m->dir, mods_build_game(), m->id, &kept[n_kept].pack, &kept[n_kept].size, kept[n_kept].same) != 0) {
+                OPL_ERROR_F("mods", "%s cannot be offered to the room: unreadable, or over %u MB", m->id, MOD_PACK_MOST >> 20);
+                continue;
+            }
+            snprintf(kept[n_kept].id, sizeof kept[n_kept].id, "%s", m->id);
+            mod_pack_sum(kept[n_kept].pack, kept[n_kept].size, kept[n_kept].sum);
+            n_kept++;
+        }
+    }
+    for (int i = 0; i < n_kept && i < cap; i++) {
+        const struct openpete_mod* m = mod_by_id(kept[i].id);
+        memset(&out[i], 0, sizeof out[i]);
+        snprintf(out[i].id, sizeof out[i].id, "%s", kept[i].id);
+        snprintf(out[i].name, sizeof out[i].name, "%s", m && m->name[0] ? m->name : kept[i].id);
+        memcpy(out[i].same, kept[i].same, sizeof out[i].same);
+        memcpy(out[i].sum, kept[i].sum, sizeof out[i].sum);
+        out[i].pack = kept[i].pack;
+        out[i].size = (uint32_t)kept[i].size;
+    }
+    return n_kept;
+}
+
+/* Documented at openpete_mod_api::session_mods_have. */
+static int api_session_mods_have(openpete_mod_t* self, const openpete_session_mod_t* mod) {
+    char dir[MOD_PATH_MAX];
+    sess_row_t r;
+    if (!self->builtin || !mod || !sess_row_ok(mod)) return -1;
+    memcpy(r.id, mod->id, sizeof r.id);
+    memcpy(r.same, mod->same, sizeof r.same);
+    memcpy(r.sum, mod->sum, sizeof r.sum);
+    return sess_dir(&r, dir, sizeof dir) == 0;
+}
+
+/* Older versions of a mod in the cache. One whose object is loaded stays on Windows until another day. */
+static void sess_prune(const char* root, const char* id, const char* keep) {
+    DIR* d = opendir(root);
+    if (!d) return;
+    const size_t n = strlen(id);
+    struct dirent* e;
+    while ((e = readdir(d)) != NULL) {
+        const char* f = e->d_name;
+        if (strncmp(f, id, n) != 0 || f[n] != '-' || strlen(f) != n + 17 || strspn(f + n + 1, "0123456789abcdef") != 16) continue;
+        if (strncmp(f + n + 1, keep, 16) == 0) continue;
+        char old[MOD_PATH_MAX];
+        snprintf(old, sizeof old, "%s/%s", root, f);
+        for (int i = 0; i < mod_count(); i++) if (strcmp(mod_at(i)->dir, old) == 0) old[0] = 0;
+        if (old[0]) (void)mod_rmtree(old);
+    }
+    closedir(d);
+}
+
+/* Documented at openpete_mod_api::session_mods_store. */
+static int api_session_mods_store(openpete_mod_t* self, const openpete_session_mod_t* mod) {
+    char root[MOD_PATH_MAX], dir[MOD_PATH_MAX], part[MOD_PATH_MAX], sum[65];
+    if (!self->builtin || !mod || !sess_row_ok(mod) || !mod->pack || mod->size > MOD_PACK_MOST) return -1;
+    mod_pack_sum(mod->pack, mod->size, sum);
+    if (strcmp(sum, mod->sum) != 0) {
+        OPL_ERROR_F("mods", "%s arrived damaged from the host", mod->id);
+        return -1;
+    }
+    if (sess_cache(root, sizeof root, NULL, NULL) != 0 || sess_cache(dir, sizeof dir, mod->id, mod->sum) != 0 ||
+        snprintf(part, sizeof part, "%s/part", root) >= (int)sizeof part) return -1;
+    mod_mkdir(root);
+    (void)mod_rmtree(part);
+    if (!has_manifest(dir)) (void)mod_rmtree(dir);
+    if (mod_pack_write(mod->pack, mod->size, part) != 0 || !has_manifest(part) || rename(part, dir) != 0) {
+        OPL_ERROR_F("mods", "%s from the host could not be kept in %s", mod->id, root);
+        (void)mod_rmtree(part);
+        return -1;
+    }
+    sess_prune(root, mod->id, mod->sum);
+    OPL_INFO_F("mods", "%s from the host kept in %s", mod->id, dir);
+    return 0;
+}
+
+/* Documented at openpete_mod_api::session_mods_use. */
+static int api_session_mods_use(openpete_mod_t* self, const openpete_session_mod_t* mods, int n) {
+    if (!self->builtin || n > SESS_MOST || (n > 0 && !mods)) return -1;
+    if (n < 0) {
+        if (s_sess_active || s_sess_req == 1) { s_sess_req = 2; s_sess_state = 0; }
+        return 0;
+    }
+    for (int i = 0; i < n; i++) if (!sess_row_ok(&mods[i])) return -1;
+    for (int i = 0; i < n; i++) {
+        memcpy(s_sess[i].id, mods[i].id, sizeof s_sess[i].id);
+        memcpy(s_sess[i].same, mods[i].same, sizeof s_sess[i].same);
+        memcpy(s_sess[i].sum, mods[i].sum, sizeof s_sess[i].sum);
+    }
+    s_sess_n = n;
+    s_sess_req = 1;
+    s_sess_state = 0;
+    return 0;
+}
+
+/* Documented at openpete_mod_api::session_mods_state. */
+static int api_session_mods_state(openpete_mod_t* self) { return self->builtin ? s_sess_state : -1; }
+
+/* Load a mod that was not there at boot. It starts off, and the toggle queue turns it on. */
+static int sess_add(const char* id, const char* dir) {
+    mod_fvec one;
+    mod_fvec_init(&one, sizeof(struct openpete_mod), 1, NULL, 0);
+    struct openpete_mod* m = (struct openpete_mod*)mod_fvec_push(&one);
+    struct openpete_mod* mod = NULL;
+    if (m && parse_manifest(dir, m, NULL) == 0 && strcmp(m->id, id) == 0 && !m->id_long &&
+        (m->bus_key = openpete_mod_key_of(m->id)) != 0) {
+        for (int i = 0; i < mod_count(); i++) if (mod_at(i)->bus_key == m->bus_key) m->bus_key = 0;
+        if (m->bus_key && !s_mods.elem_size)
+            mod_cvec_init(&s_mods, sizeof(struct openpete_mod), MODS_BLOCK, "mods", MODS_BLOCK);
+        if (m->bus_key) mod = (struct openpete_mod*)mod_cvec_push(&s_mods);
+    }
+    if (!mod) {
+        if (m) mod_rows_free(m);
+        mod_fvec_free(&one);
+        return -1;
+    }
+    *mod = *m;
+    mod_rows_disown(m);
+    mod_fvec_free(&one);
+    mod->load_index = mod_count() - 1;
+    mod->boot_on = mod->enabled = 0;
+    mod_register_key_defaults(mod, 0);
+    openpete_mods_keys_add_late(mod->id, mod->bus_key);
+    if (load_mod(mod, s_sdk_dir, 0) == 0) return 0;
+    mod_rows_free(mod);
+    mod_cvec_remove_at(&s_mods, (size_t)mod_count() - 1);
+    return -1;
+}
+
+/* Run a mod from another folder. Like a hot reload, with everything read again. */
+static int sess_move(struct openpete_mod* mod, const char* to) {
+    char dir[MOD_PATH_MAX];
+    snprintf(dir, sizeof dir, "%s", to);
+    if (mod->entered) {
+        (void)mod_run_shutdown_hook(mod, "reload");
+        mod_strip_registrations(mod);
+    }
+    mod_rows_clear(mod);
+    mod->state_decl = mod->ra_decl = 0;
+    mod->data_dir[0] = mod->build_key[0] = mod->obj_path[0] = 0;
+    mod->entered = 0;
+    mod->dl = NULL;     /* the old object stays resident */
+    mod_identity_t ident;
+    if (manifest_identity(dir, &ident) != 0 || strcmp(ident.id, mod->id) != 0 || parse_manifest(dir, mod, NULL) != 0) return -1;
+    mod_register_key_defaults(mod, 0);
+    s_load_fresh = 1;
+    const int rc = load_mod(mod, s_sdk_dir, 0);
+    s_load_fresh = 0;
+    s_toggle_epoch++;
+    return rc;
+}
+
+/* Turned off through the queue first, as it runs the mod's own hook. */
+static int sess_off(struct openpete_mod* mod) {
+    if (!mod->enabled) return 1;
+    if (!toggle_waiting(mod->id)) (void)openpete_mods_set_mod_enabled(mod->id, 0);
+    return 0;
+}
+
+static void sess_fail(const char* id) {
+    OPL_ERROR_F("mods", "%s of the host could not be loaded", id);
+    s_sess_state = -1;
+    s_sess_req = 0;
+}
+
+/** @brief Take the mod set one step towards what the room asks. Each tick boundary, before the toggle queue. */
+static void session_step(void) {
+    if (!s_sess_req) return;
+    int busy = 0;
+    if (s_sess_req == 1) {
+        if (!s_sess_active) {
+            s_sess_active = 1;
+            s_sess_own_n = 0;
+            for (int i = 0; i < mod_count() && s_sess_own_n < SESS_MOST; i++)
+                if (!mod_at(i)->builtin && mod_at(i)->enabled)
+                    snprintf(s_sess_own[s_sess_own_n++], MOD_ID_MAX, "%s", mod_at(i)->id);
+        }
+        for (int i = 0; i < mod_count(); i++) {
+            struct openpete_mod* mod = mod_at(i);
+            int wanted = mod->builtin;
+            for (int k = 0; k < s_sess_n; k++) wanted |= strcmp(s_sess[k].id, mod->id) == 0;
+            if (!wanted) busy |= !sess_off(mod);
+        }
+        for (int k = 0; k < s_sess_n && !busy; k++) {
+            char dir[MOD_PATH_MAX];
+            struct openpete_mod* mod = mod_by_id(s_sess[k].id);
+            if (mod && mod->enabled && s_sess_state == 0 && toggle_waiting(mod->id)) { busy = 1; break; }
+            if (sess_dir(&s_sess[k], dir, sizeof dir) != 0) { sess_fail(s_sess[k].id); return; }
+            if (!mod || strcmp(mod->dir, dir) != 0) {
+                if (mod && (!sess_off(mod) || reload_must_defer(mod))) { busy = 1; break; }
+                int known = 0;
+                for (int j = 0; j < s_sess_moved_n; j++) known |= strcmp(s_sess_moved[j].id, s_sess[k].id) == 0;
+                if (!known) {
+                    if (s_sess_moved_n == SESS_MOST) { sess_fail(s_sess[k].id); return; }
+                    snprintf(s_sess_moved[s_sess_moved_n].id, MOD_ID_MAX, "%s", s_sess[k].id);
+                    snprintf(s_sess_moved[s_sess_moved_n++].home, MOD_PATH_MAX, "%s", mod ? mod->dir : "");
+                }
+                if ((mod ? sess_move(mod, dir) : sess_add(s_sess[k].id, dir)) != 0) { sess_fail(s_sess[k].id); return; }
+                mod = mod_by_id(s_sess[k].id);
+            }
+            if (!mod->enabled) {
+                if (!toggle_waiting(mod->id)) (void)openpete_mods_set_mod_enabled(mod->id, 1);
+                toggle_queue_drain(s_cpu_now, s_current_tick);
+                if (toggle_waiting(mod->id)) busy = 1;       /* its shaders are being built */
+                else if (!mod->enabled) { sess_fail(mod->id); return; }
+            }
+        }
+        if (busy) return;
+        s_sess_req = 0;
+        s_sess_state = 1;
+        OPL_INFO_F("mods", "the room's mods are in use: %d", s_sess_n);
+        return;
+    }
+    /* Back to the player's own. */
+    for (int i = 0; i < mod_count(); i++) {
+        struct openpete_mod* mod = mod_at(i);
+        int own = mod->builtin;
+        for (int k = 0; k < s_sess_own_n; k++) own |= strcmp(s_sess_own[k], mod->id) == 0;
+        if (!own || strcmp(sess_home(mod), mod->dir) != 0) busy |= !sess_off(mod);
+    }
+    for (int j = 0; j < s_sess_moved_n && !busy; j++) {
+        struct openpete_mod* mod = mod_by_id(s_sess_moved[j].id);
+        if (!mod || !s_sess_moved[j].home[0] || strcmp(mod->dir, s_sess_moved[j].home) == 0) continue;
+        if (reload_must_defer(mod)) busy = 1;
+        else if (sess_move(mod, s_sess_moved[j].home) != 0) OPL_ERROR_F("mods", "%s: your own copy did not load again; restart the game", mod->id);
+    }
+    if (busy) return;
+    for (int k = 0; k < s_sess_own_n; k++) {
+        const struct openpete_mod* mod = mod_by_id(s_sess_own[k]);
+        if (mod && !mod->enabled) (void)openpete_mods_set_mod_enabled(mod->id, 1);
+    }
+    s_sess_req = s_sess_active = 0;
+    OPL_INFO_F("mods", "out of the room: your own mods are back");
+}
+
 int openpete_mods_choose(const char* id, int on) {
     int me = -1, rc = 0;
+    if (s_sess_active) return -1;
     for (int i = 0; id && i < mod_count(); i++)
         if (strcmp(mod_at(i)->id, id) == 0 && !mod_at(i)->builtin) me = i;
     if (me < 0) return -1;

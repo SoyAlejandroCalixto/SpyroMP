@@ -781,7 +781,7 @@ typedef struct openpete_mod_cam_pose {
 typedef void (*openpete_mod_host_fn)(openpete_mod_t* self);
 
 /** @brief The api version this header describes. */
-#define OPENPETE_MOD_API_VERSION 21u
+#define OPENPETE_MOD_API_VERSION 22u
 
 /**
  * @brief Return value of an api entry whose surface the running game does not serve.
@@ -810,6 +810,16 @@ typedef void (*openpete_mod_host_fn)(openpete_mod_t* self);
 /** @brief Spyro: Year of the Dragon (SCUS-94467). @since api 13 */
 #define OPENPETE_MOD_GAME_SPYRO3 "spyro-3"
 /** @} */
+
+/** @brief A mod of the host of a room (openpete_mod_api::session_mods_offer). @since api 22 */
+typedef struct openpete_session_mod {
+    char id[64];
+    char name[64];
+    char same[65];          /**< hash of what the mod is, equal in two copies compiled apart */
+    char sum[65];           /**< SHA-256 of @p pack */
+    const uint8_t* pack;    /**< the mod's folder in one block, without its data/ */
+    uint32_t size;
+} openpete_session_mod_t;
 
 /** @brief The engine's function table, passed to the mod entry point. */
 typedef struct openpete_mod_api {
@@ -2482,6 +2492,44 @@ typedef struct openpete_mod_api {
      * @since api 21
      */
     int (*config_save)(openpete_mod_t* self, const char* key, const char* value);
+    /**
+     * @brief List the mods this game offers to the guests of its room: the ones that are on.
+     *
+     * This and the next four are for the game's own multiplayer; any other
+     * mod gets -1. Tick context.
+     * @param out Receives up to @p cap rows. Their packs stay valid until the next call.
+     * @return How many there are, which may be more than @p cap, or -1.
+     * @since api 22
+     */
+    int (*session_mods_offer)(openpete_mod_t* self, openpete_session_mod_t* out, int cap);
+    /**
+     * @brief Tell whether a mod of the host is already here, installed or kept from another day.
+     * @return 1, 0, or -1 for a row that makes no sense.
+     * @since api 22
+     */
+    int (*session_mods_have)(openpete_mod_t* self, const openpete_session_mod_t* mod);
+    /**
+     * @brief Check a pack from the host and keep it in mods-cache/, apart from the player's own mods.
+     * @return 0, or -1 when it is damaged or cannot be written.
+     * @since api 22
+     */
+    int (*session_mods_store)(openpete_mod_t* self, const openpete_session_mod_t* mod);
+    /**
+     * @brief Use the host's mods and no others, from the next tick boundaries on.
+     *
+     * The player's own choice of mods is not changed on disk.
+     * @param mods The host's list, each one already here.
+     * @param n How many; -1 gives the player's own mods back.
+     * @return 0, or -1.
+     * @since api 22
+     */
+    int (*session_mods_use)(openpete_mod_t* self, const openpete_session_mod_t* mods, int n);
+    /**
+     * @brief How the last session_mods_use went.
+     * @return 1 in use, 0 not yet, -1 when one of them could not be loaded.
+     * @since api 22
+     */
+    int (*session_mods_state)(openpete_mod_t* self);
     /** @} */
 } openpete_mod_api_t;
 

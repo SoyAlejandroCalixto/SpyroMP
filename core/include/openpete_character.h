@@ -29,7 +29,7 @@
 #define OP_CHARACTER_SERVICE "openpete.character"
 #define OP_CHARACTER_MAJOR   1u
 
-#define OP_CHAR_MAX_VERTICES 3000
+#define OP_CHAR_MAX_VERTICES 4000
 #define OP_CHAR_MAX_TEXTURES 32
 #define OP_CHAR_MAX_CLIPS    255
 #define OP_CHAR_MAX_FRAMES   255
@@ -67,6 +67,9 @@ typedef enum op_char_state {
     OP_CHAR_SHOOT,        /**< standing; flame */
     OP_CHAR_SHOOT_RUN,    /**< walking or running; run */
     OP_CHAR_SHOOT_AIR,    /**< in the air; jump */
+    OP_CHAR_SHOOT_SWIM,   /**< in water; still under water */
+    OP_CHAR_ICE,          /**< on ice, pushing with the stick; walk */
+    OP_CHAR_ICE_IDLE,     /**< on ice, still or sliding along; idle */
     OP_CHAR_STATES
 } op_char_state_t;
 
@@ -129,6 +132,8 @@ typedef struct op_char_move {
     int32_t  camera_heading; /**< stick_heading turns with it even if the stick is still */
     int      can_swim, can_climb, can_headbash;  /**< taught by Moneybags */
     int      flame_taken;   /**< circle has another use now: spitting what he carries, or the superflame */
+    int      can_fly;       /**< he has the superflight: cross in the air starts it, if the game sees it */
+    int      can_supercharge; /**< he has the supercharge: square starts it, if the game sees it */
     int      hit_landed;    /**< the hit of the last tick touched an object it had not marked yet, gems and Sparx aside */
     /* What the mod may change. */
     int32_t  velocity[3];   /**< units per tick * 64, kept from tick to tick by the game's own physics */

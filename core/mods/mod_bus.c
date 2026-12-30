@@ -130,6 +130,21 @@ void openpete_mods_keys_seal(void) {
     atomic_store(&s_keys, t);
 }
 
+void openpete_mods_keys_add_late(const char* id, uint32_t key) {
+    const key_table_t* old = atomic_load(&s_keys);
+    const char* iid = id ? openpete_mods_bus_intern(id) : NULL;
+    if (!old || !iid || openpete_mods_key_id(key)) return;
+    key_table_t* t = (key_table_t*)malloc(sizeof *t + (size_t)(old->n + 1) * sizeof(key_row_t));
+    if (!t) return;
+    key_row_t* rows = (key_row_t*)(t + 1);
+    memcpy(rows, old->rows, (size_t)old->n * sizeof *rows);
+    rows[old->n] = (key_row_t){ .key = key, .id = iid };
+    qsort(rows, (size_t)old->n + 1, sizeof *rows, key_cmp);
+    t->n = old->n + 1;
+    t->rows = rows;
+    atomic_store(&s_keys, t);   /* another thread may be reading the old one: it stays */
+}
+
 const char* openpete_mods_key_id(uint32_t key) {
     const key_table_t* t = atomic_load(&s_keys);
     if (!t || key == 0) return NULL;

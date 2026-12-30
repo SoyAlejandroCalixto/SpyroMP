@@ -59,8 +59,15 @@ If a table is wrong, the log says why and the player sees Spyro.
 `OP_CHAR_HIDE_FLAME` and `OP_CHAR_HIDE_SPARX` remove the flame and Sparx. The
 superflame is always drawn, since it is a weapon the player has to aim.
 
-`OP_CHAR_SHOOT`, `OP_CHAR_SHOOT_RUN` and `OP_CHAR_SHOOT_AIR` show a shot of the
-superflame, from the moment the button is pressed until their clip ends.
+`OP_CHAR_SHOOT`, `OP_CHAR_SHOOT_RUN`, `OP_CHAR_SHOOT_AIR` and
+`OP_CHAR_SHOOT_SWIM` show a shot of the superflame, from the moment the button is pressed until their clip ends.
+
+On ice there are `OP_CHAR_ICE`, while the stick is pushed, and
+`OP_CHAR_ICE_IDLE`, while he slides or stands. The moveset runs there too.
+
+A moveset that hides cross in the air or square on the ground must stop doing so
+while `can_fly` or `can_supercharge` is set. Otherwise the player cannot use the
+power-up.
 
 Water, portals and speedways have their own states, from `OP_CHAR_SWIM_IDLE` to
 `OP_CHAR_FLIGHT_FLAME`. On the surface the game keeps the feet, not the body, at the
@@ -155,9 +162,14 @@ SPYRO_MP_CHARACTER=crash2 RUN_MODS=mods/crash2 RUN_ARGS="--skip-to-level glimmer
 
 ## Playing online
 
-The others see your character, its animation and its moves if they have the same
-mod with the same number of clips. The files of the mod are never sent. Whoever
-does not have it, or lacks the disc it needs, sees Spyro instead.
+In a room everyone uses the mods the host has on, and no others. A guest who lacks one
+downloads it from the host before entering. It goes to `mods-cache/`, beside the mods
+folder, and the guest's own mods come back when they leave. The guest is asked first,
+since a mod is a program.
+
+The download holds the whole folder of the mod except `data/`, so nothing read from a
+disc is sent. With `src/` it also carries your compiled object, because most
+players have no compiler. Whoever lacks the disc a character needs sees Spyro instead.
 
 A blow with a `hit_radius` of 200 or more also pushes other players, if the host
 allows it. Smaller ones are for what the character steps on.

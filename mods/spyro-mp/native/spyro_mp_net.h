@@ -14,6 +14,7 @@
  */
 #pragma once
 #include <stdint.h>
+#include "openpete_mod_api.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -119,6 +120,28 @@ int spyro_mp_net_guest_exit_requested(void);
 int spyro_mp_net_guest_card(void);
 int spyro_mp_net_card_ready(void);
 void spyro_mp_net_request_card(void);
+
+/* The host's mods, which everyone in the room uses (spyro_mp_mods.c).
+ * Host: wanted returns 1 once after a guest asks; offer replaces the list and
+ * tells the guests if it is another. */
+int spyro_mp_net_mods_wanted(void);
+void spyro_mp_net_mods_offer(const openpete_session_mod_t* rows, int n);
+/* Guest: ask for the list and read it (-1 = not here yet). changed: the host has
+ * another one since. get starts a pack, here tells when it is whole. */
+void spyro_mp_net_mods_ask(void);
+int spyro_mp_net_mods_list(openpete_session_mod_t* out, int cap);
+int spyro_mp_net_mods_changed(void);
+int spyro_mp_net_mod_get(int i);
+int spyro_mp_net_mod_here(int* chunks);
+const uint8_t* spyro_mp_net_mod_pack(void);
+/* spyro_mp_mods.c, on the game thread. */
+enum { MODS_OFF, MODS_LIST, MODS_ASK, MODS_GET, MODS_APPLY, MODS_READY, MODS_FAIL };
+void spyro_mp_mods_join(void);           /* a room is being joined */
+void spyro_mp_mods_tick(openpete_mod_t* self, int joined, int title);
+int spyro_mp_mods_stage(void);           /* MODS_* */
+void spyro_mp_mods_accept(void);         /* the answer to MODS_ASK */
+int spyro_mp_mods_progress(int* at, int* of);   /* returns a number that grows as they arrive */
+int spyro_mp_mods_lacking(char names[3][24]);   /* how many have to be downloaded */
 
 /* Our slot (0 = host), -1 when not in a session. */
 int spyro_mp_net_my_slot(void);

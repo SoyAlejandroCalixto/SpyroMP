@@ -72,8 +72,8 @@ between them.
 
 ## In a room
 
-- Hold **Select** to see who's connected and which level each player is in.
-- Press **T** to open chat, **Enter** to send, or **Escape** to cancel.
+- Hold **Select** or **Tab** to see who's connected and which level each player is in.
+- Press **R3** or **Enter** to open chat, **Enter** to send, or **Escape** to cancel.
   It also opens during dialogue, scenes, deaths, portals and loading.
 - Rebind **Room Chat** and **Players** in **Settings > Controls**.
 - Flame, charge, supercharge, unlocked headbash and underwater charge can

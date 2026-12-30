@@ -12,7 +12,7 @@
 #include <string.h>
 #include <sys/stat.h>
 
-#define VERSION   "crash 2"
+#define VERSION   "crash 3"
 #define MIDDLE    90.0      /* the height Spyro's position has in the model */
 #define GLOW      72        /* the glow is added to the picture in Crash 2; here a texel is drawn or not */
 #define CHUNK     65536u
@@ -808,7 +808,7 @@ static uint32_t keep(Shorts* s, Points p, size_t verts) {
 
 /* These do not join their end to their start. */
 static int once(int c) {
-    static const uint8_t k[] = { C_CJH1V, C_CJR1V, C_CJR2V, C_CJU1V, C_CJF1V, C_CJL1V, C_CrS1V, C_CrD1V, C_CfS1V, C_CfS2V, C_CfS6V, C_Ce20V, C_CCw1V };
+    static const uint8_t k[] = { C_CJH1V, C_CJR1V, C_CJR2V, C_CJU1V, C_CJF1V, C_CJL1V, C_CrS1V, C_CrD1V, C_CfS1V, C_CfS2V, C_CfS6V, C_Ce20V, C_CCw1V, C_CI40V };
     for (size_t i = 0; i < sizeof k; ++i) if (k[i] == c) return 1;
     return 0;
 }
@@ -819,8 +819,8 @@ enum { BODY_CLIPS = sizeof kNames / sizeof *kNames };
 
 static crash_data_t* extract(const Found* found, const char* data_dir) {
     Disc d2 = { 0 }, d3 = { 0 };
-    Level l[5] = { { 0 } };                   /* Crash 2's first level and one with the jetpack; Crash 3's sea, first level and one with the bazooka */
-    Model body = { 0 }, blur = { 0 }, suit[4] = { { 0 } }, old = { 0 }, gun = { 0 }, gun_legs = { 0 }, run_legs = { 0 };
+    Level l[6] = { { 0 } };                   /* Crash 2's first level and one with the jetpack; Crash 3's sea, first level and one with the bazooka; Crash 2's ice */
+    Model body = { 0 }, late = { 0 }, blur = { 0 }, suit[4] = { { 0 } }, old = { 0 }, gun = { 0 }, gun_legs = { 0 }, run_legs = { 0 }, sub = { 0 };
     int from[MAX_POINTS];
     Mesh mesh = { 0 };
     crash_data_t h = { .version = VERSION };
@@ -831,12 +831,13 @@ static crash_data_t* extract(const Found* found, const char* data_dir) {
     crash_data_t* out = NULL;
     int n = 0;
 
-    if (!open_disc(found->crash, &d2) || !load_level(&d2, "S000000A.NSF", &l[0]) || !load_level(&d2, "S0000012.NSF", &l[1])) goto end;
+    if (!open_disc(found->crash, &d2) || !load_level(&d2, "S000000A.NSF", &l[0]) || !load_level(&d2, "S0000012.NSF", &l[1]) ||
+        !load_level(&d2, "S000001B.NSF", &l[5])) goto end;
     if (found->warped[0] && open_disc(found->warped, &d3))
         h.warped = load_level(&d3, "S000000E.NSF", &l[2]) && load_level(&d3, "S0000002.NSF", &l[3]) &&
-                   open_model(&l[2], "CS1eG", 1, &suit[2]) && open_model(&l[2], "CS2eG", 1, &suit[3]) && open_model(&l[3], "Cr10G", 1, &old) &&
+                   open_model(&l[2], "CS1eG", 1, &suit[2]) && open_model(&l[2], "CS2eG", 1, &suit[3]) && open_model(&l[2], "CS3eG", 1, &sub) && open_model(&l[3], "Cr10G", 1, &old) &&
                    load_level(&d3, "S000000B.NSF", &l[4]) && open_model(&l[4], "Cgt0G", 1, &gun) && open_model(&l[4], "Cgb0G", 1, &gun_legs);
-    if (!open_model(&l[0], "Cr10G", 0, &body) || !open_model(&l[0], "WiBlG", 0, &blur) ||
+    if (!open_model(&l[0], "Cr10G", 0, &body) || !open_model(&l[0], "WiBlG", 0, &blur) || !open_model(&l[5], "Cr10G", 0, &late) || late.verts != body.verts ||
         !open_model(&l[1], "CR10G", 0, &suit[0]) || !open_model(&l[1], "WiBiG", 0, &suit[1])) goto end;
     const int verts = (int)body.verts;
     if (h.warped && old.verts != body.verts) h.warped = 0;
@@ -844,18 +845,20 @@ static crash_data_t* extract(const Found* found, const char* data_dir) {
     uint32_t base[4];
     int ok = add_model(&mesh, &body) && add_model(&mesh, &blur);
     for (int i = 0; i < n_models && ok; ++i) { base[i] = mesh.n_verts; ok = add_model(&mesh, &suit[i]); }
-    uint32_t gun_base = 0;
+    uint32_t gun_base = 0, sub_base = 0;
     Points stand = NULL;
     if (h.warped && ok) {
         if (!(stand = clip(&old, "Cr10V", 0, 0, &n))) goto end;
         cut_legs(&old, stand, &run_legs, from);
         gun_base = mesh.n_verts;
         ok = run_legs.n_faces > 0 && add_model(&mesh, &gun_legs) && add_model(&mesh, &gun) && add_model(&mesh, &run_legs);
+        sub_base = mesh.n_verts;
+        ok = ok && add_model(&mesh, &sub);
     }
     if (!ok) { free(stand); goto end; }
 
     for (int c = 0; c < BODY_CLIPS; ++c) {
-        if (!(p = clip(&body, kNames[c], 1, !once(c), &n))) goto end;
+        if (!(p = clip(c < C_CI10V ? &body : &late, kNames[c], 1, !once(c), &n))) goto end;
         h.clip[c].first = h.body_frames;
         h.clip[c].n = (uint32_t)n;
         h.body_frames += (uint32_t)n;
@@ -914,6 +917,16 @@ static crash_data_t* extract(const Found* found, const char* data_dir) {
         SUIT((uint32_t)kRows[i].clip, base[kRows[i].model], m->verts, had, at, kRows[i].up, (uint32_t)kRows[i].fps, (uint32_t)kRows[i].cut);
     }
     if (h.warped) {
+        /* Under water he shoots from the little submarine of Crash 3, which jumps back a bit. */
+        static const int kick[] = { -12, -36, -28, -19, -11, -5 };
+        enum { AIM = 18 };
+        if (!(p = clip(&sub, "CS5eV", 1, 0, &n))) goto end;
+        if (n < AIM) goto end;
+        for (int f = 0; f < (int)(sizeof kick / sizeof *kick); ++f)
+            for (uint32_t v = 0; v < sub.verts; ++v) p[(size_t)f * sub.verts + v][0] += kick[f];
+        SUIT(C_SUBMARINE, sub_base, sub.verts, AIM, keep(&suits, p, (size_t)AIM * sub.verts), 60, 15, 1);
+        free(p);
+        p = NULL;
         /* The bazooka. Crash 3 has the body and the legs apart, and he only shoots standing. For a
          * shot on the run or in the air, the same body goes on the legs of those clips. */
         enum { SHOT = 5, HOLD = 8, DRAW = 7, AWAY = DRAW - 2,   /* put away as he drew it, less the hop */
@@ -1028,8 +1041,9 @@ end:
     free(mesh.faces);
     for (int i = 0; i < MAX_ATLAS; ++i) { free(mesh.atlas[i].r); free(mesh.atlas[i].rgba); }
     for (int i = 0; i < 4; ++i) free(suit[i].faces);
-    for (int i = 0; i < 5; ++i) free_level(&l[i]);
-    free(gun.faces); free(gun_legs.faces); free(run_legs.faces);
+    for (int i = 0; i < 6; ++i) free_level(&l[i]);
+    free(late.faces);
+    free(gun.faces); free(gun_legs.faces); free(run_legs.faces); free(sub.faces);
     free(body.faces); free(blur.faces); free(old.faces);
     free(pos.p); free(blurs.p); free(swim.p); free(suits.p); free(trunk);
     if (d2.f) fclose(d2.f);

@@ -29,6 +29,7 @@ FLAGS=(-O2 -g -Wall -fno-strict-aliasing -D_WIN32_WINNT=0x0601)
 "$CC"  "${FLAGS[@]}" "${INC[@]}" -c "$HERE/native/spyro_mp_world.c" -o "$OBJ/spyro_mp_world.o"
 "$CC"  "${FLAGS[@]}" "${INC[@]}" -c "$HERE/native/spyro_mp_menu.c"  -o "$OBJ/spyro_mp_menu.o"
 "$CC"  "${FLAGS[@]}" "${INC[@]}" -c "$HERE/native/spyro_mp_save.c"     -o "$OBJ/spyro_mp_save.o"
+"$CC"  "${FLAGS[@]}" "${INC[@]}" -c "$HERE/native/spyro_mp_mods.c"     -o "$OBJ/spyro_mp_mods.o"
 "$CC"  "${FLAGS[@]}" "${INC[@]}" -c "$HERE/native/spyro_mp_text.c"     -o "$OBJ/spyro_mp_text.o"
 "$CC"  "${FLAGS[@]}" "${INC[@]}" -c "$HERE/native/spyro_mp_character.c" -o "$OBJ/spyro_mp_character.o"
 "$CC"  "${FLAGS[@]}" "${INC[@]}" -c "$HERE/native/spyro_mp_interactions.c" -o "$OBJ/spyro_mp_interactions.o"

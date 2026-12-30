@@ -2,7 +2,7 @@
  *
  * Any enabled mod that exports the character service is a candidate; the player chooses
  * one in the pause menu. The others send which one they wear and its pose, and are
- * drawn the same way here if this game has it too. Its mesh is written to guest memory in Spyro 2's own format for
+ * drawn the same way here: the mod itself comes from the host (spyro_mp_mods.c). Its mesh is written to guest memory in Spyro 2's own format for
  * animated objects and drawn with the game's object pass, so lighting, fog, depth
  * and smoothing between ticks are the game's. Spyro runs underneath, not drawn.
  *
@@ -59,6 +59,7 @@
 #define ADD_PARTICLE 0x800670FCu  /* the level's function for it, or 0 */
 #define SUPERFLAME   0x800698BBu  /* the permanent one */
 
+#define ON_ICE       0x10u        /* mode, with action 9 */
 #define FEET         0x164        /* the game keeps Spyro's position this far above the ground */
 #define MAX_CHARACTERS 32
 #define MAX_PARTS    16
@@ -556,10 +557,36 @@ static int flame_burning(void) {
 static float s_shot = -1;               /* seconds since the last shot of the superflame, -1 = its clip has ended */
 static int s_shots;                     /* one more with each shot */
 
+/* How far the stick or the d-pad is from its rest, 0 to 127. x is right and y up. */
+static int stick_now(int* x_, int* y_) {
+    const uint32_t sample = rd(PAD_SAMPLE);
+    int x = 0, y = 0;
+    *x_ = *y_ = 0;
+    if (sample < 0x80000000u || sample >= 0x80200000u) return 0;
+    if (psx_mod_read_byte(PAD_ANALOG)) {
+        x = psx_mod_read_byte(sample + 0xE) - 0x7F;
+        y = 0x7F - psx_mod_read_byte(sample + 0xF);
+    } else {
+        const uint32_t held = rd(sample);
+        x = (held & 0x2000 ? 127 : 0) - (held & 0x8000 ? 127 : 0);
+        y = (held & 0x1000 ? 127 : 0) - (held & 0x4000 ? 127 : 0);
+    }
+    const double far = sqrt((double)(x * x + y * y));
+    *x_ = x;
+    *y_ = y;
+    return far < 12 ? 0 : far > 127 ? 127 : (int)far;
+}
+
+static int stick_moved(void) { int x, y; return stick_now(&x, &y) > 0; }
+
 static op_char_state_t base_state(void) {
     const uint32_t action = player(0x50), sub = player(0x54), mode = player(0x58);
     const int32_t speed = (int32_t)player(0xB8);
-    if (rd(GAME_STATE) == STATE_PORTAL) return OP_CHAR_FLY;
+    const uint32_t state = rd(GAME_STATE);
+    if (state == STATE_PORTAL || state == 8 ||
+        ((state == 5 || state == 6 || state == STATE_RESPAWN) &&
+         mode == 5 && (action == 16 || action == 24)))
+        return OP_CHAR_FLY;
     const uint32_t level = rd(LEVEL);                    /* the speedways are 25, 35, 45 and 55; there he can also bump and fall */
     if (mode == 6 || spyro_mp_flight_active() || (level >= 25 && level < 65 && level % 10 == 5))
         return flame_burning() ? OP_CHAR_FLIGHT_FLAME : OP_CHAR_FLIGHT;
@@ -572,6 +599,7 @@ static op_char_state_t base_state(void) {
     }
     if (mode == 9 || action == 0x3D) return OP_CHAR_SUPERCHARGE;
     if (mode == 0x0D) return OP_CHAR_CLIMB;
+    if (mode == ON_ICE) return stick_moved() ? OP_CHAR_ICE : OP_CHAR_ICE_IDLE;
     switch (action) {
     case 0: case 14: case 7: return flame_burning() ? OP_CHAR_FLAME : OP_CHAR_IDLE;
     case 1: case 2: case 22: return speed < 0xF00 ? OP_CHAR_WALK : OP_CHAR_RUN;
@@ -602,9 +630,11 @@ static op_char_state_t state_now(void) {
     const op_char_state_t s = base_state();
     if (s_shot < 0) return s;
     switch (s) {
-    case OP_CHAR_IDLE: case OP_CHAR_SKID: case OP_CHAR_FLAME: return OP_CHAR_SHOOT;
+    case OP_CHAR_IDLE: case OP_CHAR_SKID: case OP_CHAR_FLAME: case OP_CHAR_ICE: case OP_CHAR_ICE_IDLE: return OP_CHAR_SHOOT;
     case OP_CHAR_WALK: case OP_CHAR_RUN:                      return OP_CHAR_SHOOT_RUN;
     case OP_CHAR_JUMP: case OP_CHAR_FALL: case OP_CHAR_GLIDE: case OP_CHAR_HOVER: return OP_CHAR_SHOOT_AIR;
+    case OP_CHAR_SWIM_IDLE: case OP_CHAR_SWIM: case OP_CHAR_SWIM_CHARGE: case OP_CHAR_SWIM_FLAME:
+    case OP_CHAR_DIVE_IDLE: case OP_CHAR_DIVE: case OP_CHAR_DIVE_FLAME: return OP_CHAR_SHOOT_SWIM;
     default: return s;
     }
 }
@@ -619,6 +649,7 @@ static int clip_for(op_char_state_t s) {
         [OP_CHAR_DIVE_IDLE] = OP_CHAR_SWIM_IDLE, [OP_CHAR_DIVE] = OP_CHAR_SWIM, [OP_CHAR_FLY] = OP_CHAR_GLIDE,
         [OP_CHAR_FLIGHT] = OP_CHAR_GLIDE, [OP_CHAR_FLIGHT_FLAME] = OP_CHAR_FLIGHT,
         [OP_CHAR_SHOOT] = OP_CHAR_FLAME, [OP_CHAR_SHOOT_RUN] = OP_CHAR_RUN, [OP_CHAR_SHOOT_AIR] = OP_CHAR_JUMP,
+        [OP_CHAR_SHOOT_SWIM] = OP_CHAR_DIVE_IDLE, [OP_CHAR_ICE] = OP_CHAR_WALK,
     };   /* the rest: idle, 0 */
     while (s_me->c.clip_of[s] < 0) s = (op_char_state_t)instead[s];
     return s_me->c.clip_of[s];
@@ -638,7 +669,7 @@ static void shots(void) {
     before = mouth;
     if (s_shot < 0) return;
     const op_char_state_t s = state_now();
-    if (s < OP_CHAR_SHOOT || s > OP_CHAR_SHOOT_AIR || s_me->c.clip_of[s] < 0) { s_shot = -1; return; }
+    if (s < OP_CHAR_SHOOT || s > OP_CHAR_SHOOT_SWIM || s_me->c.clip_of[s] < 0) { s_shot = -1; return; }
     const op_char_clip_t* c = &s_me->c.clips[s_me->c.clip_of[s]];
     if (s_shot * c->fps >= (float)c->n_frames) s_shot = -1;
 }
@@ -647,8 +678,11 @@ static void animate(void) {
     static int shown;                   /* a new shot starts its clip again */
     shots();
     const op_char_state_t state = state_now();
+    /* Portal flight can skip the movement pass entirely, leaving the last
+     * takeoff or fall clip requested all the way through the loading scene. */
+    if (state == OP_CHAR_FLY) moves_stop();
     const int clip = s_clip_asked >= 0 ? s_clip_asked : clip_for(state);
-    const int shooting = s_shot >= 0 && s_clip_asked < 0 && state >= OP_CHAR_SHOOT;
+    const int shooting = s_shot >= 0 && s_clip_asked < 0 && state >= OP_CHAR_SHOOT && state <= OP_CHAR_SHOOT_SWIM;
     if (shooting && shown != s_shots) { shown = s_shots; if (clip == s_clip) s_time = -tick_seconds() * s_me->c.clips[clip].fps; }
     if (clip != s_clip) {
         /* What is on screen now stays as the start of the blend. */
@@ -687,6 +721,7 @@ static int may_move(void) {
     if (!s_key || !s_me->c.moves || rd(GAME_STATE) || !rd(LEVEL) || rd(DEMO) || rd(HIDDEN) ||
         (player(0x20C) & 0x8000) || spyro_mp_flight_active() || !spyro_mp_movesets_allowed()) return 0;
     const uint32_t action = player(0x50), mode = player(0x58);
+    if (mode == ON_ICE) return action == 9;
     if (mode > 5 && mode != 0x0F) return 0;
     return action <= 7 || action == 0x13 ||     /* 0x13: bored of standing. Conversations stop at GAME_STATE */
            (action >= 12 && action <= 14) || action == 16 || action == 17 ||
@@ -702,26 +737,14 @@ int spyro_mp_character_hit(void) { return s_hit; }
 /* What the game does in 0x8002B36C while Spyro walks. In other actions it leaves
  * something else in +0xAC and +0xB4. */
 static void stick_read(op_char_move_t* m) {
-    const uint32_t sample = rd(PAD_SAMPLE);
+    int x, y;
     m->camera_heading = rd16(CAMERA_YAW) & 0xFFF;
-    m->stick_heading = m->heading;
-    if (sample < 0x80000000u || sample >= 0x80200000u) return;
-    int x = 0, y = 0;                   /* right and up */
-    if (psx_mod_read_byte(PAD_ANALOG)) {
-        x = psx_mod_read_byte(sample + 0xE) - 0x7F;
-        y = 0x7F - psx_mod_read_byte(sample + 0xF);
-    } else {
-        const uint32_t held = rd(sample);
-        x = (held & 0x2000 ? 127 : 0) - (held & 0x8000 ? 127 : 0);
-        y = (held & 0x1000 ? 127 : 0) - (held & 0x4000 ? 127 : 0);
-    }
-    const double far = sqrt((double)(x * x + y * y));
-    m->stick = far < 12 ? 0 : far > 127 ? 127 : (int32_t)far;
+    m->stick = stick_now(&x, &y);
     m->stick_heading = m->stick ? (int32_t)(atan2(-x, y) * (4096 / 6.283185307179586) + (double)rd16(CAMERA_YAW)) & 0xFFF : m->heading;
 }
 
 static int standing(void) {
-    return player(0x58) <= 1 || player(0x58) == 4 ? player(0x50) != 21 : 0;
+    return player(0x58) <= 1 || player(0x58) == 4 || player(0x58) == ON_ICE ? player(0x50) != 21 : 0;
 }
 
 static void move_read(op_char_move_t* m) {
@@ -738,6 +761,8 @@ static void move_read(op_char_move_t* m) {
     m->can_climb = rd16(CLIMB_TAUGHT) != 0;
     m->can_headbash = rd16(BASH_TAUGHT) != 0;
     m->flame_taken = rd(MOUTH_STATE) > 1 || player(0x1D8) != 0 || psx_mod_read_byte(SUPERFLAME) != 0;
+    m->can_fly = player(0x1C4) != 0;
+    m->can_supercharge = player(0x1CC) != 0;
     m->hit_landed = s_landed;
     for (uint32_t k = 0; k < 3; ++k) {
         m->position[k] = (int32_t)player(4 * k);
@@ -902,7 +927,7 @@ void spyro_mp_character_publish(uint32_t* look, uint8_t pose[6]) {
                         (s_me->c.flags & OP_CHAR_HIDE_SPARX ? MP_POSE_NO_SPARX : 0));
 }
 
-/* Which character another player wears, for spyro_mp_character_other. -1: Spyro, or one this game does not have. */
+/* Which character another player wears, for spyro_mp_character_other. -1: Spyro, or one whose mod has not read this player's discs, or never will without them. */
 int spyro_mp_character_find(uint32_t look) {
     if (!look) return -1;
     for (int i = 0; i < MAX_BUILT; ++i)

@@ -970,10 +970,31 @@ static void emit_accent(emit_ctx_t* cx, char mark, int slot, float left, float c
     emit_glyph(cx, ms, x, center_y, scale * k, over / k - 0.5f * (float)(lo + hi), wob_tick, gi, base);
 }
 
+#define SLASH_LEAN 0.45f   /* how far the top of a slash leans, over its height */
+
+/** @brief Returns a slash's width in overlay units, or -1 when the letter it is made of is not cached. */
+static float slash_w(float scale) {
+    const float w = glyph_natural_w(glyph_slot('I'));
+    return w < 0.0f ? -1.0f : (w + SLASH_LEAN * FONT.model_h) * scale;
+}
+
+/** @brief Draws a slash, which no font has: the letter I, leaning.
+ *
+ * @param cx The emission context.
+ * @param left The slash's left edge.
+ * @param center_y,scale,wob_tick,gi,base As emit_glyph takes them. */
+static void emit_slash(emit_ctx_t* cx, float left, float center_y, float scale, int wob_tick, int gi, unsigned base) {
+    const glyph_cache_t* g = &s_set.glyph[glyph_slot('I')];
+    const glyph_place_t at = { left + 0.5f * SLASH_LEAN * FONT.model_h * scale, center_y, scale, 0.0f };
+    const int vcount = glyph_pose(g, &cx->lt, wob_tick, gi, &at, base, cx->gx, cx->gy, cx->gz, cx->frgba);
+    for (int i = 0; i < vcount; i++) cx->gx[i] -= SLASH_LEAN * (cx->gy[i] - center_y);
+    push_glyph(cx, g, vcount);
+}
+
 /** @brief Emits one string's glyphs into the context's buffer.
  *
  * A space, an uncached character and a character with no slot advance by
- * TXT_SPACE; a colon is two scaled periods; a digit is centred in the
+ * TXT_SPACE; a colon is two scaled periods, and a slash a leaning I; a digit is centred in the
  * tabular advance.
  * @param cx The emission context.
  * @param str The string.
@@ -1007,6 +1028,11 @@ static int emit_string(emit_ctx_t* cx, const char* str,
             emit_glyph(cx, period, cursor, center_y, scale * FONT.colon_scale,
                        FONT.colon_recenter - FONT.colon_spread, wob_phase, gi, base_rgb);
             cursor += w + TXT_GAP; gi++;
+            continue;
+        }
+        if (c == '/' && slash_w(scale) > 0.0f) {
+            emit_slash(cx, cursor, center_y, scale, wob_phase, gi, base_rgb);
+            cursor += slash_w(scale) + TXT_GAP; gi++;
             continue;
         }
         int slot = glyph_slot(c);
@@ -1443,6 +1469,7 @@ static float glyph_advance(char c, float scale) {
         return (float)(s_set.glyph[slot].vxmax - s_set.glyph[slot].vxmin)
                * scale * FONT.colon_scale + TXT_GAP;
     }
+    if (c == '/' && slash_w(scale) > 0.0f) return slash_w(scale) + TXT_GAP;
     float adv, inset;
     glyph_metrics(glyph_slot(c), scale, &adv, &inset);
     if (adv < 0.0f) return TXT_SPACE;

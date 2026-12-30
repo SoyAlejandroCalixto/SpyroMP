@@ -9,17 +9,18 @@
 #define CRASH_CLIPS(X) \
     X(CC20V) X(CCw1V) X(CCw2V) X(CJF1V) X(CJH1V) X(CJL1V) X(CJR1V) X(CJR2V) X(CJU1V) X(CWD0V) \
     X(Ce10V) X(Ce20V) X(Ce30V) X(CfS1V) X(CfS2V) X(CfS3V) X(CfS4V) X(CfS5V) X(CfS6V) X(Cr10V) \
-    X(Cr20V) X(CrD1V) X(CrD2V) X(CrR0V) X(CrS1V) X(CrW0V) X(CrW2V) X(CrW3V) X(Cw10V) X(Cwa0V)
+    X(Cr20V) X(CrD1V) X(CrD2V) X(CrR0V) X(CrS1V) X(CrW0V) X(CrW2V) X(CrW3V) X(Cw10V) X(Cwa0V) \
+    X(CI10V) X(CI40V) X(Ct10V)      /* sliding and skating on ice, and running on a boost pad: from a later level */
 #define CRASH_ENUM(name) C_##name,
 
 enum {
     CRASH_CLIPS(CRASH_ENUM)
     C_SPIN, N_CLIPS, C_SPIN_TILT = N_CLIPS, C_TORPEDO,
     C_JET, C_JET_SPIN, C_DIVER, C_DIVER_SWIM, C_DIVER_FAST, C_DIVER_SPIN, C_FLOAT, C_FLOAT_SWIM, C_FLOAT_SPIN,
-    C_BAZOOKA, C_BAZOOKA_RUN, C_BAZOOKA_AIR, CLIPS
+    C_BAZOOKA, C_BAZOOKA_RUN, C_BAZOOKA_AIR, C_SUBMARINE, CLIPS
 };
 
-enum { MAX_SUITS = 12, MAX_ATLAS = 9 };
+enum { MAX_SUITS = 13, MAX_ATLAS = 12 };
 
 /* One block, kept as it is in a file. Positions are 32 to a unit: forward, left, up. */
 typedef struct {

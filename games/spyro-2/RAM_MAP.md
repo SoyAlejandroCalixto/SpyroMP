@@ -76,6 +76,7 @@ Used by `mods/spyro-mp/native/spyro_mp_character.c`. "Seen" means that a trace o
 | 1, 2, 22 | 1 | Walking and running, by the speed at +0xB8 (up to about 0x11B8 on flat ground). Seen. |
 | 3, 4 | 1 | Skid and turn. 3 seen. |
 | 5 | 2 | Jump. +0x54: 0 rising, 2 button released, 1 or 4 falling. 0, 1 and 2 seen. Mode 0x0D is a jump while climbing. |
+| 0x2F | 0x0D | Ladder grab. US executable at 0x80036724 checks jump substate 1 before calling 0x8002D328(4) (learned ability at 0x80064686, contact at +0x106, type 8 probes). Success at 0x80037434 calls 0x800351D8(0x2F). Glimmer pad trace confirmed 0x2F then 0x32 when the same probe succeeds in jump substate 2. |
 | 6 | 3 | Fall. Seen. |
 | 12 | 4 | Charge. Seen. |
 | 13 | 1 | Bounce off a wall. Seen. |
@@ -112,7 +113,14 @@ Used by `mods/spyro-mp/native/spyro_mp_character.c`. "Seen" means that a trace o
   released, sticks), with the count at 0x80067018. Actions start from `pressed`; the height of a jump reads `held`.
   Editing totals and samples right after 0x8001271C hides a button in the same tick. Seen.
 - Jump with cross held for 20 ticks: 1305 units. With a short press: 661 to 719. The charge moves about 3900 units a
-  second, running about 2560. Seen.
+  second. Running moves 4253, measured by position in Glimmer; the 2560 written here before was wrong. A jump
+  with cross held lasts 1.07 s. Seen.
+- Crash 2 (USA), from `WillC` in S000000A.NSF and SCUS_941.54, in its units / 256 per second: gravity 16000, normal
+  jump 4188 at take-off, high jump 5681. Cross held takes 4848 off the gravity going up, 2424 coming down and
+  2868 in the high jump. Slide: 9 ticks of 1/30 s at 12/7 of the running speed. It always ends in the crouch (state
+  16, velocity 0) and getting up (state 17) goes back from frame 5, one a tick, to walking (state 4) at frame 2: 4 ticks
+  still. States 1 and 4 start a slide on a new press of square with a direction; the spin (22) and 17 do not. Spin: 12 ticks. Speeds are
+  rows of 5 words at 0x8005B7B0, gravity at 0x8001E2B4 of its executable. Read, not run.
 
 ### Format of an animated model (drawn by 0x80044504)
 
@@ -131,6 +139,12 @@ Read from the assembly and confirmed by drawing a new mesh with it on 2026-12-28
   water. 0x8002FC20 updates it and 0x8002F08C the flame after it. Both add smoke and sparks as loose particles through
   the level's function at `[0x800670FC]`, so hiding the flame leaves them. With that word at 0 they add none (**Seen**,
   Ocean Speedway). The sound of the flame starts with the mouth already at 1.
+- Ice is mode 0x10 with action 9, moving or still (**Seen** on the rink of Colossus). It allows the flame, and square
+  does nothing. The puck is caught on contact and shot with circle from mouth state 3, like any carried object.
+- While g_Spyro +0x1C4 (superflight) is not 0, cross in the air starts action 0x21, and any glide (0x10) becomes it
+  too. While +0x1CC (supercharge) is not 0, square starts action 0x3D in mode 9, even standing. **Seen** with both
+  words written by hand: Glimmer for the flight, Idol Springs and Hurricos for the charge. In Glimmer, which lacks that
+  power, writing +0x1CC froze the game at the first charge.
 - Left alone, Spyro fidgets in action 0x13 or 0x26 every few seconds. In a conversation
   `[0x800681C8]` is 1, whatever the action (**Seen** in Glimmer).
 - Writing back the 0x1F4 bytes of `g_Camera` after every update holds the camera still. Turning Spyro (+0x6C) without that
@@ -2482,6 +2496,9 @@ Decomp assembly plus paired sandbox runs (NTSC-U). "Pair" means the state was co
   the flight.
 - Game state 7, portal flight, by substep 0x800698F0: 0 leaves, 1 to 3 load, 4 arrives. Native entry is 0x80019928
   with a0 = portal index.
+  Summer Forest to Glimmer, SPYRO_MP_CHAR_LOG with injected pad: state 7 can start with the previous jump or run
+  action. Action 0x10 in mode 5 persists at (8192,8192,8192) for four ticks of state 3 before the spawn position
+  takes over. The movement pass can skip this transition, so clear the last requested clip when flight starts.
 - 0x80067E18 counts idle title ticks. At 900 the demo starts (seen with a build that does not reset it).
 - DrawSpyro skips a Spyro more than 0x4000 away on any axis.
 

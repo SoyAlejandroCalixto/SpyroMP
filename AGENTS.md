@@ -421,7 +421,12 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   compare the sign of the mesh volume with a model that already looks right. View it from behind, where the inside shows.
 - A clip from another game that stops halfway may be a transition, not half a cycle. Compare its first and last pose with the other clips
   before mirroring it: Crash's fast kick was his way of stopping.
+- A moveset that hides a button takes away whatever a power-up does with it. List what each button starts under every power-up,
+  on ice, in water and with something in the mouth, and let it through there.
 - An active mod must never change a player who did not ask for it. Offer it in a menu, with the original as the default.
+- After every mod change, compile and copy the updated mod into the owner's local
+  `.build/SpyroMP 2/mods/` and verify the installed copy. Preserve local settings
+  and data. Ship only Crash as the example mod in public builds.
 - The owner's staged game finds no compiler. `scripts/dev/stage-mods.sh` installs the bundled mods with
   their compiled `.build/`, and both build scripts run it. Check a copy of the installed folder with `OPENPETE_MOD_CC` unset. The test script compiles, so it hides this.
 - Never put data from a disc in the repository or in a mod's object. Read it from the player's image into the mod's `data/`, and say on
@@ -434,6 +439,8 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - Test runs copy the owner's multiplayer settings. Never let one open or look for the owner's room: `run.sh` empties it.
 - Hiding an effect does not hide the particles and sounds it starts. Look for every routine that spawns them, and compare
   with captures of the original at the same moments.
+- In a room only the host's mods count. When a mod is loaded for a room, open a copy of its object: the original stays resident
+  with the state of its first life. Test the way back too, with a guest who has another version of the same mod on.
 - A blow of a moveset and what it does on landing can share the same hit. Only a real blow may push other players.
 - Every text of ours needs its Spanish: `core/ui/openpete_language.c` for the engine and `spyro_mp_text.c` for the mod, each
   keyed by the exact English string. Look at the page in both languages, since a longer word shrinks its row or runs into

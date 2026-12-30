@@ -928,6 +928,10 @@ int  openpete_mods_set_mod_enabled(const char* id, int on);
  * @return 0, 1 when it is on or off only until the game closes, -1 when no
  *         loaded mod has the id. */
 int  openpete_mods_choose(const char* id, int on);
+/** @brief Tell whether the mods in use are those of a host, in whose room the player is.
+ *
+ * openpete_mods_choose then returns -1. */
+int  openpete_mods_session_active(void);
 /** @brief Apply the queued mod state changes at a canonical tick boundary.
  *
  * core/mods/mod_draw.c calls it at the canonical present commit, when any

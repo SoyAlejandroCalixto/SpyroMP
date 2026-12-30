@@ -603,7 +603,7 @@ static int s_title_frame_uploaded;
 #define RAW_CROSS    0x4000u
 
 enum { TITLE_NEW, TITLE_LOAD, TITLE_ROOM, TITLE_SETTINGS, TITLE_ENTRIES };
-enum { TITLE_STARTUP, TITLE_HOME, TITLE_FILES, TITLE_WAIT, TITLE_ERROR, TITLE_TIMEOUT, TITLE_LAUNCH };
+enum { TITLE_STARTUP, TITLE_HOME, TITLE_FILES, TITLE_WAIT, TITLE_ERROR, TITLE_TIMEOUT, TITLE_LAUNCH, TITLE_MODS };
 static volatile int s_title_view;
 static volatile int s_title_cursor;
 static volatile int s_title_join;
@@ -667,6 +667,7 @@ static void title_request_join(void) {
     s_joined = 1;
     spyro_mp_net_restart();
     spyro_mp_net_request_card();
+    spyro_mp_mods_join();
     s_join_deadline = spyro_mp_net_now() + 30.0;   /* finding the room and its host included */
     s_title_view = TITLE_WAIT;
 }
@@ -797,7 +798,29 @@ static void on_read_pad(CPUState* cpu) {
             if (back || spyro_mp_net_now() >= s_join_deadline) {
                 leave_server();
                 s_title_view = back ? TITLE_HOME : TITLE_TIMEOUT;
-            } else if (spyro_mp_net_card_ready()) title_join(cpu);
+            } else if (spyro_mp_mods_stage() == MODS_ASK) {
+                s_title_view = TITLE_MODS;
+            } else if (spyro_mp_mods_stage() == MODS_FAIL) {
+                leave_server();
+                s_title_view = TITLE_TIMEOUT;
+            } else if (spyro_mp_net_card_ready() && spyro_mp_mods_stage() == MODS_READY) {
+                title_join(cpu);
+            } else {
+                static int seen;
+                int at, of;
+                const int grown = spyro_mp_mods_progress(&at, &of);
+                if (grown != seen) s_join_deadline = spyro_mp_net_now() + 30.0;   /* a big one takes as long as it takes */
+                seen = grown;
+            }
+        } else if (s_title_view == TITLE_MODS) {
+            if (back || spyro_mp_mods_stage() != MODS_ASK) {
+                leave_server();
+                s_title_view = back ? TITLE_HOME : TITLE_TIMEOUT;
+            } else if (confirm) {
+                spyro_mp_mods_accept();
+                s_join_deadline = spyro_mp_net_now() + 30.0;
+                s_title_view = TITLE_WAIT;
+            }
         } else if (s_title_view == TITLE_ERROR || s_title_view == TITLE_TIMEOUT) {
             if (back) s_title_view = TITLE_HOME;
             else if (confirm && join) title_request_join();
@@ -866,12 +889,13 @@ static const float kTitlePanelTextOffset = .040f;
  * heights. The ImGui layer uses the same positions as the gold captions. */
 int spyro_mp_title_prompt(float* y, float* cap, float icons[2]) {
     const int view = s_title_view;
-    const int retry = view == TITLE_ERROR || view == TITLE_TIMEOUT;
+    const int retry = view == TITLE_ERROR || view == TITLE_TIMEOUT || view == TITLE_MODS;
     if (!retry && view != TITLE_WAIT && view != TITLE_FILES) return 0;
     *y = (view == TITLE_FILES ? .283f : .226f) + kTitlePanelTextOffset;
     *cap = .027f;
     icons[0] = retry ? -.210f : -.088f;
     icons[1] = .032f;
+    if (view == TITLE_MODS) { icons[0] = -.225f; icons[1] = .042f; }   /* a longer word */
     return retry ? 2 : 1;
 }
 
@@ -880,7 +904,7 @@ static void draw_title_prompt(const openpete_present_ctx_t* ctx) {
     const int count = spyro_mp_title_prompt(&y, &cap, icons);
     for (int i = 0; i < count; ++i)
         g_mp_api->draw_text(ctx->aspect * .5f + icons[i] + cap * .72f, y, cap,
-                            0xA09020u, spyro_mp_tr(count == 2 && i == 0 ? "TO RETRY" : "TO RETURN"));
+                            0xA09020u, spyro_mp_tr(count == 2 && i == 0 ? (s_title_view == TITLE_MODS ? "DOWNLOAD" : "TO RETRY") : "TO RETURN"));
 }
 
 static void draw_title_entries(const openpete_present_ctx_t* ctx) {
@@ -891,9 +915,29 @@ static void draw_title_entries(const openpete_present_ctx_t* ctx) {
     }
     if (view == TITLE_WAIT || view == TITLE_ERROR || view == TITLE_TIMEOUT) {
         const char* message = "UNABLE TO LOAD SAVE DATA";
+        char getting[48];
         if (view == TITLE_WAIT) message = "WAITING FOR HOST...";
+        if (view == TITLE_WAIT && spyro_mp_mods_stage() == MODS_GET) {
+            int at, of;
+            spyro_mp_mods_progress(&at, &of);
+            snprintf(getting, sizeof getting, spyro_mp_tr("DOWNLOADING MODS %d/%d"), at, of);
+            message = getting;
+        }
+        if (view == TITLE_WAIT && spyro_mp_mods_stage() == MODS_APPLY) message = "LOADING...";
         if (view == TITLE_TIMEOUT) message = "UNABLE TO JOIN SERVER";
         title_text(ctx, .124f + kTitlePanelTextOffset, .039f, 1, message);
+        draw_title_prompt(ctx);
+        return;
+    }
+    if (view == TITLE_MODS) {
+        char names[3][24], line[88];
+        const int n = spyro_mp_mods_lacking(names);
+        title_text(ctx, .052f + kTitlePanelTextOffset, .034f, 1, "THIS ROOM USES MODS");
+        for (int i = 0; i < n && i < 3; ++i) {
+            if (i == 2 && n > 3) snprintf(line, sizeof line, spyro_mp_tr("AND %d MORE"), n - 2);
+            else snprintf(line, sizeof line, "%s", names[i]);
+            title_text(ctx, .102f + kTitlePanelTextOffset + .038f * i, .026f, 0, line);
+        }
         draw_title_prompt(ctx);
         return;
     }
@@ -1315,6 +1359,11 @@ static void on_update(CPUState* cpu) {
         }
     }
     poll_settings();
+    spyro_mp_mods_tick(g_self, s_joined, on_title());
+    if (s_joined && !on_title() && spyro_mp_mods_stage() == MODS_FAIL) {
+        g_mp_api->notify(g_self, "mods", 8000u, "%s", spyro_mp_tr("The host changed the mods of the room. Join again to use them"));
+        spyro_mp_net_leave_game();
+    }
     lang_tick();
     {   /* Room Setup's status line, twice a second */
         static unsigned n;
@@ -1437,8 +1486,9 @@ static void poll_guest(int changed, int gameplay) {
         if (gameplay && getenv("SPYRO_MP_MODE")) {   /* tests that start in a level */
             s_joined = 1;
             spyro_mp_net_restart();
+            spyro_mp_mods_join();
         }
-    } else if (title && s_title_view != TITLE_WAIT && s_title_view != TITLE_LAUNCH) {
+    } else if (title && s_title_view != TITLE_WAIT && s_title_view != TITLE_MODS && s_title_view != TITLE_LAUNCH) {
         leave_server();
     } else if (changed && title) {
         leave_server();

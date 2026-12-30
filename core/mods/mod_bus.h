@@ -67,6 +67,9 @@ int mod_owner_posture(const openpete_mod_t* m);
 const char* openpete_mods_keys_add(const char* id, uint32_t key);
 /** @brief Seal the key table: from here it is immutable and readable from any thread. */
 void openpete_mods_keys_seal(void);
+
+/** @brief Add the key of a mod loaded after the seal: a guest's copy of a mod of the host. Sim thread. */
+void openpete_mods_keys_add_late(const char* id, uint32_t key);
 /** @brief Return the interned id of a key, or NULL for an unknown key or before the seal.
  *
  * @param key the key.

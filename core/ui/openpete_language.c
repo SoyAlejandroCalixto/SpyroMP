@@ -99,6 +99,8 @@ static const struct { const char* en; const char* es; } TABLE[] = {
       "Personajes y otros añadidos que has instalado." },
     { "Let characters from mods use their own moves. Off, they only change how you look. The host decides for the whole room.",
       "Los personajes de los mods usan sus propios movimientos. En No, solo cambian tu aspecto. El anfitrión decide por toda la sala." },
+    { "The host chooses the mods of the room. Yours come back when you leave.",
+      "El anfitrión elige los mods de la sala. Los tuyos vuelven al salir." },
     { "What the host allows in the room.", "Lo que el anfitrión permite en la sala." },
     { "You have no mods. Put each one in its own folder inside the game's mods folder and restart.",
       "No tienes mods. Pon cada uno en su propia carpeta, dentro de la carpeta mods del juego, y reinicia." },

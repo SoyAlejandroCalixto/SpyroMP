@@ -2,7 +2,7 @@
 
 How to make an enemy that shoots at the player shoot at one player only, with the
 same projectile on every client. Written after doing it for the warlocks and horned
-beasts of Cloud Temples (`native/spyro_mp_cloud.h`, section "fireballs").
+beasts of Cloud Temples (`native/levels/cloud.c`, section "fireballs").
 
 ## Task this guide is for
 
@@ -38,15 +38,15 @@ projectile per player, and an enemy that faces a different player on each screen
 | Facing and attack | `cloud_fire_saw`, `cloud_fire_follow` | Everyone but the target holds the streamed yaw (+0x46) every tick and keeps the attack cooldown from running out. Unchanged snapshots are only resent every 30 frames, and the native update turns the enemy to the local Spyro in between. |
 | Death | `cloud_held`, `cloud_beast_tick` | Stops snapshots while a hit is pending or the death animation runs, and whoever killed it announces the death. |
 
-The message starts with the tag `'F'` and the level. It is dispatched in
-`spyro_mp_world.c`, next to the cannonballs. Clear all state on a reload or exit.
+The message starts with the tag `'F'` and the level. The level's own `receive` hook
+(`native/world/level.h`) takes it. Clear all state on a reload or exit.
 
 `relink_bucket` already runs for every level after each applied snapshot. It keeps
 a copied enemy hittable, so there is nothing to add per level.
 
 ## The shared module
 
-`native/spyro_mp_shots.h` does the same for every level before Cloud Temples from one table.
+`native/actors/shots.c` does the same for every level before Cloud Temples from one table.
 What differs from the code above:
 
 - Only throws at Spyro are held back. The return address of the spawn call tells them from
@@ -80,7 +80,7 @@ already did it. Twice makes an endless list and the game freezes. Use `relink_bu
    Never copy those pointers.
 5. Check that the native caller accepts a spawn that returns 0. If it does not, stop
    the attack earlier, in the state that starts it.
-6. Add a row to `shot_kind` in `native/spyro_mp_shots.h` (and the level's spawn function to
+6. Add a row to `shot_kind` in `native/actors/shots.c` (and the level's spawn function to
    `shot_level`). Cloud Temples still has its own code.
 7. Record the addresses in `games/spyro-2/RAM_MAP.md`.
 

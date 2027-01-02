@@ -3,7 +3,7 @@
  * The entry point of the mod. Every game tick (an override of the main
  * loop's update, 0x8001B140) our Spyro's state is published to the network
  * layer (spyro_mp_net.cpp), the other players in our level are collected and
- * the world sync runs (spyro_mp_world.c).
+ * the world sync runs (world/world.c).
  *
  * Drawing: the game draws Spyro with DrawSpyro() (0x80041DBC), a function
  * without arguments that reads Spyro's state block. An override of it, on
@@ -34,6 +34,7 @@
  */
 #include "mod_plugins.h"
 #include "spyro_mp_net.h"
+#include "spyro_mp_world.h"
 #include "spyro_mp_character.h"
 #include "spyro_mp_save.h"
 #include "spyro_mp_text.h"
@@ -82,25 +83,6 @@ static openpete_mod_t* g_self;
 
 #include "spyro_mp_language.h"
 
-void spyro_mp_world_tick(CPUState* cpu);   /* spyro_mp_world.c */
-void spyro_mp_world_update_game(CPUState* cpu);
-void spyro_mp_breeze_hud(CPUState* cpu);
-void spyro_mp_zephyr_hud(CPUState* cpu);
-int spyro_mp_world_quiet_camera(uint32_t s4, uint32_t s5);
-void spyro_mp_world_reset(void);
-int spyro_mp_world_shares_items(uint32_t level);
-uint32_t spyro_mp_world_shores_ride(void);
-int spyro_mp_world_shores_seat(int32_t seat[3], uint8_t* yaw);
-int spyro_mp_world_shores_shows(int slot, int moby);
-uint32_t spyro_mp_world_shores_mate(uint32_t at, const uint8_t* boat, int slot, int moby);
-void spyro_mp_speedway_pad(void);
-int spyro_mp_world_init(openpete_mod_t* self);
-int spyro_mp_world_add_gem(uint32_t gem);
-uint32_t spyro_mp_world_anim_flags(uint32_t id);
-int spyro_mp_world_gate_started(uint32_t id);
-int spyro_mp_world_door_kept(uint32_t id, uint32_t and_mask);
-void spyro_mp_world_anim_changed(uint32_t id, uint32_t and_mask, uint32_t or_bits);
-int spyro_mp_world_refuse_dialog(uint32_t moby);
 int spyro_mp_menu_pad(uint32_t raw, uint32_t* block);   /* spyro_mp_menu.c */
 void spyro_mp_menu_tick(CPUState* cpu);
 void spyro_mp_room_input(openpete_mod_t* self, uint32_t* block);
@@ -1411,13 +1393,13 @@ static void on_update(CPUState* cpu) {
 }
 
 /* AddGem(gem): the world sync announces the gems that were spawned (out of
- * a basket, ...) from here; see spyro_mp_world.c. */
+ * a basket, ...) from here; see world/gems.c. */
 static void on_add_gem(CPUState* cpu) {
     if (!spyro_mp_world_add_gem(cpu->a0)) g_mp_api->base(cpu);
 }
 
 /* TerrainAnimFlags(id, and, or): a change made by gameplay is sent to the
- * others (spyro_mp_world.c, message 'A'). */
+ * others (world/terrain.c, message 'A'). */
 static void on_terrain_anim(CPUState* cpu) {
     const uint32_t id = cpu->a0, and_mask = cpu->a1, or_bits = cpu->a2;
     /* A delayed local hammer strike can follow a peer's opening. */

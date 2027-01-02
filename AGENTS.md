@@ -271,7 +271,7 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   player beside the NPC and the other beside the target.
 - Player projectiles are dynamic mobys, so moby streaming never carries them.
   The copy only shows. Whoever fired decides what it hits and holds that object
-  for two seconds (`shot_damage` and `hit_tick` in `spyro_mp_world.c`).
+  for two seconds (`shot_damage` and `hit_tick` in `world/player_shots.c`).
   Announce the spawn and respawn it through the level's spawn function.
   Overwrite what the spawn took from the local Spyro or camera. Check its
   first update for line-of-sight tests against the local Spyro.
@@ -281,7 +281,7 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   copy harmful, and let whoever it hits end the original. Test a partner stepping in
   front, and a change of target right after a throw. The thrower also turns to the
   local player between snapshots, so hold its streamed facing and block its own attack.
-  `spyro_mp_shots.h` does this from a table. Share the death too, or a closer partner's
+  `actors/shots.c` does this from a table. Share the death too, or a closer partner's
   live copy revives the enemy.
   Follow `mods/spyro-mp/ENEMY_PROJECTILES.md` for the full method, the levels already
   done and the tests.
@@ -293,7 +293,7 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
   beside it from the start hide a copy left in its old collision bucket.
 - When a test holds a player in place, compare the position each client publishes with
   the one it holds. The game can push the player back and fake a desync.
-- For balls that Spyro bites and spits, add a row to `spyro_mp_balls.h`. Each client runs whatever drops
+- For balls that Spyro bites and spits, add a row to `actors/balls.c`. Each client runs whatever drops
   them, and all share a drop number, who took it and how it fell. Test the second ball too, since the
   first can look synced by luck. Then test two bites at once, a death with it in the mouth, a late join
   and a hit with the partner closer to the target. While a ball is in a mouth, check on the partner's
@@ -448,6 +448,18 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - Every text of ours needs its Spanish: `core/ui/openpete_language.c` for the engine and `spyro_mp_text.c` for the mod, each
   keyed by the exact English string. Look at the page in both languages, since a longer word shrinks its row or runs into
   the next column. A blank value next to a filled one in the other language is a bug, not a missing translation.
+- To refactor the multiplayer without changing it, compile the old and the new tree as one unit each with `-O0 -S`
+  and compare them function by function, with the renames applied. Only what was written by hand should differ. Review
+  that against the original, then run a pair with the old DLL on one side and the new one on the other.
+
+- Start every new orb or egg challenge from `native/shared/challenge.c`. It already gives the prize to one finisher,
+  outlives its starter and restarts for everybody together. The level only says what its player did and applies the
+  answers to its actors. If a challenge needs something else, add it there with a case in `tests/challenge_test.c`.
+  Leave the Spyro 2 levels with their own code unless the owner asks.
+- A simulation that passes at the first try may be testing nothing. Break the code on purpose in each rule and check
+  that some test fails. Here half of the breakages went unseen at first, and covering them uncovered real bugs.
+- On entering a level, the state of the others can arrive before they are seen. Count whoever writes as present, or
+  the newcomer thinks they are alone and takes the prize.
 
 ## Owner rules
 
@@ -539,7 +551,9 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 ## Workspace
 
 - `core/` holds the engine. `games/spyro-2/` holds the game glue and RAM map.
-  `mods/spyro-mp/` holds the multiplayer source. The game loads it as its own part from
+  `mods/spyro-mp/` holds the multiplayer source: `native/world/` syncs what every level has,
+  `native/levels/` has one file per level and `native/actors/` what several levels share. Never test
+  for a level inside `world/`. Add a hook to `LevelModule` (`world/level.h`) and fill it in for that level. The game loads it as its own part from
   `multiplayer/` beside the executable (`mods_builtin_ref` in `core/mods/mod_loader.c`).
   It never appears as a mod to the player.
 - `.build/SpyroMP 2/` holds the staged Windows executable, SDK, and multiplayer.

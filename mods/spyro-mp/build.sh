@@ -25,16 +25,32 @@ trap 'rm -rf "$OBJ"' EXIT
 INC=(-I "$SDK/games/spyro-2" -I "$SDK" -I "$HERE/native")
 FLAGS=(-O2 -g -Wall -fno-strict-aliasing -D_WIN32_WINNT=0x0601)
 
-"$CC"  "${FLAGS[@]}" "${INC[@]}" -std=gnu23 -c "$HERE/native/spyro_mp.c" -o "$OBJ/spyro_mp.o"
-"$CC"  "${FLAGS[@]}" "${INC[@]}" -c "$HERE/native/spyro_mp_world.c" -o "$OBJ/spyro_mp_world.o"
-"$CC"  "${FLAGS[@]}" "${INC[@]}" -c "$HERE/native/spyro_mp_menu.c"  -o "$OBJ/spyro_mp_menu.o"
-"$CC"  "${FLAGS[@]}" "${INC[@]}" -c "$HERE/native/spyro_mp_save.c"     -o "$OBJ/spyro_mp_save.o"
-"$CC"  "${FLAGS[@]}" "${INC[@]}" -c "$HERE/native/spyro_mp_mods.c"     -o "$OBJ/spyro_mp_mods.o"
-"$CC"  "${FLAGS[@]}" "${INC[@]}" -c "$HERE/native/spyro_mp_text.c"     -o "$OBJ/spyro_mp_text.o"
-"$CC"  "${FLAGS[@]}" "${INC[@]}" -c "$HERE/native/spyro_mp_character.c" -o "$OBJ/spyro_mp_character.o"
-"$CC"  "${FLAGS[@]}" "${INC[@]}" -c "$HERE/native/spyro_mp_interactions.c" -o "$OBJ/spyro_mp_interactions.o"
-"$CC"  "${FLAGS[@]}" "${INC[@]}" -c "$SDK/openpete_mod_abi.c"        -o "$OBJ/abi.o"
-"$CXX" "${FLAGS[@]}" "${INC[@]}" -std=c++17 -c "$HERE/native/spyro_mp_net.cpp" -o "$OBJ/spyro_mp_net.o"
+# What only one level does goes in its LevelModule (native/levels), never in the common code.
+# Allowed: the three homeworlds, which are the places with portals, and the four speedways,
+# which share world/speedway.c.
+LEVELS=$(sed -n '/^\/\* ---- levels/,/^\/\* ---- the game/s/^#define \(W_[A-Z_]*\) .*/\1/p' "$HERE/native/world/world.h" |
+    grep -vxE 'W_SUMMER_FOREST|W_AUTUMN_PLAINS|W_TUNDRA|W_OCEAN|W_METRO|W_ICY|W_CANYON' | paste -sd'|')
+[ -n "$LEVELS" ] || { echo "build.sh: world.h has no level table" >&2; exit 1; }
+if grep -nE "\b($LEVELS)\b|\bg_level *[!=]= *[0-9]" "$HERE"/native/world/*.c >&2; then
+    echo "error: world/ is for every level. Add a hook to LevelModule (world/level.h) and fill it in from levels/." >&2
+    exit 1
+fi
+
+PIDS=()
+compile() {   # <object> <compiler> <source> [flags]
+    local obj=$1 cc=$2 src=$3; shift 3
+    "$cc" "${FLAGS[@]}" "${INC[@]}" "$@" -c "$src" -o "$OBJ/$obj.o" &
+    PIDS+=($!)
+}
+
+compile spyro_mp "$CC" "$HERE/native/spyro_mp.c" -std=gnu23
+compile spyro_mp_net "$CXX" "$HERE/native/spyro_mp_net.cpp" -std=c++17
+compile abi "$CC" "$SDK/openpete_mod_abi.c"
+for src in "$HERE"/native/*.c "$HERE"/native/{world,levels,actors}/*.c; do
+    name=$(basename "$(dirname "$src")")_$(basename "$src" .c)
+    [ "$name" = native_spyro_mp ] || compile "$name" "$CC" "$src"
+done
+for pid in "${PIDS[@]}"; do wait "$pid"; done
 
 mkdir -p "$OUT"
 "$CXX" -shared -static -Wl,--export-all-symbols -o "$OUT/multiplayer.dll" "$OBJ"/*.o -lws2_32 -lwinhttp

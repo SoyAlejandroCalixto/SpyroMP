@@ -87,10 +87,35 @@ Tests: `SPYRO_MP_FAKE=<dx>` draws a ghost of your own Spyro dx units away;
 ## Files
 
 - `native/spyro_mp.c` - entry point, per-tick publishing, ghost drawing.
-- `native/spyro_mp_world.c` - world sync (gems, collected objects).
+- `native/spyro_mp_world.h` - what the rest of the mod uses of the world sync.
+- `native/world/` - the world sync, for what every level has: objects, gems, progress,
+  terrain, conversations. `world.h` lists its files.
+- `native/levels/` - one file per level, with everything that only that level does.
+- `native/actors/` - objects that several levels share, such as enemy shots, jars and sharks.
 - `native/spyro_mp_net.cpp` - UDP host/client, room server, card transfer.
 - `native/spyro_mp_interactions.c` - player contacts and knockback.
 - `native/mod_plugins.h` - guest memory helpers over the mod API.
+
+### Challenges with several players
+
+`native/shared/challenge.c` decides, for any game, what each challenge of Spyro 2 solved by itself:
+who did each target, who gets the zap and the scene, who runs the round, and when it starts over.
+It knows no addresses and sends nothing by itself. `challenge.h` explains how to use it. The levels
+of Spyro 2 do not use it: they work and were tested with their own code. New challenges, and those
+of Spyro 3, start from it, so for now it is not part of `multiplayer.dll`.
+
+`bash mods/spyro-mp/tests/run.sh` plays thousands of rooms of it over a bad network in seconds,
+with deaths, exits, late joins and failed rounds. Run it after any change there.
+
+### Adding or changing a level
+
+Each file in `native/levels/` ends with a `LevelModule`: a table with the functions the world
+sync calls for that level. `native/world/level.h` explains every member and its order in the
+tick. All of them may be left out. To add a level, write its file, list its module in
+`native/levels/levels.h` and `native/world/registry.c`, and `build.sh` compiles it by itself.
+
+Keep level checks out of `native/world/`: `build.sh` stops if it finds one. When a level needs an
+exception there, add a hook to `LevelModule`. Native functions that several levels override go through `world/natives.c`.
 
 The game's addresses and how they were found are in the
 [Spyro 2 RAM map](../../games/spyro-2/RAM_MAP.md).

@@ -244,7 +244,7 @@ progress by snapshot).
 | 0x800670B0 | gems picked up (count) | Seen. |
 | 0x80069FD0 + n | orbs of level n (bit flags, byte) | Cheat ("have all orbs" = 0x0F). |
 | level id vs n | n = [0x80066F54]; id = byte 0x80064994 + n | id - 10 is right for the first four levels only (see 0x80066F90). |
-| 0x8006B084 + n | visited (byte, 1 = the level was entered) | The guidebook shows the level's name, and lets it be opened, only when set (0x8004F6F4); an unvisited level with id % 10 >= 5 is not listed at all. Set by the level loader (0x8001C77C). Synced by spyro_mp_world.c ('B'). Seen. |
+| 0x8006B084 + n | visited (byte, 1 = the level was entered) | The guidebook shows the level's name, and lets it be opened, only when set (0x8004F6F4); an unvisited level with id % 10 >= 5 is not listed at all. Set by the level loader (0x8001C77C). Synced by world/progress.c ('B'). Seen. |
 | 0x8006AC84 + 32n | gem bits of level n: bit per moby index (the gem, or the container it came out of) | Set by AddGem. The level load counts the level's gems again from these bits and moves the total by the difference (0x8001D340: total += counted - [0x8006AC04 + 4n]; [0x8006AC04 + 4n] = counted). So merging only the gem counts is undone when the level is entered. From the decomp; the 161-vs-251 split seen by the user fits it. |
 | fixed moby +0x3B = 0x7D, +0x50 = gem value | The level loader counts the bit at this moby's index when the index is below 256. Valid values are 1, 2, 5, 10 and 25. This maps both loose gems and gem containers. From the recompilation at 0x8001D0BC–0x8001D180 and confirmed against saved RAM dumps from Glimmer and Sunny Beach. |
 | 0x8003CCB4 | LevelPercent(n): 100 * (gems + 200 * orbs got + 500 * talisman) / (100 * gem target + 200 * orb count + 500 for talisman levels) | Gem target byte 0x800647F4 + n (x100), orb count byte 0x80064834 + n. Called by the guidebook; the mod calls it too. |
@@ -265,7 +265,7 @@ progress by snapshot).
 | 0x80041538 | MobyUpdateSector(moby, flags). Bit 2: sector = (x>>13) + ((y>>13)<<5); if it differs from +0x34 (and +0x34 >= 0) it walks the old bucket list to unlink the moby, then pushes it on the new one. The walk (0x80041634) has no end check: a moby not in its list makes it spin forever. That was the multiplayer freeze (freeze dumps: pc 0x80041634, a2 = 4, v0 = 0). Called with flags 2 from 0x8003BE04 (per-moby update 0x8003BB14). |
 | 0x80067108 | total talismans (u32) | Kept apart from the flags at 0x8006B264. The native award (0x80017064) sets the flag and adds 1; loading a save recounts it (0x80076B78, title overlay), adding the flag only for levels with a nonzero byte at 0x800648F4 + n. Elora in Autumn Plains (actor 4, type 0x16D, update near 0x800778E8) offers the Gulp fight only when it equals 14 exactly. Merging only the flags left it at 13 with all 14 talismans on both clients (**Seen**, live RAM 2026-12-23). |
 | 0x8006B264 + 8 | Crush defeated | The native Crush reward (level_26, 0x80073060) sets the talisman flag of the current level, although 0x800648F4 + 8 is 0. Adding up every flag gives 15 (**Seen**). |
-| 0x80039678 | AddGem(gem) (overridden by spyro_mp.c to announce spawned gems): value v = [0x80064428 + +0x49]; level gems [0x8006AC04 + 4 * [0x80066F54]] += v; 0x800670CC += v; colour into ring 0x80078218 + (0x800670B0 & 31); 0x800670B0 += 1; all-gems message 0x800676B8 = 0x78 when level gems == 100 * [0x800647F4 + level] and orbs/talisman not done; floats the value number (0x80038F90); MarkCollected on itself or its +0x3A owner; sets the owner's bit in 0x8006AC84 + 32 * level. Replicated by spyro_mp_world.c pick_gem; checked equal to a real pickup. |
+| 0x80039678 | AddGem(gem) (overridden by spyro_mp.c to announce spawned gems): value v = [0x80064428 + +0x49]; level gems [0x8006AC04 + 4 * [0x80066F54]] += v; 0x800670CC += v; colour into ring 0x80078218 + (0x800670B0 & 31); 0x800670B0 += 1; all-gems message 0x800676B8 = 0x78 when level gems == 100 * [0x800647F4 + level] and orbs/talisman not done; floats the value number (0x80038F90); MarkCollected on itself or its +0x3A owner; sets the owner's bit in 0x8006AC84 + 32 * level. Replicated by world/gems.c pick_gem; checked equal to a real pickup. |
 | 0x80039334 | DropGem(parent, flags, position, target): type-1 spawn through the active overlay function at [0x800670B4], then initializes state 2, colour from parent +0x50, appearance and velocity. Glimmer's breakable calls it at 0x80073A54 with all three optional arguments zero. The routine dereferences the allocated pointer before checking it, so callers must check capacity first. From the decomp (`mobyutil/func_80039334.s` and Glimmer's moby update). The mod calls it with flag 1 for a toss independent of the receiving player's attack. Seen in OpenPete creating a physical green gem on both instances from Glimmer basket 191 and Sunny Beach vase 78. |
 | 0x80066FD4 / 0x80066FB4 | Next dynamic moby slot / allocator limit. Allocation at 0x80041290 returns zero if next equals limit minus one 0x58-byte moby. From the decomp (`asm/updatemobys.s`). |
 | 0x80066F54 | current level index n (for the per-level tables) | Disassembly of AddGem. |
@@ -291,7 +291,7 @@ progress by snapshot).
 | Aquaria barrier cleanup retest | Barrier AI +0x30 indexes the rescued child. AI +0x3C indexes the marker that opens the tower. Besides the five 0x1C1 beams, AI +0x18 holds a sixth effect (0x1D7), and +0x24 is a sound handle. See 0x8007D548, 0x8007D67C and 0x8007D7D0–0x8007D868. A previously active distant tower can stop updating with all six effects still live. | Paired lasttowers run, King accepted by host. Guest rescues 270 while host rescues 258, then alternating through 260. Both cleared all six children, 15 controllers and all spawned beam effects without a hang. Guest had the reward conversation. Host stayed in play. Both had mask 1 and total 1. Later Triangle near the king did not start a conversation in this simulation. |
 | Script orders to the player, Spyro +0x20C (0x8006A1FC) | Bit 0x10000000 marks an order. 2 and 0x4000 lock the pad, 8 adds the offset at +0x21C, 0x10 and 0x20 force actions 0x14 and 0x12, 0x40 walks him to the point at +0x22C, 0x80 sets the action at +0x23C, 0x100 jumps to a point, 0x200 drops the carried item, 0x400 sets the position, 0x800 turns him in water, 0x2000 hides him (+0x260), 0x8000 skips his movement. 0x80030C94 applies them just before the movement, so a moveset can still read them in its own tick. Bits 1 and 0x1000 were not identified; 0x80030C94 does not test 0x1. Source: static NTSC-U code. A moveset that moved him under order 0x40 or 0x100 stopped the Aquaria submarine ride, seen in paired runs |
 | Aquaria Moneybags submarine | Moneybags 201 (0x149), submarine 206 (0xA0), both local per client. States: 1 dialogue, 10 walk to the dock, 11 jump aboard, 12 turn, 13 ride of 300 ticks, 14 wait, 15 jump off. States 10 and 15 wait for the local Spyro to reach a point. With the old Crash and Mario mods, pairs got stuck in 10 or 15. After the mods obeyed the orders, 8 of 8 clients completed it. Spyro pairs always did |
-| Aquaria sharks | Type 0x9C, update 0x80078058. States 0 and 1 patrol, 0xA chase, 2 swallow, 3 death. State 3 kills the local Spyro without checking who was caught, and animation 2 (+0x3D) locks the local pad in any state. AI +0x0C points to a turn word shared by a group: 135, 140 / 149, 157, 158, 159 / 150, 151, 152, 156. Streaming state 3 killed a distant partner (reproduced on the old build). `spyro_mp_shark.h` gives the shark to its victim and parks the copies. Verified in pairs with host and guest as victim, superflame damage injected during the chase and the swallow, and a disconnect during the swallow. Not tested with three players |
+| Aquaria sharks | Type 0x9C, update 0x80078058. States 0 and 1 patrol, 0xA chase, 2 swallow, 3 death. State 3 kills the local Spyro without checking who was caught, and animation 2 (+0x3D) locks the local pad in any state. AI +0x0C points to a turn word shared by a group: 135, 140 / 149, 157, 158, 159 / 150, 151, 152, 156. Streaming state 3 killed a distant partner (reproduced on the old build). `actors/shark.c` gives the shark to its victim and parks the copies. Verified in pairs with host and guest as victim, superflame damage injected during the chase and the swallow, and a disconnect during the swallow. Not tested with three players |
 | Aquaria switch activation and paired replay | NTSC-U overlay 0x8007B5B0 and 0x8007B608–0x8007B624 test damage at moby +0x18 against 0x30000 and require AI +0x16 zero on this path. | Isolated host and guest with swimming enabled and positions injected. Writing 0x10000 to switches 203, 204, 205 (guest, host, guest) let native scripts complete. Both applied masks 1, 3, 7. Both ended in action 41 with plane zero. A separate guest death restored mask 3 and swimming. Attack delivery and camera untested. |
 | Aquaria Towers (level 22), type `0x141` | At camera mode 2 the water switch calls `0x8003C310` to move volume groups in AI bytes `+0x05` through `+0x08` by signed Z offsets at AI halfwords `+0x0C` through `+0x12`. Its main terrain animation ID is AI halfword `+0x24`. On completion it searches `0x1C`-byte entries at `[0x800670D4]` (count at `0x80067124`), matches the group halfword `+2` against AI bytes `+0x18` through `+0x1B`, then calls `0x800238DC(entry id, 1)` to enable geometry. Group `0xFF` is unused. Completion sets moby byte `+0x48` to 2. | NTSC-U `level_22` at `0x80070A90`, `0x8007B6CC`–`0x8007B77C`, `0x8007BB60`–`0x8007BC24` and `0x8007BD8C`. Owner saw both water surfaces rise, but only the host could swim when the guest pressed the switch with remote-only replay. Local replay and completion handling need a retest. |
 | Aquaria Towers first water switch | Fixed moby 203. It starts animations 1, 9 and 13, with 9 the main ID. Volume group 1 uses mesh IDs 95 and 123 through the table pointer at `0x800673D4`. In each mesh header, signed halfwords `+0/+2/+6/+8/+0xA` hold max Y, max X, top Z, min Y and min X in units of 16. The normal surface-swim action is `0x2C` via `0x800351D8`. | Both clients recorded the same raised mesh headers. In the two-player retest, the animation 1 entry in list 6 had flags 2 on both, but frame 0 on the guest and frame 1 on the host. A forced surface entry passed an isolated run at X 62,956, Y 56,218, Z 12,651 and failed in the two-player retest, repeatedly lifting the guest before it fell again. The forced entry was removed. The frame difference remains unverified as a cause. |
@@ -953,7 +953,7 @@ Death recovery in isolated host and guest runs (2026-12-21). With the target 400
 ### Gulp's Overlook (level 46, index 20): audit, 2026-12-23
 
 Sources: NTSC-U level_46/moby_update assembly and isolated host and guest runs.
-`spyro_mp_gulp.h` now runs the fight. The failures below were seen before it.
+`levels/gulp.c` now runs the fight. The failures below were seen before it.
 
 - Seven fixed mobys. 0 is Gulp (0x191, update 0x800716AC, inferred AI length
   0x58). 1, 2 and 4 are the pterodactyls (0x199, 0x80076EF8). 3 is type 0x1A4.
@@ -1289,7 +1289,7 @@ guest runs unless marked as disassembly:
 - NPC 56 starts the bone reward when 0x80066FEC is 8 and bit 4 is clear
   (0x8007DB54), then zaps at 0x8007DB2C. Skeleton 151 plays the closing
   scene and locks Spyro.
-- spyro_mp_skelos.h keeps NPCs 52 and 56, the skeleton, the toads and the
+- levels/skelos.c keeps NPCs 52 and 56, the skeleton, the toads and the
   introduction's eggs local. It shares hits, bones, the bridge, round 2 and
   one claimed finisher per objective. The others get the orb where they
   stand and hear the reward when they approach.
@@ -1389,7 +1389,7 @@ their checks are in the next list.
   reading only.
 - Not tested: exit and re-entry, sealed chests 212, 217 and 227, a full 50-gear ride and anything visual.
 
-Fixes in `spyro_mp_breeze.h`, same day. **Seen** in the same isolated runs:
+Fixes in `levels/breeze.c`, same day. **Seen** in the same isolated runs:
 - The trolley, its track, the gears, both NPCs, the fires and the lift
   controllers run on each client. A partner beside Fisher or at the entrance
   was not moved or reset by a ride. A failed ride left 50 gears for the retry.
@@ -1425,7 +1425,7 @@ Fixes in `spyro_mp_breeze.h`, same day. **Seen** in the same isolated runs:
   +0x10 lifetime, +0x12 damage, +0x13 camera shake. States 0 flight, 0x62
   burst, 0x63 debris. Update 0x80074DA4, spawn 0x80082B18. Zephyr has the same
   code at 0x800757C0 and 0x80081630.
-- `spyro_mp_cannon.h` shows a partner's balls as copies with +0x12 and +0x13
+- `actors/cannon.c` shows a partner's balls as copies with +0x12 and +0x13
   at 0. **Seen** in both levels with state 1 injected: same path and same burst
   point on both clients, no second real ball. A streamed cannon state 1 is
   applied as 2, or the receiver could fire a real one. Not checked on screen.
@@ -1494,7 +1494,7 @@ on both clients when both were in the level while they grew.
 
 ### Zephyr fixes
 
-`spyro_mp_zephyr.h` runs NPCs 28, 47, 48, 53, 55 and 56, plants and
+`levels/zephyr.c` runs NPCs 28, 47, 48, 53, 55 and 56, plants and
 target 206 on each client. A room message shares penned cowleks, grown plants
 and breaks of 206. Everything below was **Seen** in isolated runs with the
 same injections as the audit, not on screen.
@@ -1528,7 +1528,7 @@ same injections as the audit, not on screen.
   (111, update 0x80081070) and Shady Oasis (173, 0x80078488). The first two have
   three jumps and a final break, Shady has four and the break. The next
   place is halfword +2 of the path at AI +0, outside the streamed AI block.
-  `spyro_mp_jar.h` shares the break count and each client replays it without
+  `actors/jar.c` shares the break count and each client replays it without
   the camera (0x8001F24C is skipped). At that call the jar is in s5, in Shady
   Oasis in s4.
 - Its gems are dynamic, one per fixed marker of type 0x80 (+0x3A = the marker).
@@ -1557,7 +1557,7 @@ same injections as the audit, not on screen.
 NTSC-U, overlay `level_41`. Addresses come from the disassembly. Lines marked
 **Seen** were observed in isolated solo and host and guest runs with injected
 positions, hits and deaths. The failures below were
-seen before `spyro_mp_scorch.h`; the fixes are at the end of the section.
+seen before `levels/scorch.c`; the fixes are at the end of the section.
 
 - Level index 15, orbs 0x80069FDF (two orbs), talisman 0x8006B273, gems
   0x8006AC40. 0x80067148: bit 1 Hunter, bit 2 Handel. It stays 0 on a client
@@ -1642,7 +1642,7 @@ More native facts, from the disassembly:
 - A skill point palm holds its coconut in AI +0 until it is charged. Coconut
   +0x49 = 2 gives the skill point and a life when it lands, 1 only falls.
 
-Fixes in `spyro_mp_scorch.h`, 2026-12-22. Every scripted actor is local. Players
+Fixes in `levels/scorch.c`, 2026-12-22. Every scripted actor is local. Players
 share facts, and whoever talks to Hunter or a keeper leads it at any distance.
 Checked in isolated host and guest runs, with positions, damage and keeper
 dialogues injected as in the audit (**Seen**):
@@ -1682,7 +1682,7 @@ are only drawn for the player leading it.
 NTSC-U, overlay `level_44`. Addresses come from the disassembly. Lines marked
 **Seen** were observed in isolated solo and host and guest runs with injected
 positions, damage, talk requests and deaths. The failures below were seen before
-`spyro_mp_fracture.h`; the fixes are at the end of the section.
+`levels/fracture.c`; the fixes are at the end of the section.
 
 - Level index 18, orbs 0x80069FE2 (three orbs), talisman 0x8006B276, gems
   0x8006AC4C (400). 0x80067148: bit 0 Hunter's Earthshapers, bit 1 Krista, bit 2
@@ -1779,7 +1779,7 @@ More native facts:
   restarts the burst every tick (**Seen**).
 - 0x8004C214(address, size, 0x8006718C) keeps a value for the next checkpoint.
 
-Fixes, in `spyro_mp_fracture.h`:
+Fixes, in `levels/fracture.c`:
 
 - Satyrs, shells, the Alchemist, Hunter, Earthshapers 38 to 44 and rock 64 run
   locally. Terrain animations 0 to 6 are no longer forwarded.
@@ -1925,7 +1925,7 @@ accepting a challenge, re-entry after a broken Party Crashers, late joins during
 challenge, the non-finisher talking to Hunter or Chedda, disconnects, three or more
 players and visuals.
 
-### Fixes, 2026-12-23 (`spyro_mp_magma.h`)
+### Fixes, 2026-12-23 (`levels/magma.c`)
 
 - The vents, lid, Chedda, Bippo, monsters, Hunter and crystals run locally. A room
   message shares facts, who leads each round, kills and Hunter's pose.
@@ -2085,7 +2085,7 @@ re-entry, visuals.
 
 ### Shady Oasis fixes, 2026-12-23
 
-`spyro_mp_shady.h`. The eight failures above no longer happen in the runs below.
+`levels/shady.c`. The eight failures above no longer happen in the runs below.
 
 - Bruno, Grundy, the hippo, bushes, walls and pillars run locally. The room message
   carries the thieves hit, the walls broken, the round's saved brothers, the
@@ -2176,7 +2176,7 @@ Failures before the fix, each **Seen**:
 - The partner's fountain flag stays 0 after the orb, so by the code their jets
   stay off. Not seen on screen.
 
-Fixed in `spyro_mp_marsh.h`, 2026-12-23. The nine failing cases of both levels were
+Fixed in `levels/marsh.c`, 2026-12-23. The nine failing cases of both levels were
 rerun in isolated pairs and passed. Position, damage, Triangle and some item states
 were injected, and the scenes ran natively:
 - Basil, the professor, the traders and the items run locally. A room message carries
@@ -2231,7 +2231,7 @@ Works: late join after a wizard scene, a partner beside wizard 35, one player
 ringing all three bells, and a death after the first bell. The bell counter shows
 one too many after a death in a solo run too.
 
-Fixed in `spyro_mp_cloud.h`, 2026-12-23, same method:
+Fixed in `levels/cloud.c`, 2026-12-23, same method:
 - Native wizard scene: it starts in state 0 when the moby at AI +0x30 (wand, -1 =
   none) has a state other than 0. The warlock sets it from AI +0x18 only on the
   hitter's client. AI +0x34 = done, +0x38 = destination, +0x3C = wall. The mod
@@ -2348,7 +2348,7 @@ Fixed in `spyro_mp_cloud.h`, 2026-12-23, same method:
 
 NTSC-U, 248 fixed mobys at 0x80183224 (270 after setup). Update 0x800700B0, spawn 0x8007DC98.
 Addresses come from the disassembly. **Seen** marks what also ran in isolated pairs, with
-positions, damage and Triangle injected. The fixes are in `spyro_mp_robotica.h`.
+positions, damage and Triangle injected. The fixes are in `levels/robotica.c`.
 
 - Orbs 0x80069FE9 (mask 7), 400 gems, no talisman. Flags 0x80067148 use the same bits: bit 0
   bug light, bit 1 tractor path, bit 2 crow bugs. **Seen**
@@ -2458,7 +2458,7 @@ client spawned its own copy. Results per enemy are in `mods/spyro-mp/ENEMY_PROJE
   (+0x49 = 2 once it has someone), 4 and 5 hold, 10 spits, 9 goes back, 11 and 12 die. States 8,
   4, 5 and 10 write g_Spyro +0x20C, +0x21C, +0x22A and +0x24 without checking who is inside, so
   a streamed copy hid, moved and hurt a partner anywhere in the level. **Seen**
-  `spyro_mp_plant.h` parks the copy in state | 0x40, which the update ignores. A flame does not
+  `actors/plant.c` parks the copy in state | 0x40, which the update ignores. A flame does not
   touch the plant in 4 and 5. It does from 10 on. **Seen**
 - Mystic Marsh (51): 0x1FC spawns 0x26F at 0x8007F110 and 0x8007F150. The spawn (0x80082A14)
   aims it. State 4 is the attack and needs the drawn flag +0x4D. The burst spawns up to four
@@ -2525,7 +2525,7 @@ requests (speedways excluded). "Seen" comes from isolated pairs, the biter again
 
 The scan found no bite request in the other levels. The effect of the hits was not tested.
 
-**Fix (`spyro_mp_balls.h`).** The table above is the state before it. The six levels with per-client
+**Fix (`actors/balls.c`).** The table above is the state before it. The six levels with per-client
 balls (Glimmer, Skelos, Shady, Cloud Temples, Robotica, Dragon Shores) share one module with one row
 per level. Dropper and ball: 0x242/0x23D, 0x45/0x3F, 0x40E/0x249, 0x1EB/0xAB, 0x279/0x27A, 0x29F/0x299.
 
@@ -2543,7 +2543,7 @@ per level. Dropper and ball: 0x242/0x23D, 0x45/0x3F, 0x40E/0x249, 0x1EB/0xAB, 0x
 NTSC-U, 198 fixed mobys at 0x8018DC8C (201 after setup: 198 Sparx, 199 the gate's 0x104, 200 the
 first bomb). Update 0x80071A60, spawn 0x80081548, HUD 0x800717B8 and 0x80071838. Addresses come from
 the disassembly. **Seen** marks what also ran in isolated runs, with positions, damage and Triangle
-injected. The fixes are in `mods/spyro-mp/native/spyro_mp_metropolis.h` and listed at the end.
+injected. The fixes are in `mods/spyro-mp/native/levels/metropolis.c` and listed at the end.
 
 - Orbs 0x80069FEA (mask 0xF), 400 gems, no talisman. Flags 0x80067148 use the same bits: 1 first talk
   with the Inventor Droid, 2 three saucers, 4 five saucers, 8 ox. **Seen**
@@ -2633,7 +2633,7 @@ closes and is not moved. The ox keeps its HP when the starter dies, and the othe
 ## Ripto's Arena (level 66, overlay 33): audit and fixes, 2026-12-26
 
 Sources: NTSC-U overlay read from a RAM dump, solo runs and isolated host and guest pairs. Since the audit the
-fight runs in `spyro_mp_ripto.h`: one client leads it, as in Gulp's Overlook. See "Fixes" below.
+fight runs in `levels/ripto.c`: one client leads it, as in Gulp's Overlook. See "Fixes" below.
 
 Native facts:
 
@@ -2678,7 +2678,7 @@ More native facts, read from the overlay (static unless marked):
 - Spyro's shot 0x2C2 (0x8007B7D8): three words of velocity and a timer. State 0 flies, 1 and 2 explode.
 - The spawner of ring 0x2C3 does not cope with a spawn that returns 0 (0x80080B40).
 
-Fixes, all in `spyro_mp_ripto.h` unless noted (**Seen** in isolated pairs, both roles where it matters):
+Fixes, all in `levels/ripto.c` unless noted (**Seen** in isolated pairs, both roles where it matters):
 
 - Every actor of the level is local. The leader streams the four bodies and their AI without the fields above.
   The lead follows the player nearest to Ripto, goes to whoever lands a hit, and passes on after 45 frames of silence.
@@ -2686,8 +2686,8 @@ Fixes, all in `spyro_mp_ripto.h` unless noted (**Seen** in isolated pairs, both 
   A late join in parts 2 and 3, and a partner who died in the air, catch up. The victory is kept.
 - Each client plays the scenes between parts by itself, started by the leader's state 0x62.
 - Orbs carry an id. Whoever takes one tells the others. Spyro's power and orb count are personal, Ripto's are shared.
-- Shots 0x2B7, 0x2EB, 0x2DA and 0x2E6 are rows of `spyro_mp_shots.h`, thrown only by the leader.
-- Shot 0x2C2 is shown to the others as a harmless copy, next to 0x1E3 in `spyro_mp_world.c`.
+- Shots 0x2B7, 0x2EB, 0x2DA and 0x2E6 are rows of `actors/shots.c`, thrown only by the leader.
+- Shot 0x2C2 is shown to the others as a harmless copy, next to 0x1E3 in `world/player_shots.c`.
 - The Despawn guard of Gulp's Overlook covers this level too.
 - Verified: supercharge and 0x2C2 hits with the partner closer (HP equal down to the next part), twelve changes to the
   air without a freeze, five on foot, hits by both at once, the leader dying, leaving and losing the connection,
@@ -2778,7 +2778,7 @@ partner), the superflame door terrain on both clients. Permanent superflame is p
 the gate. Injected: positions, balloon and target hits, dunk damage, gems, orbs and ten tokens.
 **Not tested:** watching a film, real shots.
 
-**Fix** (`mods/spyro-mp/native/spyro_mp_shores.h`): every client runs all the actors of the level. A message
+**Fix** (`mods/spyro-mp/native/levels/shores.c`): every client runs all the actors of the level. A message
 carries the round of the dunk tank and whether the sender has the turn in the tunnel.
 
 - Drawn rides: the car (moby 0 or 22) or boat of a player travels in their snapshot as the carried item, like Icy's

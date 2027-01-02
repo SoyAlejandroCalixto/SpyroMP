@@ -42,6 +42,7 @@
 #include "spyro_mp_character.h"
 #include "spyro_mp_effects.h"
 #include "spyro_mp_net.h"
+#include "spyro_mp_world.h"
 #include "spyro_mp_save.h"
 #include "spyro_mp_text.h"
 #include <psx_runtime.h>
@@ -1021,8 +1022,6 @@ static void draw_title_options(const ImGuiIO* io) {
     }
     ImGui_PopFont();
 }
-
-extern int spyro_mp_retry_hint(unsigned* grey);
 
 static void draw_retry_hint(const ImGuiIO* io) {
     unsigned grey;

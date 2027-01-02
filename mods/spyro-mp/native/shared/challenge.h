@@ -70,7 +70,7 @@ typedef struct {
 } Challenge;
 
 /* On entering the level, and on leaving it. */
-void challenge_init(Challenge* c, const ChallengeDef* def);
+void challenge_init(Challenge* c, const ChallengeDef* def, int slot);
 
 /* --- what our player did --- */
 /* Target k fell, or came back in the challenges where it can. 0: it already was, or it does not count. */

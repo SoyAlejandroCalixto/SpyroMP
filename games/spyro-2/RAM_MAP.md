@@ -1323,6 +1323,11 @@ guest runs unless marked as disassembly:
   their round is dormant or running. A round with kills that nobody runs for
   120 frames opens a new attempt. A returning client gets the running fight
   from its partner. AI +0x1C is never copied.
+- 2027-01-02: the three objectives use `native/shared/challenge.c`. Isolated pairs of the old and the new build
+  covered both rounds with each role finishing, ties, a defeat, late joins, a partner far away or leaving, and the
+  bones. Hits and positions were injected. When the starter or the finisher died, the old build lost the
+  round in 3 of 3 repeats and the new one kept it. An injected hit only lands once the lizard is out of the
+  ground, so repeat it every few ticks.
 - Runs x_dead and x_back (29 killed, then both or one die), x_user (the
   owner's state, injected) and x_hand (return to a running round 1). The
   lizards emerged without injection. Hits, deaths and positions were

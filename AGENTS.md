@@ -455,7 +455,9 @@ standalone PSXRecomp port is available via the `psxrecomp-port` tag.
 - Start every new orb or egg challenge from `native/shared/challenge.c`. It already gives the prize to one finisher,
   outlives its starter and restarts for everybody together. The level only says what its player did and applies the
   answers to its actors. If a challenge needs something else, add it there with a case in `tests/challenge_test.c`.
-  Leave the Spyro 2 levels with their own code unless the owner asks.
+  Skelos Badlands is the example. Leave the other Spyro 2 levels with their own code unless the owner asks.
+- Before comparing an old and a new build, check in the log that the scripted hits landed. Eight pairs looked identical
+  once because no lizard had died in any of them.
 - A simulation that passes at the first try may be testing nothing. Break the code on purpose in each rule and check
   that some test fails. Here half of the breakages went unseen at first, and covering them uncovered real bugs.
 - On entering a level, the state of the others can arrive before they are seen. Count whoever writes as present, or

@@ -1,10 +1,10 @@
 /* Skelos Badlands. The two lizard rounds and the bone hunt end in a zap, a
- * camera path and a reward conversation that belong to one player. NPCs 52
- * and 56 run on every client, so they are never streamed. This message
- * carries what they need: who did each step last and who took the reward. */
+ * camera path and a reward conversation that belong to one player. They are
+ * three shared challenges. NPCs 52 and 56 run on every client, so they are
+ * never streamed: this level's message carries what else they need. */
 #include "../world/level.h"
 
-enum { SK_ROUND1, SK_ROUND2, SK_BONES, SK_GOALS, SK_EACH = 8, SK_SLOT = 31 };
+enum { SK_ROUND1, SK_ROUND2, SK_BONES, SK_GOALS, SK_EACH = 8 };
 enum { SK_LIZARDS = 52, SK_BONE_NPC = 56, SK_SKELETON = 151 };
 enum { SK_BRIDGE = 1, SK_AWAKE = 2 };
 enum { SK_DORMANT = 1, SK_RUNNING = 2 };
@@ -12,25 +12,27 @@ enum { SK_DORMANT = 1, SK_RUNNING = 2 };
 #define W_SKELOS_BONES 0x80066FECu
 #define W_SKELOS_GROUP 0x80066F30u /* group of the round in progress: shows the lizard counter */
 
+static const ChallengeDef skelos_goals[SK_GOALS] = {
+    {W_SKELOS, SK_ROUND1, SK_EACH, 0, 0},
+    {W_SKELOS, SK_ROUND2, SK_EACH, 0, 0},
+    {W_SKELOS, SK_BONES, SK_EACH, 0, 0},
+};
+
 typedef struct {
-    uint8_t tag, level, toads, flags, claim[SK_GOALS];
+    uint8_t tag, level, toads, flags;
     uint8_t round;          /* sender's own view of the round: SK_DORMANT or SK_RUNNING */
-    uint16_t attempt;       /* goes up when a round starts over */
-    uint8_t killed[SK_BONES]; /* lizards dead in that attempt */
-    uint32_t event[SK_GOALS][SK_EACH]; /* clock << 5 | slot of the last kill or pickup */
+    uint8_t pad;
+    uint16_t attempt;       /* of the round it talks about */
 } SkelosRoom;
 
 static struct {
     SkelosRoom room;
-    uint32_t clock;
-    unsigned waiting[SK_GOALS]; /* frame at which a finished goal was first seen */
-    uint8_t before[SK_GOALS][SK_EACH];
+    uint8_t before[SK_BONES][SK_EACH];
     uint32_t present; /* slots in the level */
-    unsigned dying[SK_EACH];    /* frame at which a taken bone's toad was hit */
+    unsigned dying[SK_GOALS][SK_EACH];   /* frame at which a target that is down was first seen standing */
     /* The lizards, then the villagers, as the level loaded them, to start a
      * round over without reloading the players who were not at the fight. */
     uint8_t moby[SK_BONES * 2][SK_EACH][W_MOBY], ai[SK_BONES * 2][SK_EACH][W_AI_MAX];
-    uint16_t world;   /* attempt this client's lizards belong to */
     unsigned failed;  /* attempt + 1 in which a lizard caught this player */
     unsigned running[SPYRO_MP_MAX_PLAYERS], dormant[SPYRO_MP_MAX_PLAYERS]; /* until this frame */
     unsigned idle;    /* frame since which nobody runs a round with kills */
@@ -64,36 +66,31 @@ static int skelos_local(int i, uint32_t type) {
     return i == SK_SKELETON || (i >= g_count && (type == 0x47 || type == 0x4C));
 }
 
-/* Their deaths travel with the attempt, not as permanent despawns. */
-static int skelos_lizard(int i) {
-    if (g_level != W_SKELOS) return 0;
-    for (int g = 0; g < SK_BONES; ++g)
+/* Which round lizard or villager i belongs to. -1: neither. */
+static int skelos_round_of(int i, int rows) {
+    for (int g = 0; g < rows; ++g)
         for (int k = 0; k < SK_EACH; ++k)
-            if (skelos_actors[g][k] == i) return 1;
-    return 0;
+            if (skelos_cast[g][k] == i) return g % SK_BONES;
+    return -1;
 }
+
+/* Their deaths travel in the challenge, not as permanent despawns. */
+static int skelos_lizard(int i) { return g_level == W_SKELOS && skelos_round_of(i, SK_BONES) >= 0; }
 
 /* A player in the defeat scene still has the lost round's lizards beside its
  * villagers. Sending them would make the next attempt fail at once. */
 static int skelos_stale(int i) {
-    if (g_level != W_SKELOS || (!skelos.failed && skelos.world == skelos.room.attempt)) return 0;
-    for (int g = 0; g < SK_BONES * 2; ++g)
-        for (int k = 0; k < SK_EACH; ++k)
-            if (skelos_cast[g][k] == i) return 1;
-    return 0;
+    const int g = g_level == W_SKELOS ? skelos_round_of(i, SK_BONES * 2) : -1;
+    return g >= 0 && (skelos.failed || challenge_rebuild(&g_challenge[g]));
 }
 
 /* Round 2 villagers wait underground until 0x8007D9C4 clears AI +0x4C, once.
  * Sending one that still sleeps would bury it for good on a client that has
  * already woken it. */
 static int skelos_asleep(int i) {
-    if (g_level != W_SKELOS) return 0;
-    for (int k = 0; k < SK_EACH; ++k)
-        if (skelos_cast[SK_BONES + SK_ROUND2][k] == i) {
-            const uint32_t ai = psx_mod_read_word(g_base + (uint32_t)i * W_MOBY);
-            return in_ram(ai) && psx_mod_read_word(ai + 0x4C) != 0;
-        }
-    return 0;
+    if (g_level != W_SKELOS || skelos_round_of(i, SK_BONES * 2) != SK_ROUND2 || skelos_lizard(i)) return 0;
+    const uint32_t ai = psx_mod_read_word(g_base + (uint32_t)i * W_MOBY);
+    return in_ram(ai) && psx_mod_read_word(ai + 0x4C) != 0;
 }
 
 static void skelos_send(void) {
@@ -111,68 +108,28 @@ static void skelos_receive(const uint8_t* msg, int from) {
     }
     skelos.room.toads |= in.toads;
     skelos.room.flags |= in.flags & (SK_BRIDGE | SK_AWAKE);
-    if (in.attempt >= skelos.room.attempt)
-        for (int g = 0; g < SK_BONES; ++g)
-            skelos.room.killed[g] = in.killed[g] |
-                (in.attempt == skelos.room.attempt ? skelos.room.killed[g] : 0);
-    if (in.attempt > skelos.room.attempt) skelos.room.attempt = in.attempt;
-    for (int g = 0; g < SK_GOALS; ++g) {
-        if (in.claim[g] && in.claim[g] <= SPYRO_MP_MAX_PLAYERS &&
-            (!skelos.room.claim[g] || in.claim[g] < skelos.room.claim[g]))
-            skelos.room.claim[g] = in.claim[g];
-        for (int k = 0; k < SK_EACH; ++k) {
-            const uint32_t e = in.event[g][k];
-            if ((e >> 5) > 0x3FFFFFFu || e <= skelos.room.event[g][k]) continue;
-            skelos.room.event[g][k] = e;
-            if ((e >> 5) > skelos.clock) skelos.clock = e >> 5;
-        }
-    }
-}
-
-static void skelos_event(int g, int k) {
-    skelos.room.event[g][k] = (++skelos.clock << 5) | (unsigned)spyro_mp_net_my_slot();
-    skelos.dirty = 1;
 }
 
 static uint32_t skelos_moby(int g, int k) { return g_base + skelos_actors[g][k] * W_MOBY; }
 
-static unsigned skelos_bones(void) {
-    unsigned mask = 0;
-    for (int k = 0; k < SK_EACH; ++k)
-        if (skelos.room.event[SK_BONES][k]) mask |= 1u << k;
-    return mask;
-}
+/* Whether the native script may finish goal g here. */
+static int skelos_may_finish(int g) { return g_challenge[g].finisher.who == spyro_mp_net_my_slot() + 1; }
 
-/* Whether the native script may finish goal g here. The last contributor
- * does. If they leave before claiming it, the lowest slot takes over. */
-static int skelos_may_finish(int g) {
-    const int slot = spyro_mp_net_my_slot();
-    if (skelos.room.claim[g]) return skelos.room.claim[g] == slot + 1;
-    if (skelos.present == (1u << slot)) return 1;
-    if (!skelos.waiting[g]) skelos.waiting[g] = g_frame ? g_frame : 1;
-    const unsigned age = g_frame - skelos.waiting[g];
-    if (age < 12) return 0; /* a simultaneous last hit is still on its way */
-    uint32_t last = 0;
-    for (int k = 0; k < SK_EACH; ++k)
-        if (skelos.room.event[g][k] > last) last = skelos.room.event[g][k];
-    if (last && age < 300 && (skelos.present & (1u << (last & SK_SLOT))))
-        return (last & SK_SLOT) == (unsigned)slot;
-    return !(skelos.present & ((1u << slot) - 1));
-}
+/* Somebody else took the reward of goal g. */
+static int skelos_taken(int g) { return g_challenge[g].awarded && !skelos_may_finish(g); }
 
 /* Group counts read by NPC 52 before it sets a round's bit and zaps. */
 static int skelos_count(CPUState* cpu) {
     if ((cpu->ra != 0x8007D520u && cpu->ra != 0x8007D568u) || !skelos_active()) return 0;
     const int g = cpu->ra == 0x8007D520u ? SK_ROUND1 : SK_ROUND2;
     g_mp_api->base(cpu);
-    if (cpu->v0) skelos.waiting[g] = 0;
-    else if (!skelos_may_finish(g)) cpu->v0 = 1;
+    if (!cpu->v0 && !skelos_may_finish(g)) cpu->v0 = 1;
     return 1;
 }
 
 static int skelos_eating(unsigned state) { return state == 4 || state == 10 || state == 11; }
 
-static int skelos_round(void) { return skelos.room.claim[SK_ROUND1] ? SK_ROUND2 : SK_ROUND1; }
+static int skelos_round(void) { return g_challenge[SK_ROUND1].awarded ? SK_ROUND2 : SK_ROUND1; }
 
 /* AI +0x3C is set for the whole group when the round starts. */
 static int skelos_started(uint32_t m) {
@@ -295,10 +252,9 @@ static void skelos_counter(const Player* me) {
     const int g = skelos_round();
     const uint32_t group = psx_mod_read_word(W_SKELOS_GROUP);
     for (int k = SK_ROUND1; k <= SK_ROUND2; ++k)
-        if (group && group == skelos.moby[k][0][0x43] && skelos.room.claim[k] &&
-            skelos.room.claim[k] != spyro_mp_net_my_slot() + 1)
+        if (group && group == skelos.moby[k][0][0x43] && skelos_taken(k))
             psx_mod_write_word(W_SKELOS_GROUP, 0);
-    if (!group && !skelos.failed && !skelos.room.claim[g] && skelos.world == skelos.room.attempt &&
+    if (!group && !skelos.failed && !g_challenge[g].awarded && !challenge_rebuild(&g_challenge[g]) &&
         skelos_any_started(g) && skelos_at_round(me, g))
         psx_mod_write_word(W_SKELOS_GROUP, skelos.moby[g][0][0x43]);
 }
@@ -307,45 +263,34 @@ static void skelos_counter(const Player* me) {
  * over, unless they just died while someone else keeps fighting. */
 static void skelos_reloaded(const SpyroMpPeer* peers, int n) {
     const int g = skelos_round();
-    int again = !skelos.room.claim[g] && (skelos.failed || skelos.room.killed[g]);
-    if (skelos.failed) again = again && skelos.failed == skelos.room.attempt + 1u;
-    else if (again && skelos_peer_at_round(peers, n, g, 1)) again = 0;
-    if (again) {
-        ++skelos.room.attempt;
-        skelos.room.killed[g] = 0;
-        skelos.dirty = 1;
-    }
+    Challenge* c = &g_challenge[g];
+    if (skelos.failed) challenge_restart(c, (uint16_t)(skelos.failed - 1));
+    else if (challenge_count(c) && !skelos_peer_at_round(peers, n, g, 1)) challenge_restart(c, challenge_attempt(c));
     skelos.failed = 0;
-    skelos.world = skelos.room.attempt; /* the reload brought every lizard back */
+    for (int k = 0; k < SK_GOALS; ++k) challenge_rebuilt(&g_challenge[k]); /* the reload brought every lizard back */
 }
 
 /* Before any packet: only native code has run since the last tick, so a new
  * hit or bone is this player's own. */
-static void skelos_sample(int slot, const SpyroMpPeer* peers, int n) {
-    skelos.present = 1u << slot;
+static void skelos_sample(const SpyroMpPeer* peers, int n) {
+    skelos.present = 1u << spyro_mp_net_my_slot();
     for (int i = 0; i < n; ++i)
         if (peers[i].cur.level == W_SKELOS && peers[i].slot >= 0 && peers[i].slot < SPYRO_MP_MAX_PLAYERS)
             skelos.present |= 1u << peers[i].slot;
     if (skelos.reload) {
         memset(skelos.before, 0xFF, sizeof skelos.before);
-        memset(skelos.waiting, 0, sizeof skelos.waiting);
         memset(skelos.dying, 0, sizeof skelos.dying);
         skelos.line = 0;
         skelos.reload = 0;
         if (skelos.saved) skelos_reloaded(peers, n);
     }
     if (!skelos.saved) skelos_save();
-    if (skelos.world == skelos.room.attempt)
-        for (int g = 0; g < SK_BONES; ++g)
-            for (int k = 0; k < SK_EACH; ++k)
-                if (!(skelos.room.killed[g] & (1u << k)) && gone_byte(skelos_moby(g, k))) {
-                    skelos.room.killed[g] |= 1u << k;
-                    skelos.dirty = 1;
-                }
     for (int g = 0; g < SK_BONES; ++g)
-        for (int k = 0; k < SK_EACH; ++k)
-            if (skelos.before[g][k] < 5 && psx_mod_read_byte(skelos_moby(g, k) + 0x48) == 5)
-                skelos_event(g, k);
+        for (int k = 0; k < SK_EACH; ++k) {
+            const uint32_t m = skelos_moby(g, k);
+            if (gone_byte(m) || (skelos.before[g][k] < 5 && psx_mod_read_byte(m + 0x48) == 5))
+                challenge_hit(&g_challenge[g], k);
+        }
     for (int k = 0; k < SK_EACH; ++k) {
         const uint32_t m = skelos_moby(SK_BONES, k), ai = psx_mod_read_word(m);
         if (moby_type(m) != 0x59) continue;
@@ -353,15 +298,11 @@ static void skelos_sample(int slot, const SpyroMpPeer* peers, int n) {
             skelos.room.toads |= 1u << k;
             skelos.dirty = 1;
         }
-        if (in_ram(ai) && psx_mod_read_word(ai + 0x1C) && !skelos.room.event[SK_BONES][k])
-            skelos_event(SK_BONES, k);
+        if (in_ram(ai) && psx_mod_read_word(ai + 0x1C)) challenge_hit(&g_challenge[SK_BONES], k);
     }
     const unsigned flags = psx_mod_read_byte(W_SKELOS_FLAGS);
     for (int g = 0; g < SK_GOALS; ++g)
-        if ((flags & (1u << g)) && !skelos.room.claim[g]) {
-            skelos.room.claim[g] = (uint8_t)(slot + 1);
-            skelos.dirty = 1;
-        }
+        if (flags & (1u << g)) challenge_award(&g_challenge[g]);
     const uint32_t ai = psx_mod_read_word(g_base + SK_LIZARDS * W_MOBY);
     if (!in_ram(ai)) return;
     unsigned shared = skelos.room.flags;
@@ -376,18 +317,19 @@ static void skelos_sample(int slot, const SpyroMpPeer* peers, int n) {
 /* Everyone drops every bone. A taken bone disappears for the others, and a
  * toad whose bone is taken never comes back. */
 static void skelos_project_bones(void) {
-    const unsigned taken = skelos_bones();
+    const Challenge* c = &g_challenge[SK_BONES];
+    unsigned* dying = skelos.dying[SK_BONES];
     for (int k = 0; k < SK_EACH; ++k) {
         const uint32_t m = skelos_moby(SK_BONES, k), ai = psx_mod_read_word(m);
         if (moby_type(m) != 0x59 || !in_ram(ai)) continue;
-        if (taken & (1u << k)) {
+        if (challenge_done(c, k)) {
             if (!psx_mod_read_word(ai + 0x1C)) psx_mod_write_word(ai + 0x1C, 1);
             /* Let a nearby death play. A distant toad stops updating and
              * would stay frozen in state 4. */
             if (psx_mod_read_byte(m + 0x48) == 4) {
-                if (!skelos.dying[k]) skelos.dying[k] = g_frame ? g_frame : 1;
-            } else skelos.dying[k] = 0;
-            if (!gone_byte(m) && (!skelos.dying[k] || g_frame - skelos.dying[k] > 180)) {
+                if (!dying[k]) dying[k] = g_frame ? g_frame : 1;
+            } else dying[k] = 0;
+            if (!gone_byte(m) && (!dying[k] || g_frame - dying[k] > 180)) {
                 skelos.removing = 1;
                 despawn_local(skelos_actors[SK_BONES][k]);
                 skelos.removing = 0;
@@ -396,26 +338,23 @@ static void skelos_project_bones(void) {
             psx_mod_write_word(m + 0x18, psx_mod_read_word(m + 0x18) | 0x10000u);
     }
     const uint32_t first = psx_mod_read_word(W_ARRAY_END), limit = psx_mod_read_word(W_SPAWN_LIMIT);
-    if (taken && g_cpu && in_ram(first) && in_ram(limit))
+    if (challenge_count(c) && g_cpu && in_ram(first) && in_ram(limit))
         for (uint32_t bone = first; bone < limit; bone += W_MOBY) {
             if (gone_byte(bone) || moby_type(bone) != 0x65) continue;
             const uint32_t data = psx_mod_read_word(bone);
             if (!in_ram(data)) continue;
             const uint32_t toad = psx_mod_read_word(data);
             for (int k = 0; k < SK_EACH; ++k)
-                if ((taken & (1u << k)) && toad == skelos_moby(SK_BONES, k)) {
+                if (challenge_done(c, k) && toad == skelos_moby(SK_BONES, k)) {
                     despawn_spawned(bone);
                     break;
                 }
         }
-    if (!taken || (psx_mod_read_byte(W_SKELOS_FLAGS) & 4)) return;
+    unsigned bones = (unsigned)challenge_count(c);
+    if (!bones || (psx_mod_read_byte(W_SKELOS_FLAGS) & 4)) return;
     /* NPC 56 starts the reward at eight. Only one player may see that
      * number before the reward is claimed. */
-    unsigned bones = popcount8(taken);
-    if (bones == SK_EACH) {
-        if (!skelos.waiting[SK_BONES]) skelos.waiting[SK_BONES] = g_frame ? g_frame : 1;
-        if (!skelos_may_finish(SK_BONES)) --bones;
-    }
+    if (bones == SK_EACH && !skelos_may_finish(SK_BONES)) --bones;
     if (psx_mod_read_word(W_SKELOS_BONES) != bones) psx_mod_write_word(W_SKELOS_BONES, bones);
 }
 
@@ -425,8 +364,7 @@ static void skelos_settle(uint32_t ai52) {
     unsigned flags = psx_mod_read_byte(W_SKELOS_FLAGS);
     const uint32_t npc52 = g_base + SK_LIZARDS * W_MOBY, npc56 = g_base + SK_BONE_NPC * W_MOBY;
     const uint32_t ai56 = psx_mod_read_word(npc56);
-    const unsigned me = (unsigned)spyro_mp_net_my_slot() + 1;
-    if (skelos.room.claim[SK_BONES] && skelos.room.claim[SK_BONES] != me && !(flags & 4) &&
+    if (skelos_taken(SK_BONES) && !(flags & 4) &&
         !psx_mod_read_byte(npc56 + 0x48) && in_ram(ai56)) {
         psx_mod_write_word(W_SKELOS_BONES, SK_EACH);
         psx_mod_write_byte(W_SKELOS_FLAGS, (uint8_t)(flags |= 4));
@@ -449,7 +387,7 @@ static void skelos_settle(uint32_t ai52) {
         psx_mod_write_word(ai52 + 0x3C, UINT32_MAX);
     }
     for (int g = SK_ROUND1; g <= SK_ROUND2; ++g) {
-        if (!skelos.room.claim[g] || skelos.room.claim[g] == me || (flags & (1u << g))) continue;
+        if (!skelos_taken(g) || (flags & (1u << g))) continue;
         if (g == SK_ROUND2 && !(flags & 1)) continue;
         psx_mod_write_byte(W_SKELOS_FLAGS, (uint8_t)(flags |= 1u << g));
         if (g == SK_ROUND2) psx_mod_write_byte(ai52 + 2, 4);
@@ -459,7 +397,7 @@ static void skelos_settle(uint32_t ai52) {
     }
     /* 0x8007D8BC swaps the villagers while state 1 runs. Line 5 leaves that
      * state at once, as after a reload, without a conversation. */
-    if (skelos.room.claim[SK_ROUND1] && skelos.room.claim[SK_ROUND1] != me && (flags & 1) && !(psx_mod_read_word(ai52 + 0x44) & 2)) {
+    if (skelos_taken(SK_ROUND1) && (flags & 1) && !(psx_mod_read_word(ai52 + 0x44) & 2)) {
         skelos.line = psx_mod_read_byte(ai52 + 2) + 1;
         psx_mod_write_byte(ai52 + 2, 5);
         psx_mod_write_byte(npc52 + 0x48, 1);
@@ -470,6 +408,20 @@ static void skelos_settle(uint32_t ai52) {
     if ((skelos.room.flags & SK_AWAKE) && (flags & 3) == 1 &&
         !(psx_mod_read_word(ai52 + 0x44) & 1))
         psx_mod_write_byte(npc52 + 0x48, 91);
+}
+
+/* A lizard that somebody brought down. Here it falls the native way if it
+ * can. One that is asleep, far away or busy never reads the hit. */
+static void skelos_fell(int g, int k) {
+    const uint32_t m = skelos_moby(g, k);
+    const unsigned state = psx_mod_read_byte(m + 0x48);
+    unsigned* since = &skelos.dying[g][k];
+    if (gone_byte(m)) return;
+    if (!*since) {
+        *since = g_frame ? g_frame : 1;
+        if (state < 5) psx_mod_write_word(m + 0x18, psx_mod_read_word(m + 0x18) | 0x10000u);
+    }
+    if (!skelos_started(m) || g_frame - *since > (state == 5 ? 180u : 30u)) despawn_local(skelos_actors[g][k]);
 }
 
 static void skelos_project(const Player* me, const SpyroMpPeer* peers, int n) {
@@ -492,51 +444,47 @@ static void skelos_project(const Player* me, const SpyroMpPeer* peers, int n) {
                 psx_mod_write_byte(m + 0x49, 0);
                 psx_mod_write_byte(m + 0x48, 2);
                 /* Nobody is there to lose, so start over without a scene. */
-                if (!skelos.room.claim[g] && skelos.world == skelos.room.attempt &&
-                    !skelos_peer_at_round(peers, n, g, 0)) {
-                    ++skelos.room.attempt;
-                    skelos.room.killed[g] = 0;
-                    skelos.dirty = 1;
-                }
+                if (!challenge_rebuild(&g_challenge[g]) && !skelos_peer_at_round(peers, n, g, 0))
+                    challenge_restart(&g_challenge[g], challenge_attempt(&g_challenge[g]));
             }
             caught |= skelos_eating(psx_mod_read_byte(m + 0x48));
         }
+    const int g0 = skelos_round(), running = skelos_any_started(g0);
+    Challenge* c = &g_challenge[g0];
     /* A distant lizard can pass through these states without a scene. */
     if (!(psx_mod_read_word(0x8006A1FCu) & 2)) skelos.failed = 0;
-    else if (caught && !skelos.failed) skelos.failed = skelos.world + 1u;
+    else if (caught && !skelos.failed) skelos.failed = c->world + 1u;
     /* After a reload only the first lizard of round 2 updates, and it starts
      * the others. With that one dead nobody could start the round again, so
      * a round with kills that nobody is running starts over. */
-    const int g0 = skelos_round(), running = skelos_any_started(g0);
-    skelos.room.round = skelos.failed || skelos.room.claim[g0] ? 0 :
+    skelos.room.attempt = challenge_attempt(c);
+    skelos.room.round = skelos.failed || c->awarded ? 0 :
         !running ? SK_DORMANT : skelos_at_round(me, g0) ? SK_RUNNING : 0;
-    if (running || skelos.failed || skelos.room.claim[g0] || !skelos.room.killed[g0] ||
-        skelos.world != skelos.room.attempt || skelos_heard(skelos.running)) skelos.idle = 0;
+    if (running || skelos.failed || c->awarded || !challenge_count(c) || challenge_rebuild(c) ||
+        skelos_heard(skelos.running)) skelos.idle = 0;
     else if (!skelos.idle) skelos.idle = g_frame ? g_frame : 1;
     else if (g_frame - skelos.idle > 120) {
-        ++skelos.room.attempt;
-        skelos.room.killed[g0] = 0;
+        challenge_restart(c, challenge_attempt(c));
         skelos.idle = 0;
-        skelos.dirty = 1;
     }
     /* A caught player is about to reload. Changing the lizards now would
      * leave Spyro locked in the scene. */
-    if (skelos.world != skelos.room.attempt && !skelos.failed) {
-        for (int g = 0; g < SK_BONES; ++g)
-            for (int k = 0; k < SK_EACH && !skelos.room.claim[g]; ++k) {
+    for (int g = 0; g < SK_BONES && !skelos.failed; ++g) {
+        if (challenge_rebuild(&g_challenge[g])) {
+            for (int k = 0; k < SK_EACH; ++k) {
                 skelos_revive(g, k);
                 skelos_revive(SK_BONES + g, k);
             }
-        skelos.world = skelos.room.attempt;
-        psx_mod_write_word(W_SKELOS_GROUP, 0); /* the next start sets it */
+            memset(skelos.dying[g], 0, sizeof skelos.dying[g]);
+            challenge_rebuilt(&g_challenge[g]);
+            psx_mod_write_word(W_SKELOS_GROUP, 0); /* the next start sets it */
+        }
+        for (int k = 0; k < SK_EACH; ++k)
+            if (g_challenge[g].awarded) despawn_local(skelos_actors[g][k]);
+            else if (challenge_done(&g_challenge[g], k)) skelos_fell(g, k);
     }
     for (int g = 0; g < SK_BONES; ++g)
-        for (int k = 0; k < SK_EACH; ++k) {
-            if (skelos.world == skelos.room.attempt && !skelos.failed &&
-                (skelos.room.claim[g] || (skelos.room.killed[g] & (1u << k))))
-                despawn_local(skelos_actors[g][k]);
-            skelos.before[g][k] = psx_mod_read_byte(skelos_moby(g, k) + 0x48);
-        }
+        for (int k = 0; k < SK_EACH; ++k) skelos.before[g][k] = psx_mod_read_byte(skelos_moby(g, k) + 0x48);
     skelos_counter(me);
     if (n && (skelos.dirty || g_frame % 30 == 0))
         skelos_send();
@@ -566,7 +514,7 @@ static int skelos_on_receive(const Packet* p) {
 }
 
 static void skelos_on_sample(const Tick* t) {
-    if (skelos_active()) skelos_sample(t->me->slot, t->peers, t->n_peers);
+    if (skelos_active()) skelos_sample(t->peers, t->n_peers);
 }
 
 static void skelos_tick(const Tick* t) {
@@ -588,6 +536,9 @@ static int skelos_refuse(const Snapshot* s) {
     /* The scene belongs to its player, here or there. */
     if (skelos_eating(theirs) || skelos_eating(ours)) return 1;
     /* State 5 is a hit that ends in death: the closest player may not know yet. */
+    for (int g = 0; g < SK_BONES; ++g)
+        for (int k = 0; k < SK_EACH; ++k)
+            if (skelos_actors[g][k] == s->index && challenge_done(&g_challenge[g], k)) return theirs != 5;
     return ours == 5 && theirs != 5;
 }
 
@@ -611,6 +562,8 @@ static int skelos_ai_word(const Snapshot* s, int off, uint32_t* word) {
 
 const LevelModule skelos_level = {
     .id = W_SKELOS,
+    .challenges = skelos_goals,
+    .n_challenges = SK_GOALS,
     .reload = skelos_reload,
     .leave = skelos_leave,
     .paused = skelos_paused,

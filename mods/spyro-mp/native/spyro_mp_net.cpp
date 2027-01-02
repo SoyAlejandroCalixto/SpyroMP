@@ -92,7 +92,7 @@ typedef int sock_t;
 namespace {
 
 constexpr uint32_t kMagic = 0x504D3253u;   /* "S2MP" */
-constexpr uint8_t kVersion = 15;  /* the host's mods */
+constexpr uint8_t kVersion = 16;  /* shared challenges */
 constexpr double kTimeout = 5.0;
 constexpr double kSendInterval = 1.0 / 30.0;
 constexpr int kWorldPerPacket = 3;         /* entries in one WORLD datagram, checked below kSnapBytes */

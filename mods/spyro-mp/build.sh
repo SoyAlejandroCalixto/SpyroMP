@@ -46,7 +46,7 @@ compile() {   # <object> <compiler> <source> [flags]
 compile spyro_mp "$CC" "$HERE/native/spyro_mp.c" -std=gnu23
 compile spyro_mp_net "$CXX" "$HERE/native/spyro_mp_net.cpp" -std=c++17
 compile abi "$CC" "$SDK/openpete_mod_abi.c"
-for src in "$HERE"/native/*.c "$HERE"/native/{world,levels,actors}/*.c; do
+for src in "$HERE"/native/*.c "$HERE"/native/{shared,world,levels,actors}/*.c; do
     name=$(basename "$(dirname "$src")")_$(basename "$src" .c)
     [ "$name" = native_spyro_mp ] || compile "$name" "$CC" "$src"
 done

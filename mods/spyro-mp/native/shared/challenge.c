@@ -52,9 +52,10 @@ static int held(const Challenge* c, uint32_t* since, int holds, uint32_t ticks) 
     return c->view.frame - *since >= ticks;
 }
 
-void challenge_init(Challenge* c, const ChallengeDef* def) {
+void challenge_init(Challenge* c, const ChallengeDef* def, int slot) {
     memset(c, 0, sizeof *c);
     c->def = def;
+    c->view.slot = slot;
 }
 
 int challenge_done(const Challenge* c, int k) {

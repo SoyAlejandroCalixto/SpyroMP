@@ -27,6 +27,7 @@ void spyro_mp_world_reset(void) {
     jar_reset();
     progress_reset();
     events_reset();
+    challenges_forget();
 }
 
 /* Whether this level already shows a partner's carried object: the hockey
@@ -36,7 +37,7 @@ int spyro_mp_world_shares_items(uint32_t level) { return level_module(level)->sh
 /* The level first, then the actors that several levels share, then the common ones. */
 static void dispatch(const uint8_t* msg, int len, int from, const Tick* tick) {
     const Packet p = { msg, len, from, tick };
-    if (len < 1 || (g_here->receive && g_here->receive(&p)) || actors_receive(&p)) return;
+    if (len < 1 || challenges_receive(&p) || (g_here->receive && g_here->receive(&p)) || actors_receive(&p)) return;
     switch (msg[0]) {
     case 'W': if (len >= 8 && tick) snapshots_receive(msg, len, from, tick); break;
     case 'D': if (len >= 8) despawns_receive(msg, len); break;
@@ -62,7 +63,7 @@ static void dispatch(const uint8_t* msg, int len, int from, const Tick* tick) {
 
 /* Paused or talking, only what changes counters, terrain and a level's own story counts. */
 static int heard_while_paused(uint8_t tag) {
-    return tag == 'G' || tag == 'H' || tag == 'A' || tag == 'J' || tag == 'U' || tag == 'V' || tag == W_GLIMMER_MSG;
+    return tag == 'G' || tag == 'H' || tag == 'A' || tag == 'J' || tag == 'U' || tag == 'V' || tag == 'c' || tag == W_GLIMMER_MSG;
 }
 
 /* Every tick, before anything else: who left, and whose level is being loaded again. */
@@ -92,6 +93,7 @@ static void suspended_tick(const Frame* f) {
     while ((len = spyro_mp_net_recv_msg(buf, sizeof buf, &from)) > 0)
         if (shared && heard_while_paused(buf[0])) dispatch(buf, len, from, NULL);
     if (!shared) return;
+    challenges_tick(f->state);
     send_dyn_gems();
     jar_paused(f->level);
     if (g_here->paused) g_here->paused(f->state);
@@ -119,6 +121,7 @@ static void gameplay_tick(CPUState* cpu, const Frame* f) {
     }
     const Tick tick = { cpu, &me, others, n_others, peers, n };
 
+    challenges_open(f->slot);
     if (g_here->sample) g_here->sample(&tick);
     char line[SPYRO_MP_CHAT_CAP];
     if (spyro_mp_take_command(line)) cheat_command(line, &me, others, n_others);
@@ -131,6 +134,7 @@ static void gameplay_tick(CPUState* cpu, const Frame* f) {
         ++g_stat_recv;
         dispatch(buf, len, from, &tick);
     }
+    challenges_tick(0);
     if (g_here->tick) g_here->tick(&tick);
     actors_tick(&tick);
     shot_tick(n_others);
@@ -172,6 +176,7 @@ void spyro_mp_world_tick(CPUState* cpu) {
         .state = psx_mod_read_word(W_STATE_ADDR),
         .slot = demo ? -1 : slot,
     };
+    if (f.slot < 0 || (f.level && f.level != g_level)) challenges_forget();
     levels_frame(&f, (slot < 0 ? LEFT_ROOM : 0) | (demo ? LEFT_FOR_DEMO : 0));
     if (f.slot < 0 || f.state != 0 || !f.level || !in_ram(f.base)) suspended_tick(&f);
     else gameplay_tick(cpu, &f);

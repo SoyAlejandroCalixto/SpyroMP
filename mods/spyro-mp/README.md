@@ -100,9 +100,10 @@ Tests: `SPYRO_MP_FAKE=<dx>` draws a ghost of your own Spyro dx units away;
 
 `native/shared/challenge.c` decides, for any game, what each challenge of Spyro 2 solved by itself:
 who did each target, who gets the zap and the scene, who runs the round, and when it starts over.
-It knows no addresses and sends nothing by itself. `challenge.h` explains how to use it. The levels
-of Spyro 2 do not use it: they work and were tested with their own code. New challenges, and those
-of Spyro 3, start from it, so for now it is not part of `multiplayer.dll`.
+It knows no addresses and sends nothing by itself. `challenge.h` explains how to use it. A level lists
+its challenges in its `LevelModule`, and `native/world/challenges.c` runs them and carries their
+messages. `native/levels/skelos.c` is the example to copy. The other levels of Spyro 2 keep their own
+code, which works and was tested. New challenges, and those of Spyro 3, start from the shared one.
 
 `bash mods/spyro-mp/tests/run.sh` plays thousands of rooms of it over a bad network in seconds,
 with deaths, exits, late joins and failed rounds. Run it after any change there.

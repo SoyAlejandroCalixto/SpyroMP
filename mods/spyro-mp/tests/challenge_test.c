@@ -71,8 +71,7 @@ static void enter(int i) {
     memset(p, 0, sizeof *p);
     p->in = p->near = 1;
     p->egg = egg;
-    challenge_init(&p->c, &s_def);
-    p->c.view.slot = i;
+    challenge_init(&p->c, &s_def, i);
     load(p);
     if (egg) challenge_award(&p->c);
 }
@@ -277,8 +276,8 @@ static void cases(unsigned seed) {
     /* Their state arrives before we see them: we are not alone, so the prize is not ours. */
     Challenge full, late;
     uint8_t out[CHALLENGE_MSG_MAX];
-    challenge_init(&full, &s_def);
-    challenge_init(&late, &s_def);
+    challenge_init(&full, &s_def, 1);
+    challenge_init(&late, &s_def, 2);
     const ChallengeView both = { 1, 1, 7, 0, 7 }, me = { 1, 2, 4, 0, 4 };
     full.view = both;
     for (int k = 0; k < T; ++k) challenge_hit(&full, k);
@@ -313,7 +312,7 @@ static void noise(unsigned seed) {
     s_sc = &sc; s_seed = seed; s_rng = seed + 1; s_now = 1;
     s_def = (ChallengeDef){ 11, 2, T, 0, 0 };
     Challenge c;
-    challenge_init(&c, &s_def);
+    challenge_init(&c, &s_def, 0);
     ChallengeView v = { 1, 0, 3, 0, 3 };
     challenge_tick(&c, &v);
     uint8_t good[CHALLENGE_MSG_MAX];

@@ -8,6 +8,7 @@
  * Unless a comment says otherwise, only the module of the level we are in is called. */
 #pragma once
 #include "world.h"
+#include "../shared/challenge.h"
 
 /* One tick of gameplay. others: who is in this level and playing. peers: everyone in the room. */
 struct Tick {
@@ -57,6 +58,12 @@ struct LevelModule {
     struct { uint16_t type; uint8_t ai_bytes; } bubble;   /* its own player projectile */
 
     /* ---- life cycle ---- */
+    /* Its challenges for several players, W_CHALLENGES at most. While we are in the level,
+     * g_challenge[k] is the one of row k. Call challenge_hit and the like in sample, and read
+     * challenge_done and the like in tick. See shared/challenge.h. */
+    const ChallengeDef* challenges;
+    int n_challenges;
+
     int  (*init)(openpete_mod_t* self);   /* once. Overrides of its own native code. 0 = ok */
     void (*load)(void);                   /* any level was loaded: every module */
     void (*scan_actor)(int i, uint32_t m, uint32_t ai, uint32_t type, uint32_t len);
@@ -122,6 +129,13 @@ struct LevelModule {
 static inline int room_packet(const Packet* p, unsigned level, size_t size) {
     return p->len == (int)size && p->msg[0] == 'V' && p->msg[1] == level;
 }
+
+#define W_CHALLENGES 8
+extern Challenge g_challenge[W_CHALLENGES];
+void challenges_forget(void);
+void challenges_open(int slot);
+int challenges_receive(const Packet* p);
+void challenges_tick(uint32_t state);
 
 extern const LevelModule* g_here;                  /* of g_level, never NULL */
 extern const LevelModule* const g_levels[];        /* ends with NULL */
